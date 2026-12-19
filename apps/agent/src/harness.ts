@@ -1,19 +1,16 @@
 // What each agent CLI is told and allowed for its role, and how its output reads as Claude's stream-json.
+import { readdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { EFFORTS, MODELS, type Task, type TaskEvent } from '@machinefish/protocol'
 
-// Permission rules match a command's start, so chained, piped or flagged forms of an allowed command fall through to
-// an approval that a headless run can't give: seen when agents tried `pnpm -s typecheck && pnpm -s lint | tail`.
-const ONE_COMMAND = `Run each shell command on its own, written plainly (for example \`pnpm typecheck\`, then \
-\`pnpm lint\`): chaining with && or ;, pipes, redirects or extra flags make it need an approval you cannot get.`
 const ORCHESTRATOR = `You are a machinefish orchestrator. Plan the work, then delegate independent parts to worker \
 agents with the machinefish tools: start_worker runs each in parallel in its own git worktree and branch, on this \
 machine or another one; use wait, read and send to follow up. Workers commit to their branches, so you can merge \
 them (git merge machinefish/<id>) into yours. Do small things yourself and review what workers return. Before \
 you finish, commit and run start_verifier on your branch; fix or delegate what it finds until it passes. End \
-with a summary. ${ONE_COMMAND}`
+with a summary.`
 const WORKER = (commit: string) => `You are a machinefish worker: an orchestrator gave you this task and sees only \
 your final message. Work in your worktree, ${commit}, and end with a short summary of what you did and anything \
 left undone.`
@@ -21,8 +18,45 @@ const VERIFIER = `You are a machinefish verifier. Strictly check, and never chan
 branch under review. Run its type checks, linters and tests (install dependencies first if needed), check it \
 against the repository's rules (CLAUDE.md, contributing docs, conventions), and review it for security problems \
 (injection, secrets, unsafe input handling, missing auth). End with one line, exactly "VERDICT: PASS" or \
-"VERDICT: FAIL", then the findings (file:line, problem, fix), most severe first. ${ONE_COMMAND}`
-// Commands a verifier may run. Default mode refuses everything else, writes included, since headless runs can't ask.
+"VERDICT: FAIL", then the findings (file:line, problem, fix), most severe first.`
+const MACHINEFISH = path.join(os.homedir(), '.machinefish')
+/** What no agent command may read, beyond what each CLI's sandbox hides by itself: credentials, and all the hub keeps
+ * next to the worktrees (its join token, task logs, hub-<port> folders), listed since Codex ignores globs there. */
+const secrets = () => [
+  '~/.ssh',
+  '~/.aws',
+  '~/.config/gh',
+  '~/.claude/.credentials.json',
+  '~/.codex/auth.json',
+  '~/.git-credentials',
+  ...readdirSync(MACHINEFISH)
+    .filter(f => f !== 'worktrees')
+    .map(f => path.join(MACHINEFISH, f)),
+]
+// Package stores are shared outside the worktree, so installs need them writable; pnpm also locks them in /tmp itself.
+const STORES = [
+  '~/.npm',
+  '~/Library/pnpm',
+  '~/.local/share/pnpm',
+  `/tmp/pnpm-store-operation-locks-${os.userInfo().uid}`,
+]
+
+/** Claude's sandbox: the OS, not permission prompts nobody could answer, contains a run's commands, so they run
+ * unprompted. They may write the worktree, the repository's git data (to commit) and package stores, not read
+ * secrets, and reach any host but this machine's own services (the hub's local UI hands out terminals). */
+const sandbox = (denyWrite: string[] = []) =>
+  JSON.stringify({
+    sandbox: {
+      enabled: true,
+      autoAllowBashIfSandboxed: true,
+      allowUnsandboxedCommands: false,
+      filesystem: { denyRead: secrets(), allowWrite: STORES, denyWrite },
+      network: { allowedDomains: ['*'] },
+    },
+  })
+export const UNSANDBOXED = `Unsandboxed: Claude Code's sandbox can't run here (it needs macOS, or Linux or WSL2 with \
+bubblewrap and socat), so this run's commands aren't contained and only allowlisted checks and git commands run.`
+// Where the sandbox can't run, commands fall back to permission rules: these run without an approval nobody can give.
 const CHECKS = [
   ...['install', 'typecheck', 'lint', 'test', 'build', 'run'].flatMap(c => [`Bash(pnpm ${c}:*)`, `Bash(npm ${c}:*)`]),
   'Bash(npm ci:*)',
@@ -58,33 +92,43 @@ async function pluginTools() {
 }
 
 /** Tells a run its role and what it may do; orchestrators also get the hub's tools, under their own token. */
-export async function roleArgs(task: Task, mcpUrl: string, token?: string) {
+export async function roleArgs(task: Task, mcpUrl: string, gitDir: string, token?: string) {
+  // A verifier's worktree is its own checkout, so installs and builds may write there, but not the repository's git
+  // data, where it could move the branch under review. Default mode refuses its file edits.
   if (task.role === 'verifier')
-    return ['--permission-mode', 'default', '--append-system-prompt', VERIFIER, '--allowedTools', ...CHECKS]
-  // acceptEdits: file edits (and filesystem-only shell commands) in the worktree run unprompted; anything else
-  // needs a permission rule, since headless runs cannot ask.
-  const commits = ['--permission-mode', 'acceptEdits', '--allowedTools', 'Bash(git add:*)', 'Bash(git commit:*)']
-  // Workers also run the project's checks, so they can test what they wrote.
-  const plugins = await pluginTools()
-  if (task.role === 'worker' || !token)
     return [
-      ...commits,
-      ...CHECKS,
-      ...plugins,
+      '--permission-mode',
+      'default',
+      '--settings',
+      sandbox([gitDir]),
       '--append-system-prompt',
-      `${WORKER('commit your changes to your branch with a clear message')} ${ONE_COMMAND}`,
+      VERIFIER,
+      '--allowedTools',
+      ...CHECKS,
     ]
+  // acceptEdits: file edits in the worktree run unprompted; edits elsewhere need an approval nobody can give.
+  const allowed = [
+    '--permission-mode',
+    'acceptEdits',
+    '--settings',
+    sandbox(),
+    '--allowedTools',
+    'Bash(git add:*)',
+    'Bash(git commit:*)',
+    ...CHECKS,
+    ...(await pluginTools()),
+  ]
+  if (task.role === 'worker' || !token)
+    return [...allowed, '--append-system-prompt', WORKER('commit your changes to your branch with a clear message')]
   const servers = { machinefish: { type: 'http', url: mcpUrl, headers: { Authorization: `Bearer ${token}` } } }
   return [
-    ...commits,
+    ...allowed,
+    'mcp__machinefish',
+    'Bash(git merge:*)',
     '--append-system-prompt',
     ORCHESTRATOR,
     '--mcp-config',
     JSON.stringify({ mcpServers: servers }),
-    '--allowedTools',
-    'mcp__machinefish',
-    'Bash(git merge:*)',
-    ...plugins,
   ]
 }
 

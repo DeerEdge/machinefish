@@ -27,7 +27,7 @@ import {
 } from '@machinefish/protocol'
 import { type IPty, spawn } from 'node-pty'
 import { WebSocket } from 'ws'
-import { codexArgs, codexEvents, modelArgs, roleArgs } from './harness.ts'
+import { codexArgs, codexEvents, modelArgs, roleArgs, UNSANDBOXED } from './harness.ts'
 import { claudeRateLimit, readUsage } from './usage.ts'
 
 const HUB_URL = process.env.MACHINEFISH_HUB ?? `ws://127.0.0.1:${HUB_PORT}/agent`
@@ -355,7 +355,10 @@ function spawnRun(
 
 function claude(id: string, args: string[]) {
   spawnRun(id, 'claude', [...args, '--output-format', 'stream-json', '--verbose'], event => {
-    if (event.type === 'system' && event.subtype === 'init') saveSession(id, event.session_id)
+    if (event.type === 'system' && event.subtype === 'init') {
+      saveSession(id, event.session_id)
+      if (!event.sandbox_enabled) report(id, { type: 'error', message: UNSANDBOXED })
+    }
     if (event.type === 'rate_limit_event') {
       claudeRateLimit(event)
       reportUsage()
@@ -379,6 +382,13 @@ function codex(task: Task, prompt: string, session?: string) {
   )
 }
 
+/** Claude's flags for the task; its role's sandbox needs the repository's git data, shared by all its worktrees. */
+async function claudeArgs(task: Task, token?: string) {
+  const dir = path.join(WORKTREES, task.id)
+  const gitDir = await run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], dir)
+  return [...modelArgs(task), ...(await roleArgs(task, MCP_URL, gitDir, token))]
+}
+
 async function runTask(task: Task, token?: string) {
   const dir = path.join(WORKTREES, task.id)
   try {
@@ -392,18 +402,18 @@ async function runTask(task: Task, token?: string) {
     const start = task.ref ? ['--end-of-options', dir, task.ref] : [dir]
     await gitWrite(['worktree', 'add', '-b', `machinefish/${task.id}`, ...start], repo)
     await gitWrite(['config', baseKey(task.id), base], repo)
+    if (task.cli === 'codex') codex(task, task.prompt)
+    else claude(task.id, ['-p', task.prompt, ...(await claudeArgs(task, token))])
   } catch (e) {
-    return fail(task.id, errorText(e))
+    fail(task.id, errorText(e))
   }
-  if (task.cli === 'codex') codex(task, task.prompt)
-  else claude(task.id, ['-p', task.prompt, ...modelArgs(task), ...(await roleArgs(task, MCP_URL, token))])
 }
 
 async function continueTask(task: Task, prompt: string, token?: string) {
   try {
     const session = await run('git', ['config', sessionKey(task.id)], path.join(WORKTREES, task.id))
     if (task.cli === 'codex') return codex(task, prompt, session)
-    claude(task.id, ['-p', prompt, '--resume', session, ...modelArgs(task), ...(await roleArgs(task, MCP_URL, token))])
+    claude(task.id, ['-p', prompt, '--resume', session, ...(await claudeArgs(task, token))])
   } catch (e) {
     fail(task.id, errorText(e))
   }
