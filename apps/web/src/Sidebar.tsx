@@ -4,7 +4,7 @@ import { AddMachine } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
 import { now } from './activity'
 import { hub } from './hub'
-import { NewTask } from './NewTask'
+import { NewTask, type Props as StartProps } from './NewTask'
 import s from './Sidebar.module.css'
 
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
@@ -143,7 +143,14 @@ function SessionRow({
   )
 }
 
-function MachineTree({ m, all, selected, onSelect, onOpenTerminal }: Props & { m: MachineState; all: TaskState[] }) {
+function MachineTree({
+  m,
+  all,
+  start,
+  selected,
+  onSelect,
+  onOpenTerminal,
+}: Props & { m: MachineState; all: TaskState[]; start: StartProps }) {
   const tasks = all.filter(t => t.machineId === m.id)
   const repos = Map.groupBy(
     tasks.filter(t => !t.parentId),
@@ -151,16 +158,19 @@ function MachineTree({ m, all, selected, onSelect, onOpenTerminal }: Props & { m
   )
   return (
     <>
-      <button
-        type="button"
-        className={cx(s.row, s.machine, !m.online && s.offline)}
-        disabled={!m.online}
-        title={`Open a terminal on ${m.id}`}
-        onClick={() => onOpenTerminal(m.id)}
-      >
-        <Monitor /> {m.id} <span className={s.meta}>{m.online ? tasks.length : 'offline'}</span>
-        {m.online && m.cpu.length > 1 && <Spark values={m.cpu} />}
-      </button>
+      <div className={s.machineRow}>
+        <button
+          type="button"
+          className={cx(s.row, s.machine, !m.online && s.offline)}
+          disabled={!m.online}
+          title={`Open a terminal on ${m.id}`}
+          onClick={() => onOpenTerminal(m.id)}
+        >
+          <Monitor /> {m.id} <span className={s.meta}>{m.online ? tasks.length : 'offline'}</span>
+          {m.online && m.cpu.length > 1 && <Spark values={m.cpu} />}
+        </button>
+        {m.online && <NewTask className={s.add} machine={m.id} {...start} />}
+      </div>
       {m.online &&
         m.sessions?.map(t => (
           <SessionRow key={t.sessionId} session={t} selected={selected} onOpen={() => onOpenTerminal(m.id, t.key)} />
@@ -208,7 +218,13 @@ export function Sidebar({ machines, tasks, settings, onShowTasks, onStartTask, o
         <AddMachine settings={settings} />
       </div>
       {machines.map(m => (
-        <MachineTree key={m.id} m={m} all={tasks} {...props} />
+        <MachineTree
+          key={m.id}
+          m={m}
+          all={tasks}
+          start={{ machines, tasks, settings, onStart: onStartTask }}
+          {...props}
+        />
       ))}
     </nav>
   )

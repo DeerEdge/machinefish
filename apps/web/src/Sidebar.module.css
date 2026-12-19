@@ -68,11 +68,17 @@ button.row:enabled:hover,
   color: inherit;
 }
 
+.machineRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-3);
+}
+
 .machine {
   width: 100%;
   text-align: left;
   color: inherit;
-  margin-top: var(--space-3);
   background: var(--hover);
   font-weight: 600;
 }

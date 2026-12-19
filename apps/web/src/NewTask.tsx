@@ -7,7 +7,9 @@ import { hub } from './hub'
 import { ModelOptions } from './ModelOptions'
 import f from './NewTask.module.css'
 
-type Props = { machines: MachineState[]; tasks: TaskState[]; settings: Settings; onStart: () => void }
+export type Props = { machines: MachineState[]; tasks: TaskState[]; settings: Settings; onStart: () => void }
+/** Where a machine's "Open folder…" begins: that machine, and the folder its system picker gave, if it has one. */
+type Start = { machine: string; folder?: string }
 
 const lastActive = (t: TaskState) => t.events.at(-1)?.at ?? 0
 /** The folders a machine's agents worked in, most recent first. */
@@ -35,16 +37,23 @@ function useFolders() {
 }
 
 /** Machine, repository and prompt; Enter starts the task (Shift+Enter for a new line). */
-function TaskForm({ machines, tasks, settings, onStart, onCancel }: Props & { onCancel?: () => void }) {
+function TaskForm({
+  machines,
+  tasks,
+  settings,
+  onStart,
+  onCancel,
+  start,
+}: Props & { onCancel?: () => void; start?: Start }) {
   const online = machines.filter(m => m.online)
   const [choice, setChoice] = useState<{ model?: string; effort?: string }>({})
-  const [picked, setPicked] = useState<string>()
+  const [picked, setPicked] = useState(start?.machine)
   const machine = online.find(m => m.id === picked)?.id ?? online[0]?.id ?? ''
   const recent = recentFolders(tasks, machine)
   // Until one is typed or picked: the machine's default folder, else the one it worked in last.
-  const [typed, setTyped] = useState<string>()
+  const [typed, setTyped] = useState(start?.folder)
   const repo = typed ?? settings.folders?.[machine] ?? recent[0] ?? ''
-  const [browsing, setBrowsing] = useState<string>()
+  const [browsing, setBrowsing] = useState(start && !start.folder ? '~' : undefined)
   const folder = useFolders()
   const checked = folder(machine, repo)
   const answer = browsing === undefined ? undefined : folder(machine, browsing)
@@ -198,31 +207,40 @@ function TaskForm({ machines, tasks, settings, onStart, onCancel }: Props & { on
   )
 }
 
-/** A compact button for beside a heading; its dialog lives under the body so the surroundings don't style it. */
-export function NewTask({ className, ...props }: Props & { className?: string }) {
+/** A compact button for beside a heading; its dialog lives under the body so the surroundings don't style it. With
+ * `machine`, it opens a folder there first, then a fresh form on that machine and folder. */
+export function NewTask({ className, machine, ...props }: Props & { className?: string; machine?: string }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const close = () => dialog.current?.close()
+  const [start, setStart] = useState<Start & { opened: number }>()
+  async function open() {
+    if (machine) {
+      const native = await window.machinefish?.pickFolder(machine)
+      if (native && !native.path) return
+      setStart({ machine, folder: native?.path, opened: Date.now() })
+    }
+    dialog.current?.showModal()
+  }
+  const label = machine ? `Open a folder on ${machine}…` : 'New task'
   return (
     <>
-      <button
-        type="button"
-        className={className}
-        aria-label="New task"
-        title="New task"
-        onClick={() => dialog.current?.showModal()}
-      >
-        <Plus />
+      <button type="button" className={className} aria-label={label} title={label} onClick={open}>
+        {machine ? <FolderOpen /> : <Plus />}
       </button>
       {createPortal(
         <dialog ref={dialog} className={s.dialog} closedby="any">
-          <TaskForm
-            {...props}
-            onStart={() => {
-              props.onStart()
-              close()
-            }}
-            onCancel={close}
-          />
+          {(!machine || start) && (
+            <TaskForm
+              {...props}
+              key={start?.opened}
+              start={start}
+              onStart={() => {
+                props.onStart()
+                close()
+              }}
+              onCancel={close}
+            />
+          )}
         </dialog>,
         document.body,
       )}
