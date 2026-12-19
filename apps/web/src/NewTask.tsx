@@ -101,15 +101,17 @@ function TaskForm({
         : checked?.empty
           ? `${checked.path} has no commits yet; tasks branch from one`
           : undefined
-  const note = unanswered ? `Couldn't check this folder on ${machine}; it may run an older machinefish` : undefined
+  const note = unanswered
+    ? `Couldn't check this folder on ${machine}; it may run an older machinefish`
+    : checked?.root && `Tasks work on the whole repository, ${checked.root}`
   const ready = !problem && (!!checked || unanswered)
 
   function submit(form: FormData) {
     hub.send({
       t: 'task.start',
       machineId: machine,
-      // As the agent resolved it (home as `~`), so a folder typed in full and one picked group as one.
-      repo: checked?.path ?? repo,
+      // As the agent resolved it (home as `~`, a subfolder as its repository), so equal folders group as one.
+      repo: checked?.root ?? checked?.path ?? repo,
       prompt: String(form.get('prompt')),
       ...choice,
     })

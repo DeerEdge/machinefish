@@ -371,7 +371,8 @@ agents.on('connection', ws => {
         Array.isArray(folder.dirs) &&
         folder.dirs.every(d => typeof d === 'string') &&
         typeof folder.git === 'boolean' &&
-        ['undefined', 'boolean'].includes(typeof folder.empty)
+        ['undefined', 'boolean'].includes(typeof folder.empty) &&
+        ['undefined', 'string'].includes(typeof folder.root)
       return json(asked.client, {
         t: 'folder',
         machineId: asked.machineId,

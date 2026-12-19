@@ -746,14 +746,15 @@ async function readFolder(asked: string): Promise<Folder | undefined> {
     .map(e => e.name)
     .sort((a, b) => a.localeCompare(b))
     .slice(0, MAX_DIRS)
-  const git = await run('git', ['rev-parse', '--is-inside-work-tree'], dir, 5000).then(
-    out => out === 'true',
-    () => false,
-  )
+  // Fails outside a work tree; the top level comes back with links resolved, so it's only used below it.
+  const [top, prefix] = (
+    await run('git', ['rev-parse', '--show-toplevel', '--show-prefix'], dir, 5000).catch(() => '')
+  ).split('\n')
+  const git = !!top
   const empty = git && !(await run('git', ['rev-parse', '--verify', '-q', 'HEAD'], dir, 5000).catch(() => ''))
   const home = os.homedir()
-  const shown = dir === home || dir.startsWith(home + path.sep) ? `~${dir.slice(home.length)}` : dir
-  return { path: shown, dirs, git, empty }
+  const shown = (p: string) => (p === home || p.startsWith(home + path.sep) ? `~${p.slice(home.length)}` : p)
+  return { path: shown(dir), dirs, git, empty, root: prefix ? shown(top) : undefined }
 }
 
 type Output = { code?: unknown; stdout?: string; stderr?: string }
