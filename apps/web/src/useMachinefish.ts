@@ -1,4 +1,4 @@
-import type { MachineState, TaskState } from '@machinefish/protocol'
+import type { Handshake, MachineState, TaskState } from '@machinefish/protocol'
 import { useEffect, useState } from 'react'
 import { hub } from './hub'
 
@@ -6,13 +6,16 @@ import { hub } from './hub'
 export function useMachinefish() {
   const [machines, setMachines] = useState<MachineState[]>([])
   const [tasks, setTasks] = useState<Record<string, TaskState>>({})
+  const [requests, setRequests] = useState<Handshake[]>([])
   useEffect(
     () =>
       hub.on(msg => {
         if (msg.t === 'snapshot') {
           setMachines(msg.machines)
           setTasks(Object.fromEntries(msg.tasks.map(t => [t.id, t])))
-        } else if (msg.t === 'machine') setMachines(ms => [...ms.filter(m => m.id !== msg.machine.id), msg.machine])
+          setRequests(msg.requests)
+        } else if (msg.t === 'requests') setRequests(msg.requests)
+        else if (msg.t === 'machine') setMachines(ms => [...ms.filter(m => m.id !== msg.machine.id), msg.machine])
         else if (msg.t === 'task')
           setTasks(ts => ({ ...ts, [msg.task.id]: { ...msg.task, events: ts[msg.task.id]?.events ?? [] } }))
         else if (msg.t === 'task.event')
@@ -23,5 +26,5 @@ export function useMachinefish() {
       }),
     [],
   )
-  return { machines: machines.toSorted((a, b) => a.id.localeCompare(b.id)), tasks: Object.values(tasks) }
+  return { machines: machines.toSorted((a, b) => a.id.localeCompare(b.id)), tasks: Object.values(tasks), requests }
 }

@@ -45,3 +45,30 @@
   background: var(--text);
   color: var(--raised);
 }
+
+.alert {
+  background: var(--warning);
+  color: var(--raised);
+}
+
+.muted {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.request {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.request h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font: var(--text-md) var(--font-mono);
+}
+
+.request p {
+  margin: 0;
+}

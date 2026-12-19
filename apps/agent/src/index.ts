@@ -40,7 +40,7 @@ function osVersion() {
 }
 
 const info: MachineInfo = {
-  id: os.hostname().split('.')[0],
+  id: process.env.MACHINEFISH_MACHINE ?? os.hostname().split('.')[0],
   os: platforms[process.platform] ?? 'Linux',
   osVersion: osVersion() ?? os.release(),
   arch: os.arch(),
