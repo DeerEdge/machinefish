@@ -8,15 +8,17 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@machinefish/protocol": "workspace:*",
     "@fontsource-variable/geist": "^5.3.1",
     "@fontsource/departure-mono": "^5.2.2",
     "@fontsource/geist-pixel": "^5.3.1",
+    "@machinefish/protocol": "workspace:*",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "lucide-react": "^1.94.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@types/react": "^19.3.4",

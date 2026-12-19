@@ -1,6 +1,8 @@
 import type { TaskEvent, TaskState } from '@machinefish/protocol'
 import { ArrowUp, Square } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import Markdown, { type Components } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { type Content, contentOf, count, describe, MCP } from './activity'
 import s from './Chat.module.css'
 import { hub } from './hub'
@@ -25,6 +27,29 @@ const READ_ONLY = new Map<string, Phrase>([
 const isReadOnly = (t: Tool) => READ_ONLY.has(t.block.name ?? '')
 const SUBAGENTS = new Set(['Task', 'Agent'])
 const OUTPUT_LINES = 20
+
+// Agent output is untrusted: react-markdown never renders raw HTML, links open outside the app, and images become
+// links so a reply can't make the app fetch a URL on its own.
+const GFM = [remarkGfm]
+const MARKDOWN: Components = {
+  a: ({ node: _, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
+  img: ({ src, alt }) => (
+    <a href={String(src)} target="_blank" rel="noreferrer">
+      {alt || String(src)}
+    </a>
+  ),
+  code: ({ node: _, className, children, ...props }) => {
+    const lang = /language-(\S+)/.exec(className ?? '')?.[1]
+    return (
+      <>
+        {lang && <span className={s.lang}>{lang}</span>}
+        <code className={className} {...props}>
+          {typeof children === 'string' ? children.replace(/\n$/, '') : children}
+        </code>
+      </>
+    )
+  },
+}
 
 const textOf = (c: Content['content']) => (typeof c === 'string' ? c : (c ?? []).map(p => p.text ?? '').join('\n'))
 const lineCount = (text = '') => (text.trimEnd() ? text.trimEnd().split('\n').length : 0)
@@ -127,13 +152,17 @@ function transcript(events: TaskEvent[]) {
   return rows(byParent.get(null))
 }
 
-function Step(props: { status: string; name?: string; arg?: string; outcome?: string; children: ReactNode }) {
+type StepProps = { status: string; name?: string; arg?: string; file?: boolean; outcome?: string; children: ReactNode }
+
+function Step(props: StepProps) {
   return (
     <details className={s.step}>
       <summary>
         <span className={s.dot} data-status={props.status} role="img" aria-label={props.status} />
         <b>{props.name}</b>
-        <span className={s.arg}>{props.arg}</span>
+        <span className={s.arg} title={props.arg}>
+          {props.file ? <span className={s.file}>{props.arg?.split('/').at(-1)}</span> : props.arg}
+        </span>
         <span className={s.outcome}>{props.outcome}</span>
       </summary>
       <div className={s.detail}>{props.children}</div>
@@ -144,7 +173,12 @@ function Step(props: { status: string; name?: string; arg?: string; outcome?: st
 function ToolStep({ tool, running }: { tool: Tool; running: boolean }) {
   const { block, result, steps } = tool
   return (
-    <Step status={statusOf([tool], running)} {...describe(block)} outcome={outcome(tool)}>
+    <Step
+      status={statusOf([tool], running)}
+      {...describe(block)}
+      file={typeof block.input?.file_path === 'string'}
+      outcome={outcome(tool)}
+    >
       {SUBAGENTS.has(block.name ?? '') ? (
         <Rows rows={steps} running={running} />
       ) : (
@@ -157,7 +191,13 @@ function ToolStep({ tool, running }: { tool: Tool; running: boolean }) {
 
 function Rows({ rows, running }: { rows: Row[]; running: boolean }) {
   return rows.map(r =>
-    r.kind !== 'group' ? (
+    r.kind === 'text' ? (
+      <div key={r.key} className={s.text}>
+        <Markdown remarkPlugins={GFM} components={MARKDOWN}>
+          {r.text}
+        </Markdown>
+      </div>
+    ) : r.kind !== 'group' ? (
       <p key={r.key} className={s[r.kind]}>
         {r.text}
       </p>
@@ -199,9 +239,14 @@ function Composer({ task }: { task: TaskState }) {
           if (!running) send()
         }}
       />
-      <button type="submit" aria-label={running ? 'Stop' : 'Send'}>
-        {running ? <Square /> : <ArrowUp />}
-      </button>
+      <div className={s.bar}>
+        <span className={s.hint}>
+          {running ? 'Stop interrupts the agent' : 'Enter to send · Shift+Enter for a new line'}
+        </span>
+        <button type="submit" aria-label={running ? 'Stop' : 'Send'} disabled={!running && !text.trim()}>
+          {running ? <Square /> : <ArrowUp />}
+        </button>
+      </div>
     </form>
   )
 }
