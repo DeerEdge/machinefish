@@ -6,6 +6,7 @@ import remarkGfm from 'remark-gfm'
 import { type Content, contentOf, count, describe, MCP } from './activity'
 import s from './Chat.module.css'
 import { hub } from './hub'
+import { ModelOptions } from './ModelOptions'
 
 type Result = { text: string; error: boolean }
 type Tool = { block: Content; result?: Result; steps: Row[] }
@@ -218,6 +219,8 @@ function Rows({ rows, running }: { rows: Row[]; running: boolean }) {
 function Composer({ task }: { task: TaskState }) {
   const [text, setText] = useState('')
   const running = task.status === 'running'
+  // Each run's init event names the model it actually got, which the default (or an alias) leaves unsaid.
+  const used = task.events.findLast(e => e.type === 'system' && e.subtype === 'init')?.model
   const send = () => {
     if (text.trim() && hub.send({ t: 'task.send', id: task.id, prompt: text })) setText('')
   }
@@ -242,10 +245,24 @@ function Composer({ task }: { task: TaskState }) {
         }}
       />
       <div className={s.bar}>
-        <span className={s.hint}>
-          {running ? 'Stop interrupts the agent' : 'Enter to send · Shift+Enter for a new line'}
+        <select
+          className={s.model}
+          aria-label="Model for the next message"
+          value={task.model ?? ''}
+          onChange={e => hub.send({ t: 'task.model', id: task.id, model: e.target.value || undefined })}
+        >
+          <ModelOptions />
+        </select>
+        <span className={s.hint} title="The model the last run used">
+          {typeof used === 'string' && used}
         </span>
-        <button type="submit" aria-label={running ? 'Stop' : 'Send'} disabled={!running && !text.trim()}>
+        <button
+          type="submit"
+          className={s.send}
+          aria-label={running ? 'Stop' : 'Send'}
+          title={running ? 'Stop the agent' : 'Send (Enter)'}
+          disabled={!running && !text.trim()}
+        >
           {running ? <Square /> : <ArrowUp />}
         </button>
       </div>

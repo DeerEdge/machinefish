@@ -45,23 +45,45 @@
 .bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-2);
 }
 
-.hint {
+/* A quiet chip, like other chat apps' model switch; a native select keeps it keyboard friendly. */
+.model {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--hover);
+  border-radius: var(--radius-md);
+  background: none;
   color: var(--muted);
+  font: inherit;
   font-size: var(--text-xs);
+  field-sizing: content;
+  cursor: pointer;
 }
 
-.bar button {
+.model:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font: var(--text-xs) var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.send {
   padding: var(--space-2);
   border-radius: 50%;
   background: var(--text);
   color: var(--raised);
 }
 
-.bar button:disabled {
+.send:disabled {
   background: var(--hover);
   color: var(--muted);
   cursor: default;

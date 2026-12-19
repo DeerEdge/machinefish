@@ -3,6 +3,7 @@ import { Plus } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import s from './Dialog.module.css'
 import { hub } from './hub'
+import { ModelOptions } from './ModelOptions'
 
 type Props = { machines: MachineState[]; onStart: () => void }
 
@@ -13,7 +14,13 @@ function TaskForm({ machines, onStart, onCancel }: Props & { onCancel?: () => vo
   function submit(form: FormData) {
     const repo = String(form.get('repo'))
     localStorage.setItem('repo', repo)
-    hub.send({ t: 'task.start', machineId: String(form.get('machine')), repo, prompt: String(form.get('prompt')) })
+    hub.send({
+      t: 'task.start',
+      machineId: String(form.get('machine')),
+      repo,
+      prompt: String(form.get('prompt')),
+      model: String(form.get('model')) || undefined,
+    })
     onStart()
   }
 
@@ -30,6 +37,12 @@ function TaskForm({ machines, onStart, onCancel }: Props & { onCancel?: () => vo
       <label>
         Repository
         <input name="repo" required placeholder="~/code/project" defaultValue={localStorage.getItem('repo') ?? ''} />
+      </label>
+      <label>
+        Model
+        <select name="model">
+          <ModelOptions />
+        </select>
       </label>
       <label>
         Prompt
