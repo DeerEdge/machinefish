@@ -1,5 +1,5 @@
 // What each agent CLI is told and allowed for its role, and how its output reads as Claude's stream-json.
-import { globSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, globSync, readdirSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -34,6 +34,21 @@ against the repository's rules (CLAUDE.md, contributing docs, conventions), and 
 "VERDICT: FAIL", then the findings (file:line, problem, fix), most severe first.`
 const MACHINEFISH = path.join(os.homedir(), '.machinefish')
 const CODEX_HOME = process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex')
+
+/** Claude Code reads CLAUDE.md and Codex AGENTS.md, neither the other's: a repository with only one gives its
+ * instructions to the other CLI too, with the run rather than as a file written into the repository. */
+function sharedInstructions(cli: Cli, { id }: Task) {
+  const [own, other] =
+    cli === 'claude' ? [['CLAUDE.md', '.claude/CLAUDE.md'], 'AGENTS.md'] : [['AGENTS.md'], 'CLAUDE.md']
+  const dir = path.join(MACHINEFISH, 'worktrees', id)
+  if (own.some(f => existsSync(path.join(dir, f)))) return
+  try {
+    return `The repository's ${other}, its instructions for you:\n\n${readFileSync(path.join(dir, other), 'utf8')}`
+  } catch {
+    return // neither file
+  }
+}
+
 /** What no agent command may read, beyond what each CLI's sandbox hides by itself: credentials, and all the hub keeps
  * next to the worktrees (its join token, task logs, hub-<port> folders), listed since Codex ignores globs there. */
 const secrets = () => [
@@ -136,6 +151,10 @@ async function pluginTools() {
 
 /** Tells a run its role and what it may do; orchestrators also get the hub's tools, under their own token. */
 export async function roleArgs(task: Task, mcpUrl: string, gitDir: string, token?: string) {
+  const system = (role: string) => [
+    '--append-system-prompt',
+    [role, sharedInstructions('claude', task)].filter(Boolean).join('\n\n'),
+  ]
   // A verifier's worktree is its own checkout, so installs and builds may write there, but not the repository's git
   // data, where it could move the branch under review. Default mode refuses its file edits.
   if (task.role === 'verifier')
@@ -143,8 +162,7 @@ export async function roleArgs(task: Task, mcpUrl: string, gitDir: string, token
       '--permission-mode',
       'default',
       ...settings([gitDir]),
-      '--append-system-prompt',
-      VERIFIER,
+      ...system(VERIFIER),
       '--allowedTools',
       ...WEB,
       ...CHECKS,
@@ -162,8 +180,7 @@ export async function roleArgs(task: Task, mcpUrl: string, gitDir: string, token
     ...CHECKS,
     ...(await pluginTools()),
   ]
-  if (worker)
-    return [...allowed, '--append-system-prompt', WORKER('commit your changes to your branch with a clear message')]
+  if (worker) return [...allowed, ...system(WORKER('commit your changes to your branch with a clear message'))]
   // alwaysLoad: its tools come with the prompt rather than behind a tool search, so the agent sees them first.
   const machinefish = { type: 'http', url: mcpUrl, headers: { Authorization: `Bearer ${token}` }, alwaysLoad: true }
   return [
@@ -172,8 +189,7 @@ export async function roleArgs(task: Task, mcpUrl: string, gitDir: string, token
     'Bash(git merge:*)',
     // Naming them also turns Claude Code's task list on for models that leave it off.
     ...['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'],
-    '--append-system-prompt',
-    ORCHESTRATOR('claude'),
+    ...system(ORCHESTRATOR('claude')),
     '--mcp-config',
     JSON.stringify({ mcpServers: { machinefish } }),
   ]
@@ -257,6 +273,7 @@ export function codexArgs(
     tool_timeout_sec: 660,
     default_tools_approval_mode: 'approve',
   }
+  const shared = sharedInstructions('codex', task)
   const args = [
     '--json',
     ...modelArgs(task),
@@ -285,6 +302,7 @@ export function codexArgs(
     'features.computer_use=false',
     '-c',
     'features.browser_use_external=false',
+    ...(shared ? ['-c', `developer_instructions=${toml(shared)}`] : []),
     ...images.flatMap(file => ['-i', file]),
     '--',
   ]
