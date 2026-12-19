@@ -6,10 +6,12 @@ import path from 'node:path'
 import {
   type AgentMessage,
   type Answer,
+  CATALOG,
   type Cli,
   type ClientMessage,
   type ClientRequest,
   type Config,
+  costBasis,
   type DirectoryEntry,
   EFFORTS,
   findModel,
@@ -20,7 +22,10 @@ import {
   type MachineState,
   nextGoals,
   PLUGIN_ID,
+  PROVIDERS,
+  type Provider,
   type Settings,
+  type Spent,
   type Task,
   type TaskEvent,
   type TaskReport,
@@ -28,7 +33,7 @@ import {
   unframe,
 } from '@machinefish/protocol'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
-import { type Hub, type StartFields, serveMcp } from './mcp.ts'
+import { type Hub, overBudget, type StartFields, serveMcp } from './mcp.ts'
 import { claim, createCode, join, leave, lists, may, named, openP2p, peerKey, setPeer, view } from './p2p.ts'
 
 const HISTORY = 60
@@ -120,6 +125,13 @@ const saveSeen = () =>
   })
 for (const { machineId } of tasks.values()) seen[machineId] ??= Date.now()
 saveSeen()
+// What API keys paid per month (YYYY-MM, local time) and provider, apart from the tasks, so closing a chat or its
+// retention running out doesn't take its spend off the month's budget.
+const SPENT = path.join(DATA, 'spent.json')
+const spent: Record<string, Spent> = await readFile(SPENT, 'utf8')
+  .then(JSON.parse)
+  .catch(() => ({}))
+const thisMonth = () => (spent[new Date().toLocaleDateString('sv').slice(0, 7)] ??= {})
 async function sweep() {
   if (!settings.retentionDays) return
   const cutoff = Date.now() - settings.retentionDays * 86_400_000
@@ -154,10 +166,45 @@ function addEvent(task: TaskState, received: TaskEvent) {
   task.events = [...task.events, event].slice(-MAX_EVENTS)
   persist(() => appendFile(path.join(TASKS, task.id, 'events.jsonl'), `${JSON.stringify(event)}\n`))
   broadcast({ t: 'task.event', id: task.id, event })
+  if (event.type === 'result') addSpend(task, event)
   const goals = nextGoals(task.goals, event)
   if (!goals) return
   task.goals = goals
   taskChanged(task)
+}
+/** Adds a run's tokens to its task's spend, and its cost when an API key pays for it: Claude's as it reports it,
+ * Codex's as its tokens at the catalog price, cached input in full, so a budget errs on the safe side. */
+function addSpend(task: TaskState, e: TaskEvent) {
+  const machine = machines.get(task.machineId)
+  const ran = task.events.findLast(i => i.type === 'system' && i.subtype === 'init')?.model as string | undefined
+  // A CLI's default model is its own provider's, paid for the same way as any of them.
+  const m = findModel(task.model ?? ran) ?? CATALOG.find(m => m.cli === (task.cli ?? 'claude'))
+  if (!machine || !m) return
+  // Claude reports each run's tokens but its session's cost so far, Codex its thread's tokens so far: a resumed run
+  // carries on from the last one's, unless its session started over.
+  const { usd = 0, tokens = 0, last = {} } = task.spend ?? {}
+  const usage = e.usage as Record<string, number> | undefined
+  const grew = (now: unknown, was: unknown) =>
+    typeof now !== 'number' ? 0 : typeof was === 'number' && was <= now ? now - was : now
+  const totals = task.cli === 'codex' ? usage : undefined
+  const used = (k: string) => grew(usage?.[k], totals && last.usage?.[k])
+  const [input, output] = [used('input_tokens'), used('output_tokens')]
+  const cost =
+    typeof e.total_cost_usd === 'number'
+      ? grew(e.total_cost_usd, last.cost)
+      : ((m.price?.in ?? 0) * input + (m.price?.out ?? 0) * output) / 1e6
+  const metered = costBasis(m, machine) === 'api' ? cost : 0
+  task.spend = {
+    usd: usd + metered,
+    tokens: tokens + input + output + used('cache_read_input_tokens') + used('cache_creation_input_tokens'),
+    last: { cost: e.total_cost_usd as number | undefined, usage: totals },
+  }
+  taskChanged(task)
+  if (!metered) return
+  const month = thisMonth()
+  month[m.provider] = (month[m.provider] ?? 0) + metered
+  persist(() => writeFile(SPENT, JSON.stringify(spent)))
+  broadcast({ t: 'spent', spent: month })
 }
 /** A peer's message, or undefined if it isn't JSON: one bad message mustn't stop the hub. */
 function parse(data: unknown) {
@@ -192,6 +239,7 @@ function picked(model?: string, effort?: string, cli?: Cli) {
   const ok = m && (!cli || m.cli === cli) ? m : undefined
   return { model: ok?.id, effort: known(ok?.efforts ?? EFFORTS, effort) }
 }
+const cap = (v: unknown) => (typeof v === 'number' && v > 0 && v < 1e6 ? v : undefined)
 // As many as the chat attaches (5, of up to 10 MB each); anything else is left out.
 const images = (list: unknown): Image[] =>
   Array.isArray(list)
@@ -420,6 +468,10 @@ const hub: Hub = {
   stop: stopTask,
   close: t => closeTask(t, true),
   permit,
+  budget: (p: Provider) => {
+    const limit = settings.budgets?.[p]
+    return limit === undefined ? undefined : { cap: limit, spent: thisMonth()[p] ?? 0 }
+  },
 }
 
 const MAX_HITS = 20
@@ -646,6 +698,7 @@ clients.on('connection', ws => {
     requests: requests(),
     settings,
   })
+  json(ws, { t: 'spent', spent: thisMonth() })
   ws.on('message', (data, binary) => {
     if (via.has(ws) && (binary || !READ_ONLY.has((parse(data) as ClientRequest | undefined)?.t ?? ''))) return
     if (binary) {
@@ -658,7 +711,11 @@ clients.on('connection', ws => {
     if (msg.t === 'task.start') {
       const { machineId, repo, prompt, parentId } = msg
       const title = typeof msg.title === 'string' ? msg.title.slice(0, 100) : undefined
-      startTask({ machineId, repo, prompt, parentId, title, ...picked(msg.model, msg.effort) })
+      const pick = picked(msg.model, msg.effort)
+      const machine = machines.get(machineId)
+      const over = machine && overBudget(hub, findModel(pick.model), machine)
+      if (over) return json(ws, { t: 'notice', text: over })
+      startTask({ machineId, repo, prompt, parentId, title, ...pick })
     } else if (msg.t === 'join') {
       const addresses = Object.values(networkInterfaces())
         .flatMap(list => list ?? [])
@@ -723,7 +780,7 @@ clients.on('connection', ws => {
       const agent = agentSockets.get(msg.machineId)
       if (agent) json(agent, { t: 'term.kill', key: msg.key })
     } else if (msg.t === 'settings') {
-      const { retentionDays, claudeCleanup, network, folders, resumeClaude, model } = msg.settings
+      const { retentionDays, claudeCleanup, network, folders, resumeClaude, model, budgets } = msg.settings
       const days =
         typeof retentionDays === 'number' &&
         Number.isInteger(retentionDays) &&
@@ -742,6 +799,13 @@ clients.on('connection', ws => {
             : undefined,
         resumeClaude: resumeClaude !== false,
         model: findModel(model)?.id,
+        // Only for providers an API key pays.
+        budgets:
+          budgets && typeof budgets === 'object'
+            ? Object.fromEntries(
+                Object.entries(budgets).filter(([p, v]) => 'key' in (PROVIDERS[p as Provider] ?? {}) && cap(v)),
+              )
+            : undefined,
       }
       if (settings.network !== wasNetwork) {
         listen()

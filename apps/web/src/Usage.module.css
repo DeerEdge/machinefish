@@ -8,6 +8,51 @@
   font-size: var(--text-sm);
 }
 
+/* One row per provider, each with its cap's field in line with its words. */
+.budgets {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-5);
+  font-size: var(--text-sm);
+}
+
+.budgets small {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.budget {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.budget b {
+  color: var(--text);
+  font: inherit;
+}
+
+.budget[data-over="true"] {
+  color: var(--danger);
+}
+
+.budget input {
+  width: var(--number-input);
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--hover);
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text);
+  font: inherit;
+}
+
 .tool {
   display: flex;
   align-items: center;

@@ -175,3 +175,12 @@ export function unavailable(m: Model, { runtimes, accounts }: Pick<MachineState,
     return method && method !== 'none' ? undefined : `${CLI_NAMES[m.cli]} signed out`
   return `no ${key}`
 }
+
+/** How a model is paid for on a machine: a subscription it's signed in with, else an API key, or nothing. Claude Code
+ * bills an API key in its environment ahead of a sign-in. */
+export function costBasis(m: Model, { accounts, runtimes }: Pick<MachineState, 'accounts' | 'runtimes'>): Access {
+  if (m.access.includes('local')) return 'local'
+  const { key } = PROVIDERS[m.provider] as { key?: string }
+  if (m.cli === 'claude' && key && runtimes?.keys.includes(key)) return 'api'
+  return m.access.includes('subscription') && accounts?.[m.cli]?.method === 'subscription' ? 'subscription' : 'api'
+}

@@ -1,4 +1,12 @@
-import { findModel, type Image, type TaskEvent, type TaskState } from '@machinefish/protocol'
+import {
+  CATALOG,
+  findModel,
+  type Image,
+  type MachineState,
+  type TaskEvent,
+  type TaskState,
+  unavailable,
+} from '@machinefish/protocol'
 import { ArrowUp, Mic, Square, X } from 'lucide-react'
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
@@ -341,6 +349,27 @@ function ContextMeter({ task }: { task: TaskState }) {
 const MAX_IMAGES = 5
 const MAX_BYTES = 10e6
 
+/** What an `@` just before the caret may name in an orchestrator's chat: the models its machine runs and the online
+ * machines. A mention stays plain text, which the orchestrator reads as where to run that work. */
+function mentions(text: string, caret: number, machines: MachineState[], machine?: MachineState) {
+  const q = /(?:^|\s)@([^\s@]*)$/.exec(text.slice(0, caret))?.[1].toLowerCase()
+  if (q === undefined) return []
+  return [
+    ...CATALOG.filter(m => !machine || !unavailable(m, machine)).map(m => ({ id: m.id, hint: m.label })),
+    ...machines.filter(m => m.online).map(m => ({ id: m.id, hint: 'machine' })),
+  ].filter(o => `${o.id} ${o.hint}`.toLowerCase().includes(q))
+}
+
+// Scrolls the option into view in its list only: scrollIntoView would scroll the chat and block around it too.
+function reveal(el: HTMLElement | null) {
+  const list = el?.parentElement
+  if (el && list)
+    list.scrollTop = Math.min(
+      Math.max(list.scrollTop, el.offsetTop + el.offsetHeight - list.clientHeight),
+      el.offsetTop,
+    )
+}
+
 type ComposerProps = { task: TaskState; focus: boolean; onSend?: (text: string) => boolean }
 
 /** `onSend`: where a terminal session's chat sends its messages, rather than the task's run. */
@@ -357,8 +386,20 @@ function Composer({ task, focus, onSend }: ComposerProps) {
   }, [])
   const mic = useDictation(setText)
   const { machines } = useContext(Workspace)
+  const machine = machines.find(m => m.id === task.machineId)
   // A terminal session takes the next message while it works.
   const running = task.status === 'running' && !onSend
+  // Where the caret is while it may be after an `@`; unset once a mention is picked or dismissed.
+  const [caret, setCaret] = useState<number>()
+  const [active, setActive] = useState(0)
+  const orchestrator = task.role === 'orchestrator' && !onSend
+  const offers = orchestrator && caret !== undefined ? mentions(text, caret, machines, machine) : []
+  const pick = (id: string) => {
+    const before = text.slice(0, caret).replace(/@[^\s@]*$/, `@${id} `)
+    setText(before + text.slice(caret))
+    setCaret(undefined)
+    requestAnimationFrame(() => field.current?.setSelectionRange(before.length, before.length))
+  }
   const attach = (files: FileList) => {
     if (onSend) return setNote('Paste images into the terminal')
     const picked = [...files].filter(f => f.type.startsWith('image/'))
@@ -426,20 +467,58 @@ function Composer({ task, focus, onSend }: ComposerProps) {
           ))}
         </div>
       )}
+      {offers.length > 0 && (
+        <div className={s.mentions} role="listbox" aria-label="Models and machines">
+          {offers.map((o, i) => (
+            <div
+              key={o.id}
+              ref={i === active ? reveal : undefined}
+              role="option"
+              tabIndex={-1}
+              aria-selected={i === active}
+              onMouseDown={e => {
+                e.preventDefault()
+                pick(o.id)
+              }}
+            >
+              @{o.id} <small>{o.hint}</small>
+            </div>
+          ))}
+        </div>
+      )}
       <textarea
         ref={field}
         value={text}
         rows={1}
         placeholder={
-          mic.listening ? 'Listening…' : running ? 'Working… you can type the next message' : 'Ask for changes'
+          mic.listening
+            ? 'Listening…'
+            : running
+              ? 'Working… you can type the next message'
+              : `Ask for changes${orchestrator ? ', @ for a model' : ''}`
         }
-        onChange={e => setText(e.target.value)}
+        onChange={e => {
+          setText(e.target.value)
+          setCaret(e.target.selectionStart)
+          setActive(0)
+        }}
+        onSelect={e => setCaret(e.currentTarget.selectionStart)}
+        onBlur={() => setCaret(undefined)}
         onPaste={e => {
           if (!e.clipboardData.files.length) return
           e.preventDefault()
           attach(e.clipboardData.files)
         }}
         onKeyDown={e => {
+          const move = { ArrowDown: 1, ArrowUp: offers.length - 1 }[e.key]
+          const picks = !e.shiftKey && !e.nativeEvent.isComposing
+          if (offers.length && picks && (move || ['Enter', 'Tab', 'Escape'].includes(e.key))) {
+            e.preventDefault()
+            if (move) setActive((active + move) % offers.length)
+            else if (e.key === 'Escape') setCaret(undefined)
+            else pick((offers[active] ?? offers[0]).id)
+            return
+          }
           if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return
           e.preventDefault()
           if (!running) send()
@@ -449,7 +528,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
         {!onSend && (
           <ModelOptions
             cli={task.cli ?? 'claude'}
-            machine={machines.find(m => m.id === task.machineId)}
+            machine={machine}
             model={task.model}
             effort={task.effort}
             onChange={(model, effort) => hub.send({ t: 'task.model', id: task.id, model, effort })}

@@ -1,5 +1,5 @@
 // Messages between agent, hub and browser. Type-only for now; validation lands with auth.
-import type { Runtimes } from './models.ts'
+import type { Provider, Runtimes } from './models.ts'
 
 export * from './models.ts'
 
@@ -190,7 +190,11 @@ export type Task = {
   seq?: number
   /** Its latest goal list, which the hub keeps from its events. */
   goals?: Goal[]
+  /** What its runs used: their tokens, and the USD of the metered ones (an API key; plans and local models add $0). */
+  spend?: Spend
 }
+/** `last`: what its CLI reported its session had used by its last run, which a resumed run carries on from. */
+export type Spend = { usd: number; tokens: number; last?: { cost?: number; usage?: Record<string, number> } }
 /** One line of Claude Code's `--output-format stream-json`, passed through untouched but for `at` (Codex's events
  * are translated into the same shape), or the hub's `{ type: 'prompt', text, images? }` for each message the user sent
  * (`images`: each attached image's `name` and the `file` the hub keeps it in), or the
@@ -218,7 +222,7 @@ export type Config = { plugins: string[]; marketplaces: Record<string, string>; 
 /** `retentionDays`: delete finished chats idle that long; `claudeCleanup`: also set Claude Code's own on every machine;
  * `network`: accept agents from other computers (with the join token), not just this one; `folders`: machine id → the
  * folder the start form begins with there; `resumeClaude` (on unless false): a terminal restored after a restart
- * resumes the Claude session it had. */
+ * resumes the Claude session it had; `budgets`: a monthly USD cap per provider on what API keys pay for. */
 export type Settings = {
   retentionDays?: number
   claudeCleanup?: boolean
@@ -226,7 +230,11 @@ export type Settings = {
   folders?: Record<string, string>
   resumeClaude?: boolean
   model?: string
+  budgets?: Spent
 }
+
+/** USD per provider: what API keys paid this month (plans and local models add nothing), or a cap on it. */
+export type Spent = Partial<Record<Provider, number>>
 
 /** Where the start form begins on a machine with no default folder set; its agent creates it on first use. */
 export const DEFAULT_FOLDER = '~/machinefish'
@@ -407,6 +415,8 @@ export type ClientRequest =
 export type ClientMessage =
   | { t: 'snapshot'; machines: MachineState[]; tasks: TaskState[]; requests: Handshake[]; settings: Settings }
   | { t: 'settings'; settings: Settings }
+  /** On connecting and as it grows. */
+  | { t: 'spent'; spent: Spent }
   | ({ t: 'join' } & Join)
   | { t: 'peers'; peers: Peer[]; networks: Peer[] }
   /** `expires`: in ms since the epoch. */
