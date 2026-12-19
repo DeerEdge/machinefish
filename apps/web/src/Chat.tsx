@@ -1,9 +1,9 @@
-import type { Image, TaskEvent, TaskState } from '@machinefish/protocol'
+import { findModel, type Image, type TaskEvent, type TaskState } from '@machinefish/protocol'
 import { ArrowUp, Mic, Square, X } from 'lucide-react'
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { type Content, contentOf, count, describe, MCP, SUBAGENTS, textOf } from './activity'
+import { type Content, contentOf, count, describe, MCP, modelOf, SUBAGENTS, textOf } from './activity'
 import s from './Chat.module.css'
 import { atPath, ChatTask, mentioned, type Picture, Pictures, picturesOf, Thumb } from './ChatImage'
 import { DictationOff } from './DictationOff'
@@ -289,6 +289,54 @@ function Rows({ rows, running }: { rows: Row[]; running: boolean }) {
   )
 }
 
+type Usage = Partial<
+  Record<'input_tokens' | 'output_tokens' | 'cache_creation_input_tokens' | 'cache_read_input_tokens', number>
+>
+const tokensOf = (u: Usage = {}) =>
+  (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0)
+const compact = new Intl.NumberFormat('en', { notation: 'compact' }).format
+
+/** How full the model's context window is, as of its latest request: a Claude reply's input, or Codex's last request,
+ * which the agent adds to its result. Hidden where the model's context size isn't known. Its tooltip adds up the
+ * chat's tokens and cost: each Claude run reports its own, Codex the whole thread's so far and no cost. */
+function ContextMeter({ task }: { task: TaskState }) {
+  const size = findModel(modelOf(task))?.context
+  let used: number | undefined
+  let tokens = 0
+  let cost = 0
+  for (const e of task.events) {
+    const usage = (e.message as { usage?: Usage } | undefined)?.usage
+    if (e.type === 'assistant' && usage && !e.parent_tool_use_id) used = tokensOf(usage)
+    if (e.type !== 'result') continue
+    if (typeof e.context === 'number') used = e.context
+    const run = tokensOf(e.usage as Usage) + ((e.usage as Usage)?.output_tokens ?? 0)
+    tokens = task.cli === 'codex' ? run : tokens + run
+    if (typeof e.total_cost_usd === 'number') cost += e.total_cost_usd
+  }
+  if (!size || used === undefined) return null
+  const percent = Math.round((used / size) * 100)
+  const spent = task.cli === 'codex' ? '' : ` · $${cost.toFixed(2)}`
+  return (
+    <span
+      className={s.context}
+      title={`Context: ${compact(used)} of ${compact(size)} tokens\nThis chat: ${compact(tokens)} tokens${spent}`}
+    >
+      <svg className={s.ring} viewBox="0 0 20 20" strokeWidth="4" aria-hidden="true">
+        <circle cx="10" cy="10" r="8" />
+        <circle
+          className={percent >= 90 ? s.full : percent >= 75 ? s.high : undefined}
+          cx="10"
+          cy="10"
+          r="8"
+          pathLength={100}
+          strokeDasharray={`${percent} 100`}
+        />
+      </svg>
+      {percent}%
+    </span>
+  )
+}
+
 // What the hub passes on: 5 images of up to 10 MB each.
 const MAX_IMAGES = 5
 const MAX_BYTES = 10e6
@@ -407,6 +455,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
             onChange={(model, effort) => hub.send({ t: 'task.model', id: task.id, model, effort })}
           />
         )}
+        {!onSend && <ContextMeter task={task} />}
         <span className={s.hint}>{(!mic.settings && mic.error) || note}</span>
         <DictationOff open={!!mic.settings} onSettings={() => mic.settings?.()} onClose={mic.dismiss} />
         {mic.supported && (

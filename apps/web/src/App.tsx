@@ -1,6 +1,7 @@
 import { History, Plus, SquareTerminal, SunMoon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import s from './App.module.css'
+import { firstLine, titleOf } from './activity'
 import { Blocks } from './Blocks'
 import { network } from './hub'
 import { Logo } from './Logo'
@@ -9,7 +10,7 @@ import { NeedsYou } from './NeedsYou'
 import { StartTask } from './NewTask'
 import { Plugins } from './Plugins'
 import { Search } from './Search'
-import { Settings } from './Settings'
+import { notifying, Settings } from './Settings'
 import { Sidebar } from './Sidebar'
 import { Tasks } from './Tasks'
 import { Timeline } from './Timeline'
@@ -67,18 +68,49 @@ export function App() {
   // A maximized block takes the sidebar's room too, so maximizing even a lone block visibly does something.
   const wide = view === 'Workspace' && !!layout.maximized
 
-  // The hub names a task only when it broadcasts it, so open the first new top-level task after starting one.
-  const known = useRef<Set<string>>(undefined)
-  const startingTask = () => {
-    known.current = new Set(tasks.map(t => t.id))
+  // The hub names a task only when it broadcasts it, so open the new top-level tasks after starting `count` of them
+  // (two to compare models), side by side.
+  const known = useRef<{ ids: Set<string>; left: number }>(undefined)
+  const startingTask = (count = 1) => {
+    known.current = { ids: new Set(tasks.map(t => t.id)), left: count }
   }
-  const started = tasks.find(t => known.current && !t.parentId && !known.current.has(t.id))
+  const started = tasks.find(t => known.current && !t.parentId && !known.current.ids.has(t.id))
   useEffect(() => {
-    if (!started) return
-    known.current = undefined
+    if (!started || !known.current) return
+    known.current.ids.add(started.id)
+    if (!--known.current.left) known.current = undefined
     layout.open('task', started.id)
     setView('Workspace')
   }, [started, layout.open])
+
+  // While the window is in the background, a chat finishing, failing or waiting on the user shows a system
+  // notification, which opens it.
+  const seen = useRef<{ running: Set<string>; requests: Set<string> }>(undefined)
+  // Clicked later, so it opens the chat into the layout as it is by then.
+  const openChat = useRef<(id: string) => void>(undefined)
+  openChat.current = id => {
+    layout.open('task', id)
+    setView('Workspace')
+  }
+  useEffect(() => {
+    if (!loaded) return
+    const before = seen.current
+    const running = new Set(tasks.filter(t => t.status === 'running').map(t => t.id))
+    seen.current = { running, requests: new Set(requests.map(r => r.id)) }
+    if (!before || document.hasFocus() || !notifying()) return
+    const notify = (title: string, body: string, id: string) => {
+      try {
+        new Notification(title, { body, tag: id }).onclick = () => {
+          window.machinefish ? window.machinefish.focus() : window.focus()
+          openChat.current?.(id)
+        }
+      } catch {} // a mobile browser notifies only through a service worker
+    }
+    for (const t of tasks)
+      if (!t.parentId && before.running.has(t.id) && !running.has(t.id))
+        notify(t.status === 'done' ? 'Chat finished' : 'Chat failed', firstLine(titleOf(t)), t.id)
+    for (const r of requests) if (!before.requests.has(r.id)) notify(`${r.from} needs you`, r.action, r.taskId)
+  }, [loaded, tasks, requests])
 
   // Blocks of tasks the hub no longer has (it restarted) would only hold space.
   const gone = loaded

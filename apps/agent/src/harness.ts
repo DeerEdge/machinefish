@@ -1,5 +1,5 @@
 // What each agent CLI is told and allowed for its role, and how its output reads as Claude's stream-json.
-import { globSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, globSync, readdirSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -34,6 +34,21 @@ against the repository's rules (CLAUDE.md, contributing docs, conventions), and 
 "VERDICT: FAIL", then the findings (file:line, problem, fix), most severe first.`
 const MACHINEFISH = path.join(os.homedir(), '.machinefish')
 const CODEX_HOME = process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex')
+
+/** Claude Code reads CLAUDE.md and Codex AGENTS.md, neither the other's: a repository with only one gives its
+ * instructions to the other CLI too, with the run rather than as a file written into the repository. */
+function sharedInstructions(cli: Cli, { id }: Task) {
+  const [own, other] =
+    cli === 'claude' ? [['CLAUDE.md', '.claude/CLAUDE.md'], 'AGENTS.md'] : [['AGENTS.md'], 'CLAUDE.md']
+  const dir = path.join(MACHINEFISH, 'worktrees', id)
+  if (own.some(f => existsSync(path.join(dir, f)))) return
+  try {
+    return `The repository's ${other}, its instructions for you:\n\n${readFileSync(path.join(dir, other), 'utf8')}`
+  } catch {
+    return // neither file
+  }
+}
+
 /** What no agent command may read, beyond what each CLI's sandbox hides by itself: credentials, and all the hub keeps
  * next to the worktrees (its join token, task logs, hub-<port> folders), listed since Codex ignores globs there. */
 const secrets = () => [
@@ -136,6 +151,10 @@ async function pluginTools() {
 
 /** Tells a run its role and what it may do; orchestrators also get the hub's tools, under their own token. */
 export async function roleArgs(task: Task, mcpUrl: string, gitDir: string, token?: string) {
+  const system = (role: string) => [
+    '--append-system-prompt',
+    [role, sharedInstructions('claude', task)].filter(Boolean).join('\n\n'),
+  ]
   // A verifier's worktree is its own checkout, so installs and builds may write there, but not the repository's git
   // data, where it could move the branch under review. Default mode refuses its file edits.
   if (task.role === 'verifier')
@@ -143,8 +162,7 @@ export async function roleArgs(task: Task, mcpUrl: string, gitDir: string, token
       '--permission-mode',
       'default',
       ...settings([gitDir]),
-      '--append-system-prompt',
-      VERIFIER,
+      ...system(VERIFIER),
       '--allowedTools',
       ...WEB,
       ...CHECKS,
@@ -162,8 +180,7 @@ export async function roleArgs(task: Task, mcpUrl: string, gitDir: string, token
     ...CHECKS,
     ...(await pluginTools()),
   ]
-  if (worker)
-    return [...allowed, '--append-system-prompt', WORKER('commit your changes to your branch with a clear message')]
+  if (worker) return [...allowed, ...system(WORKER('commit your changes to your branch with a clear message'))]
   // alwaysLoad: its tools come with the prompt rather than behind a tool search, so the agent sees them first.
   const machinefish = { type: 'http', url: mcpUrl, headers: { Authorization: `Bearer ${token}` }, alwaysLoad: true }
   return [
@@ -172,8 +189,7 @@ export async function roleArgs(task: Task, mcpUrl: string, gitDir: string, token
     'Bash(git merge:*)',
     // Naming them also turns Claude Code's task list on for models that leave it off.
     ...['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'],
-    '--append-system-prompt',
-    ORCHESTRATOR('claude'),
+    ...system(ORCHESTRATOR('claude')),
     '--mcp-config',
     JSON.stringify({ mcpServers: { machinefish } }),
   ]
@@ -257,6 +273,7 @@ export function codexArgs(
     tool_timeout_sec: 660,
     default_tools_approval_mode: 'approve',
   }
+  const shared = sharedInstructions('codex', task)
   const args = [
     '--json',
     ...modelArgs(task),
@@ -285,6 +302,7 @@ export function codexArgs(
     'features.computer_use=false',
     '-c',
     'features.browser_use_external=false',
+    ...(shared ? ['-c', `developer_instructions=${toml(shared)}`] : []),
     ...images.flatMap(file => ['-i', file]),
     '--',
   ]
@@ -317,15 +335,15 @@ type CodexItem = {
   error?: { message?: string }
 }
 
-/** The model a Codex thread's latest turn uses, which its events leave out, from the session log Codex keeps. */
-function turnModel(thread: string) {
+/** The latest of a kind of entry (`turn_context`, `token_count`, …) in the session log Codex keeps for a thread, which
+ * has what its events leave out. */
+function logged(thread: string, type: string) {
   try {
     const [file] = globSync(`sessions/*/*/*/rollout-*-${thread}.jsonl`, { cwd: CODEX_HOME })
     const lines = readFileSync(path.join(CODEX_HOME, file), 'utf8').split('\n')
-    const model = JSON.parse(lines.findLast(l => l.includes('"type":"turn_context"')) ?? '').payload.model
-    return typeof model === 'string' ? model : undefined
+    return JSON.parse(lines.findLast(l => l.includes(`"type":"${type}"`)) ?? '').payload
   } catch {
-    return undefined // no log: the chat shows the model picked, if any
+    return undefined // no log: the chat shows the model picked, if any, and no context meter
   }
 }
 
@@ -346,9 +364,11 @@ export function codexEvents(onThread: (id: unknown) => void) {
       thread = String(e.thread_id)
       onThread(thread)
     } else if (e.type === 'turn.started') turn = true
-    else if (e.type === 'turn.completed')
-      return { type: 'result', subtype: 'success', is_error: false, result: answer, usage: e.usage }
-    else if (e.type === 'turn.failed') return { type: 'error', message: (e.error as { message?: string })?.message }
+    else if (e.type === 'turn.completed') {
+      // Its usage adds up the whole thread; how full the context is shows in the last request's input.
+      const context = logged(thread, 'token_count')?.info?.last_token_usage?.input_tokens
+      return { type: 'result', subtype: 'success', is_error: false, result: answer, usage: e.usage, context }
+    } else if (e.type === 'turn.failed') return { type: 'error', message: (e.error as { message?: string })?.message }
     else if (e.type === 'error') return e
     else if (item?.type === 'todo_list') {
       // Its plan, as Claude's TodoWrite would send it: the first step not done is the one in progress.
@@ -395,8 +415,8 @@ export function codexEvents(onThread: (id: unknown) => void) {
     const events = [translate(e)].flat()
     if (turn && e.type.startsWith('item.')) {
       turn = false
-      const model = turnModel(thread)
-      if (model) events.unshift({ type: 'system', subtype: 'init', model })
+      const model = logged(thread, 'turn_context')?.model
+      if (typeof model === 'string') events.unshift({ type: 'system', subtype: 'init', model })
     }
     return events.filter(event => event !== undefined)
   }

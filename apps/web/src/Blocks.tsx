@@ -1,6 +1,7 @@
 import type { MachineState, TaskState } from '@machinefish/protocol'
 import { Maximize2, Minimize2, SquareTerminal, X } from 'lucide-react'
 import { AgentLogo } from './AgentLogo'
+import { titleOf } from './activity'
 import s from './Blocks.module.css'
 import { hub } from './hub'
 import { SessionChat } from './SessionChat'
@@ -31,7 +32,7 @@ function BlockView({ block, layout, tasks, machines }: Props & { block: Block })
             ? (block.command ?? 'Terminal')
             : block.kind === 'session'
               ? ((block.worker ? worker?.description : session?.name) ?? block.title ?? 'Session')
-              : (task?.prompt ?? 'Task')}
+              : ((task && titleOf(task)) ?? 'Task')}
         </span>
         <span className={s.host}>{task?.machineId ?? block.target}</span>
         <button

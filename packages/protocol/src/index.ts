@@ -182,6 +182,8 @@ export type Task = {
   model?: string
   /** Its next run's reasoning effort (one its model takes); the CLI's default when unset. */
   effort?: string
+  /** Shown before its prompt: the model, for one of two chats comparing models. */
+  title?: string
   /** Closed by its orchestrator's `wait`: its worktree is gone, but its chat stays, read-only, until that closes. */
   closed?: boolean
   /** The last of its agent's reports (TaskReport) the hub stored, so one resent after a reconnect is dropped. */
@@ -354,6 +356,7 @@ export type ClientRequest =
       parentId?: string
       model?: string
       effort?: string
+      title?: string
     }
   | { t: 'request.answer'; id: string; answer: Answer }
   | { t: 'task.diff'; id: string }

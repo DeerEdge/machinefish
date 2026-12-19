@@ -80,6 +80,13 @@ ipcMain.handle('dictate', () => {
   Menu.sendActionToFirstResponder('startDictation:')
   return dictationOn()
 })
+// A notification's click brings the app to the front, as the chat it names opens.
+ipcMain.handle('focus', e => {
+  const win = BrowserWindow.fromWebContents(e.sender)
+  if (win?.isMinimized()) win.restore()
+  win?.show()
+  app.focus({ steal: true })
+})
 ipcMain.handle(
   'dictation.settings',
   () => mac && shell.openExternal('x-apple.systempreferences:com.apple.preference.keyboard?Dictation'),

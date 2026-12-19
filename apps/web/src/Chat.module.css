@@ -435,3 +435,34 @@
   color: var(--text);
   text-overflow: ellipsis;
 }
+
+.context {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--muted);
+  font: var(--text-xs) var(--font-mono);
+}
+
+.ring {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  transform: rotate(-90deg);
+}
+
+.ring circle {
+  fill: none;
+  stroke: color-mix(in srgb, var(--muted) 40%, transparent);
+}
+
+.ring circle + circle {
+  stroke: var(--info);
+}
+
+.ring .high {
+  stroke: var(--warning);
+}
+
+.ring .full {
+  stroke: var(--danger);
+}

@@ -2,10 +2,20 @@ import { DEFAULT_FOLDER, type MachineState, type Settings as SettingsType } from
 import s from './Dialog.module.css'
 import { hub } from './hub'
 
+/** Whether this browser or app shows system notifications for chats (on unless turned off): its own setting, not the
+ * hub's, since each needs its own permission. */
+export const notifying = () =>
+  localStorage.getItem('notify') !== 'off' &&
+  typeof Notification !== 'undefined' &&
+  Notification.permission === 'granted'
+
 /** Retention: how long finished chats are kept, here and (opted in) in Claude Code on every machine; whether restored
- * terminals resume their Claude sessions; and the folder the start form begins with on each machine. */
+ * terminals resume their Claude sessions; notifications; and the folder the start form begins with on each machine. */
 export function Settings({ settings, machines }: { settings: SettingsType; machines: MachineState[] }) {
   function save(form: FormData) {
+    localStorage.setItem('notify', form.get('notify') ? 'on' : 'off')
+    // A browser asks once; the desktop app allows them.
+    if (form.get('notify') && typeof Notification !== 'undefined') Notification.requestPermission()
     const days = Number(form.get('days'))
     // Machines not connected right now keep theirs.
     const folders = { ...settings.folders }
@@ -56,6 +66,10 @@ export function Settings({ settings, machines }: { settings: SettingsType; machi
         <label className={s.check}>
           <input type="checkbox" name="resume" defaultChecked={settings.resumeClaude !== false} />
           Resume a terminal&apos;s Claude session when the terminal comes back after a restart
+        </label>
+        <label className={s.check}>
+          <input type="checkbox" name="notify" defaultChecked={notifying()} />
+          Notify me when a chat finishes, fails or needs me while machinefish is in the background
         </label>
         {machines.map(m => (
           <label key={m.id}>

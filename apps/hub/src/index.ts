@@ -651,7 +651,8 @@ clients.on('connection', ws => {
     if (!msg) return
     if (msg.t === 'task.start') {
       const { machineId, repo, prompt, parentId } = msg
-      startTask({ machineId, repo, prompt, parentId, ...picked(msg.model, msg.effort) })
+      const title = typeof msg.title === 'string' ? msg.title.slice(0, 100) : undefined
+      startTask({ machineId, repo, prompt, parentId, title, ...picked(msg.model, msg.effort) })
     } else if (msg.t === 'join') {
       const addresses = Object.values(networkInterfaces())
         .flatMap(list => list ?? [])
