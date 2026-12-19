@@ -12,11 +12,12 @@ export type Props = { machines: MachineState[]; tasks: TaskState[]; settings: Se
 type Start = { machine: string; folder?: string }
 
 const lastActive = (t: TaskState) => t.events.at(-1)?.at ?? 0
-/** The folders a machine's agents worked in, most recent first. */
+/** The folders a machine's agents worked in, most recent first; a task that failed before its agent started (a
+ * mistyped folder, say) doesn't count. */
 const recentFolders = (tasks: TaskState[], machine: string) => [
   ...new Set(
     tasks
-      .filter(t => t.machineId === machine)
+      .filter(t => t.machineId === machine && t.events.some(e => e.type === 'system'))
       .toSorted((a, b) => lastActive(b) - lastActive(a))
       .map(t => t.repo),
   ),
