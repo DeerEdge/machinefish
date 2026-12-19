@@ -165,3 +165,32 @@ button.row:enabled:hover,
     display: none;
   }
 }
+
+.item {
+  position: relative;
+}
+
+/* Shown on hover or keyboard focus, over the row's label, like a tab's close button. */
+.close {
+  position: absolute;
+  top: 50%;
+  right: var(--space-2);
+  translate: 0 -50%;
+  padding: var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--hover);
+  color: var(--muted);
+  opacity: 0;
+}
+
+.close:is(:hover, :focus-visible) {
+  color: var(--text);
+}
+
+.close:focus-visible {
+  outline: var(--rule) solid var(--info);
+}
+
+.item:is(:hover, :focus-within) .close {
+  opacity: 1;
+}

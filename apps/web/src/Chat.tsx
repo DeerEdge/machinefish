@@ -129,6 +129,7 @@ function transcript(events: TaskEvent[]) {
       if (e.type === 'prompt') out.push({ kind: 'prompt', key, text: String(e.text) })
       else if (e.type === 'error') out.push({ kind: 'error', key, text: String(e.message) })
       else if (e.type === 'pr') out.push({ kind: 'note', key, text: `Opened ${e.url}` })
+      else if (e.type === 'closed') out.push({ kind: 'note', key, text: String(e.text) })
       else if (e.type === 'result') {
         // Codex reports neither turns nor cost.
         const turns = typeof e.num_turns === 'number' ? ` · ${e.num_turns} turns` : ''
