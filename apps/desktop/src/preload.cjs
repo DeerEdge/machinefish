@@ -4,4 +4,5 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('machinefish', {
   browsers: () => ipcRenderer.invoke('browsers'),
   openIn: (url, browser) => ipcRenderer.invoke('open-in', url, browser),
+  ...(process.platform === 'darwin' && { dictate: () => ipcRenderer.invoke('dictate') }),
 })

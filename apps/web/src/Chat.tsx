@@ -1,11 +1,13 @@
 import type { TaskEvent, TaskState } from '@machinefish/protocol'
-import { ArrowUp, Square } from 'lucide-react'
+import { ArrowUp, Mic, Square } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { type Content, contentOf, count, describe, MCP } from './activity'
 import s from './Chat.module.css'
+import { useDictation } from './dictation'
 import { hub } from './hub'
+import { ModelOptions } from './ModelOptions'
 
 type Result = { text: string; error: boolean }
 type Tool = { block: Content; result?: Result; steps: Row[] }
@@ -217,9 +219,15 @@ function Rows({ rows, running }: { rows: Row[]; running: boolean }) {
 
 function Composer({ task }: { task: TaskState }) {
   const [text, setText] = useState('')
+  const field = useRef<HTMLTextAreaElement>(null)
+  const mic = useDictation(setText)
   const running = task.status === 'running'
+  // Each run's init event names the model it actually got, which the default (or an alias) leaves unsaid.
+  const used = task.events.findLast(e => e.type === 'system' && e.subtype === 'init')?.model
   const send = () => {
-    if (text.trim() && hub.send({ t: 'task.send', id: task.id, prompt: text })) setText('')
+    if (!text.trim() || !hub.send({ t: 'task.send', id: task.id, prompt: text })) return
+    mic.cancel()
+    setText('')
   }
   return (
     <form
@@ -231,9 +239,12 @@ function Composer({ task }: { task: TaskState }) {
       }}
     >
       <textarea
+        ref={field}
         value={text}
         rows={1}
-        placeholder={running ? 'Working… you can type the next message' : 'Ask for changes'}
+        placeholder={
+          mic.listening ? 'Listening…' : running ? 'Working… you can type the next message' : 'Ask for changes'
+        }
         onChange={e => setText(e.target.value)}
         onKeyDown={e => {
           if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return
@@ -242,10 +253,38 @@ function Composer({ task }: { task: TaskState }) {
         }}
       />
       <div className={s.bar}>
-        <span className={s.hint}>
-          {running ? 'Stop interrupts the agent' : 'Enter to send · Shift+Enter for a new line'}
+        {task.cli !== 'codex' && (
+          <select
+            className={s.model}
+            aria-label="Model for the next message"
+            value={task.model ?? ''}
+            onChange={e => hub.send({ t: 'task.model', id: task.id, model: e.target.value || undefined })}
+          >
+            <ModelOptions />
+          </select>
+        )}
+        <span className={s.hint} title={mic.error ? undefined : 'The model the last run used'}>
+          {mic.error || (typeof used === 'string' && used)}
         </span>
-        <button type="submit" aria-label={running ? 'Stop' : 'Send'} disabled={!running && !text.trim()}>
+        {mic.supported && (
+          <button
+            type="button"
+            className={s.mic}
+            aria-label={mic.listening ? 'Stop dictation' : 'Dictate'}
+            aria-pressed={mic.listening}
+            title={window.machinefish ? 'Dictate with macOS Dictation' : "Dictate (your browser's speech service)"}
+            onClick={() => field.current && mic.toggle(field.current)}
+          >
+            <Mic />
+          </button>
+        )}
+        <button
+          type="submit"
+          className={s.send}
+          aria-label={running ? 'Stop' : 'Send'}
+          title={running ? 'Stop the agent' : 'Send (Enter)'}
+          disabled={!running && !text.trim()}
+        >
           {running ? <Square /> : <ArrowUp />}
         </button>
       </div>

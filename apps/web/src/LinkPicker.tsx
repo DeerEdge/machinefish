@@ -5,7 +5,12 @@ import s from './LinkPicker.module.css'
 declare global {
   // Set by the desktop app's preload; absent in a plain browser.
   interface Window {
-    machinefish?: { browsers(): Promise<string[]>; openIn(url: string, browser?: string): Promise<void> }
+    machinefish?: {
+      browsers(): Promise<string[]>
+      openIn(url: string, browser?: string): Promise<void>
+      /** Starts macOS Dictation in the focused field; macOS only. */
+      dictate?(): Promise<void>
+    }
   }
 }
 
