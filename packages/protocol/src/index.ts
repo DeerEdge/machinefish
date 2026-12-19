@@ -63,6 +63,8 @@ export type Size = { cols: number; rows: number }
 
 /** Orchestrators are the chats you start; they run workers (and verifiers) as their children. */
 export type Role = 'orchestrator' | 'worker' | 'verifier'
+/** The coding agent CLI a run uses; only workers may run Codex. */
+export type Cli = 'claude' | 'codex'
 
 /** A headless agent run in its own git worktree on branch `machinefish/<id>`. */
 export type Task = {
@@ -76,9 +78,11 @@ export type Task = {
   parentId?: string
   /** What the worktree starts from (the branch a verifier checks); the repo's HEAD when unset. */
   ref?: string
+  /** Claude when unset. */
+  cli?: Cli
 }
-/** One line of Claude Code's `--output-format stream-json`, passed through untouched, or the hub's
- * `{ type: 'prompt', text }` for each message the user sent. */
+/** One line of Claude Code's `--output-format stream-json`, passed through untouched (Codex's events are translated
+ * into the same shape), or the hub's `{ type: 'prompt', text }` for each message the user sent. */
 export type TaskEvent = { type: string; [key: string]: unknown }
 export type TaskState = Task & { events: TaskEvent[] }
 
@@ -136,7 +140,7 @@ export type ClientRequest =
   | ({ t: 'term.resize'; stream: number } & Size)
   | { t: 'term.close'; stream: number }
   | { t: 'term.kill'; machineId: string; key: string }
-  | { t: 'task.start'; machineId: string; repo: string; prompt: string; parentId?: string }
+  | { t: 'task.start'; machineId: string; repo: string; prompt: string; parentId?: string; cli?: Cli }
   | { t: 'request.answer'; id: string; answer: Answer }
   | { t: 'task.diff'; id: string }
   | { t: 'task.pr'; id: string }
