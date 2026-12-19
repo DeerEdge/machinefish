@@ -6,12 +6,16 @@ type ByteListener = (stream: number, data: Uint8Array) => void
 const listeners = new Set<Listener>()
 const byteListeners = new Set<ByteListener>()
 let ws: WebSocket | undefined
+/** The hub this window shows read-only, by its key: one this computer joined, which this hub relays. */
+export const network = new URLSearchParams(location.search).get('network')?.match(/^[0-9a-f]{64}$/)?.[0]
 // Sent while connecting, e.g. by components mounting with the app; flushed once the socket opens.
 const outbox: (string | Uint8Array<ArrayBuffer>)[] = []
 
 /** One shared, self-reconnecting connection to the hub for the whole app. */
 function connect() {
-  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/client`)
+  ws = new WebSocket(
+    `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/${network ? `network/${network}/` : ''}client`,
+  )
   ws.binaryType = 'arraybuffer'
   ws.onopen = () => {
     for (const data of outbox.splice(0)) ws?.send(data)

@@ -9,6 +9,7 @@ import path from 'node:path'
 import { duplexPair } from 'node:stream'
 import { PERMISSIONS, type Peer, type Permission } from '@machinefish/protocol'
 import DHT, { type Socket } from 'hyperdht'
+import { WebSocket } from 'ws'
 
 // Computers join a hub with an access code, then reach it over HyperDHT, Holepunch's public DHT: it finds the hub by
 // its public key and holepunches a direct, end-to-end encrypted (Noise) connection, on one network or across NATs. The
@@ -233,8 +234,8 @@ function sync(key: string) {
   errors.delete(key)
 }
 
-/** A loopback port that carries each connection to a joined hub over the DHT, so the agent connects to it as to a
- * hub on this computer. */
+/** A loopback port that carries each connection to a joined hub over the DHT, so the agent and views connect to it
+ * as to a hub on this computer. */
 function tunnel(key: string) {
   const made = tunnels.get(key)
   if (made) return made.port
@@ -258,6 +259,18 @@ function tunnel(key: string) {
   )
   tunnels.set(key, { tcp, port })
   return port
+}
+/** Relays this computer's read-only view of a joined hub; the hub decides what the view may do. */
+export async function view(ws: WebSocket, key: string) {
+  if (!can(networks.get(key)?.permission, 'read')) return ws.close()
+  const port = await tunnel(key)
+  if (ws.readyState !== WebSocket.OPEN) return
+  const hub = new WebSocket(`ws://127.0.0.1:${port}/client`)
+  hub.on('message', (data, binary) => ws.send(data, { binary }))
+  ws.on('message', (data, binary) => hub.readyState === WebSocket.OPEN && hub.send(data, { binary }))
+  hub.on('error', () => {}) // it closes either way
+  hub.on('close', () => ws.close())
+  ws.on('close', () => hub.close())
 }
 function report(key: string, error?: string) {
   if (errors.get(key) === error) return

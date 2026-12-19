@@ -1,5 +1,6 @@
 import type { AccountCommand } from '@machinefish/protocol'
 import { useEffect, useState } from 'react'
+import { network } from './hub'
 
 /** `target`: a task's id, or the machine's id for the rest. `command`: a terminal that runs a sign-in or sign-out
  * instead of a shell. `cwd`: where a terminal's shell starts. `session`: the terminal key of the Claude session a
@@ -24,17 +25,19 @@ const MAX_COLUMNS = 3
 
 // A reloaded block reattaches to its shell by key, so it mustn't carry a command to run again.
 const withoutCommands = (key: string, value: unknown) => (key === 'command' ? undefined : value)
-const load = (): Column[] => JSON.parse(localStorage.getItem('layout') ?? '[]')
+// Another hub's view keeps its layout for that window only, and leaves this hub's alone.
+const storage = network ? sessionStorage : localStorage
+const load = (): Column[] => JSON.parse(storage.getItem('layout') ?? '[]')
 
 /** Blocks tiled into columns, Wave-style: new blocks fill columns left to right, then stack in the shortest. */
 export function useLayout() {
   const [columns, setColumns] = useState(load)
-  const [focused, setFocused] = useState(() => localStorage.getItem('focused') ?? '')
-  const [maximized, setMaximized] = useState(() => localStorage.getItem('maximized') ?? '')
+  const [focused, setFocused] = useState(() => storage.getItem('focused') ?? '')
+  const [maximized, setMaximized] = useState(() => storage.getItem('maximized') ?? '')
 
-  useEffect(() => localStorage.setItem('layout', JSON.stringify(columns, withoutCommands)), [columns])
-  useEffect(() => localStorage.setItem('focused', focused), [focused])
-  useEffect(() => localStorage.setItem('maximized', maximized), [maximized])
+  useEffect(() => storage.setItem('layout', JSON.stringify(columns, withoutCommands)), [columns])
+  useEffect(() => storage.setItem('focused', focused), [focused])
+  useEffect(() => storage.setItem('maximized', maximized), [maximized])
 
   /** `id` reopens a terminal's shell by its key, or a session's chat, focusing its block if there is one. */
   function open(

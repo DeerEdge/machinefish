@@ -52,6 +52,12 @@
   flex: 1;
 }
 
+.network {
+  color: var(--warning);
+  font-size: var(--text-sm);
+  -webkit-app-region: no-drag;
+}
+
 .toggle[aria-pressed="true"] {
   color: var(--info);
 }

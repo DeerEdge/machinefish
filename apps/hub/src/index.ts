@@ -28,7 +28,7 @@ import {
 } from '@machinefish/protocol'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
 import { type Hub, type StartFields, serveMcp } from './mcp.ts'
-import { claim, createCode, join, leave, lists, may, named, openP2p, peerKey, setPeer } from './p2p.ts'
+import { claim, createCode, join, leave, lists, may, named, openP2p, peerKey, setPeer, view } from './p2p.ts'
 
 const HISTORY = 60
 const machines = new Map<string, MachineState>()
@@ -62,6 +62,8 @@ function unwatch(match: (w: Watch) => boolean) {
 
 const agents = new WebSocketServer({ noServer: true })
 const clients = new WebSocketServer({ noServer: true })
+// This computer's views of hubs it joined.
+const views = new WebSocketServer({ noServer: true })
 
 const json = (ws: WebSocket, msg: ClientMessage | HubMessage) =>
   ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(msg))
@@ -319,8 +321,11 @@ const joins = (req: IncomingMessage) => {
 const local = (req: IncomingMessage) => req.socket.remoteAddress === '127.0.0.1'
 // Agents that joined from another computer with the token, cut off when network mode is turned off.
 const remote = new WeakSet<WebSocket>()
-// Agents of computers paired over the DHT, by the computer's key.
+// Agents and views of computers paired over the DHT, by the computer's key.
 const via = new WeakMap<WebSocket, string>()
+// What a paired computer's view may ask for: what it can see, never a change, a terminal, a sign-in or the token.
+const READ_ONLY = new Set(['image'])
+const NAME_TAKEN = 4009
 
 /** Lets an orchestrator act on another machine once the user allows it; its tool call waits until then. */
 function permit(caller: TaskState, to: string, action: string) {
@@ -463,8 +468,9 @@ agents.on('connection', ws => {
       // A name gets a machine's tasks and terminals, so a paired computer keeps the one it first used, which isn't
       // already known here, and no other agent may take it.
       const known = machines.has(id) || [...tasks.values()].some(t => t.machineId === id)
-      if (typeof id !== 'string' || (machine && machine.id !== id) || (key ? !claim(key, id, known) : named(id)))
-        return ws.close()
+      if (typeof id !== 'string' || (machine && machine.id !== id)) return ws.close()
+      // Taken (two computers may share a hostname): the agent tries another, and keeps the first it gets.
+      if (key ? !claim(key, id, known) : named(id)) return ws.close(NAME_TAKEN)
       const prev = machines.get(msg.machine.id)
       // History and the last sample outlive a reconnect, so charts don't restart from empty.
       machine = { cpu: [], mem: [], netRx: [], netTx: [], ...prev, ...msg.machine, online: true }
@@ -588,6 +594,7 @@ clients.on('connection', ws => {
     settings,
   })
   ws.on('message', (data, binary) => {
+    if (via.has(ws) && (binary || !READ_ONLY.has((parse(data) as ClientRequest | undefined)?.t ?? ''))) return
     if (binary) {
       const s = streamOf(data)
       if (s?.client === ws) s.agent.send(data)
@@ -787,21 +794,24 @@ const server = createServer(async (req, res) => {
   }
 })
 server.on('upgrade', (req, socket, head) => {
-  const wss = { '/agent': agents, '/client': clients }[req.url ?? '']
+  const network = /^\/network\/([0-9a-f]{64})\/client$/.exec(req.url ?? '')?.[1]
+  const wss = network ? views : { '/agent': agents, '/client': clients }[req.url ?? '']
   // Browsers always send Origin, so this stops any web page you visit from driving the hub (terminals, pushes).
   // Agents aren't browsers and send none, nor do a paired computer's connections, so a page can't use its tunnel
   // (through DNS rebinding) either.
   const origin = req.headers.origin
   if (!wss || (origin && (peerKey(req) || URL.parse(origin)?.host !== req.headers.host))) return socket.destroy()
-  // Another computer may only join as an agent: with the token, or paired over the DHT with permission to share.
-  if (!local(req) && !(wss === agents && (joins(req) || may(req, 'share'))))
+  // Another computer may only join as an agent, with the token or paired over the DHT with permission to share, or
+  // view this hub, paired with permission to read.
+  if (!local(req) && !(wss === agents ? joins(req) || may(req, 'share') : wss === clients && may(req, 'read')))
     return socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n')
   wss.handleUpgrade(req, socket, head, ws => {
     ws.on('error', () => {}) // a bad frame closes that connection; it mustn't stop the hub
     const key = peerKey(req)
     if (key) via.set(ws, key)
     else if (!local(req)) remote.add(ws)
-    wss.emit('connection', ws, req)
+    if (network) view(ws, network)
+    else wss.emit('connection', ws, req)
   })
 })
 
@@ -811,5 +821,7 @@ function listen() {
   server.close()
   server.listen(HUB_PORT, host, () => console.log(`hub listening on ${host}:${HUB_PORT}`))
 }
-await openP2p(DATA, server, () => broadcast({ t: 'peers', ...lists() }))
+await openP2p(DATA, server, () => {
+  for (const ws of clients.clients) if (!via.has(ws)) json(ws, { t: 'peers', ...lists() })
+})
 listen()

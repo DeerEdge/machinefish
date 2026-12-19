@@ -73,9 +73,13 @@
   flex-direction: column;
 }
 
-.peers button {
+.peers :is(button, select) {
   padding: var(--space-1) var(--space-3);
   background: var(--hover);
+}
+
+.peers a {
+  color: var(--info);
 }
 
 .join {

@@ -1,4 +1,4 @@
-import type { Join, Peer, Settings } from '@machinefish/protocol'
+import { type Join, PERMISSIONS, type Peer, type Permission, type Settings } from '@machinefish/protocol'
 import { Plus } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -26,11 +26,31 @@ function Copyable({ text, token, shown }: { text: string; token: string; shown: 
   )
 }
 
+function PermissionPicker(props: { label: string; value: Permission; onChange: (p: Permission) => void }) {
+  return (
+    <select aria-label={props.label} value={props.value} onChange={e => props.onChange(e.target.value as Permission)}>
+      {Object.entries(PERMISSIONS).map(([p, name]) => (
+        <option key={p} value={p}>
+          {name}
+        </option>
+      ))}
+    </select>
+  )
+}
+
+/** This window, showing a joined hub read-only. */
+function viewOf(key: string) {
+  const query = new URLSearchParams(location.search)
+  query.set('network', key)
+  return `?${query}`
+}
+
 /** Access codes: this hub makes them for other computers, and joins the hubs whose codes it's given. */
 function Pairing() {
   const [code, setCode] = useState<{ code: string; expires: number }>()
   const [lists, setLists] = useState<{ peers: Peer[]; networks: Peer[] }>({ peers: [], networks: [] })
   const [entered, setEntered] = useState('')
+  const [permission, setPermission] = useState<Permission>('share')
   const [joining, setJoining] = useState<{ error?: string; busy?: true }>({})
   useEffect(() => {
     const off = hub.on(msg => {
@@ -67,6 +87,11 @@ function Pairing() {
           {lists.peers.map(p => (
             <li key={p.key}>
               <span>{p.name}</span>
+              <PermissionPicker
+                label={`What ${p.name} may do`}
+                value={p.permission}
+                onChange={permission => hub.send({ t: 'peer', key: p.key, permission })}
+              />
               <button type="button" onClick={() => hub.send({ t: 'peer', key: p.key })}>
                 Revoke
               </button>
@@ -77,18 +102,19 @@ function Pairing() {
 
       <h3>Join a network</h3>
       <p className={d.muted}>
-        Enter the access code another computer&apos;s machinefish made, to lend it this computer: it can run terminals
-        and agents here.
+        Enter the access code another computer&apos;s machinefish made. Read shows its machines and agents here, without
+        changing anything there; Share lends it this computer, to run terminals and agents on.
       </p>
       <form
         className={s.join}
         onSubmit={e => {
           e.preventDefault()
           setJoining({ busy: true })
-          hub.send({ t: 'network.join', code: entered, permission: 'share' })
+          hub.send({ t: 'network.join', code: entered, permission })
         }}
       >
         <input aria-label="Access code" placeholder="MF-…" value={entered} onChange={e => setEntered(e.target.value)} />
+        <PermissionPicker label="What to do there" value={permission} onChange={setPermission} />
         <button type="submit" className={d.primary} disabled={!entered.trim() || joining.busy}>
           {joining.busy ? 'Joining…' : 'Join'}
         </button>
@@ -99,9 +125,10 @@ function Pairing() {
           {lists.networks.map(n => (
             <li key={n.key}>
               <span>
-                {n.name}
+                {n.name} · {PERMISSIONS[n.permission]}
                 {n.error && <span className={s.error}>{n.error}</span>}
               </span>
+              {n.permission !== 'share' && <a href={viewOf(n.key)}>View</a>}
               <button type="button" onClick={() => hub.send({ t: 'network.leave', key: n.key })}>
                 Leave
               </button>

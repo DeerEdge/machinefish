@@ -206,8 +206,11 @@ function osVersion() {
   } catch {} // fall back to the kernel version
 }
 
+const BASE_NAME = process.env.MACHINEFISH_MACHINE ?? os.hostname().split('.')[0]
+const NAME_TAKEN = 4009
+let renamed = 0
 const info: MachineInfo = {
-  id: process.env.MACHINEFISH_MACHINE ?? os.hostname().split('.')[0],
+  id: BASE_NAME,
   os: platforms[process.platform] ?? 'Linux',
   osVersion: osVersion() ?? os.release(),
   arch: os.arch(),
@@ -1212,7 +1215,9 @@ function connect(attempt = 0) {
   ws.on('error', e => {
     if (!attempt) console.error(`can't connect to ${HUB_URL}: ${e.message}`)
   })
-  ws.on('close', () => {
+  ws.on('close', code => {
+    // The hub has another machine by this name: try the next, "name-2", "name-3"…, which it then keeps for us.
+    if (code === NAME_TAKEN) info.id = `${BASE_NAME}-${++renamed + 1}`
     for (const stream of [...streamShells.keys()]) detach(stream)
     for (const w of watches.values()) w.stop?.()
     watches.clear()

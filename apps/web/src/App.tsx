@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Agents } from './Agents'
 import s from './App.module.css'
 import { Blocks } from './Blocks'
+import { network } from './hub'
 import { Logo } from './Logo'
 import { Machines } from './Machines'
 import { NeedsYou } from './NeedsYou'
@@ -21,6 +22,10 @@ import { useMachinefish } from './useMachinefish'
 
 const views = ['Workspace', 'Machines', 'Agents', 'Plugins', 'Settings'] as const
 type Theme = 'light' | 'dark'
+
+// This hub's own view, from another hub's.
+const home = new URLSearchParams(location.search)
+home.delete('network')
 
 function initialTheme(): Theme {
   const saved = localStorage.getItem('theme')
@@ -104,21 +109,29 @@ export function App() {
           ))}
         </div>
         <span className={s.spacer} />
-        <button
-          type="button"
-          aria-label="New terminal"
-          title={terminalOn ? `New terminal on ${terminalOn.id}` : 'No machine online'}
-          disabled={!terminalOn}
-          onClick={() =>
-            terminalOn &&
-            openTerminal(terminalOn.id, {
-              cwd: focusedTask?.machineId === terminalOn.id ? `~/.machinefish/worktrees/${focusedTask.id}` : undefined,
-            })
-          }
-        >
-          <SquareTerminal />
-          <Plus />
-        </button>
+        {network && (
+          <a className={s.network} href={`?${home}`}>
+            Read only · back to this computer
+          </a>
+        )}
+        {!network && (
+          <button
+            type="button"
+            aria-label="New terminal"
+            title={terminalOn ? `New terminal on ${terminalOn.id}` : 'No machine online'}
+            disabled={!terminalOn}
+            onClick={() =>
+              terminalOn &&
+              openTerminal(terminalOn.id, {
+                cwd:
+                  focusedTask?.machineId === terminalOn.id ? `~/.machinefish/worktrees/${focusedTask.id}` : undefined,
+              })
+            }
+          >
+            <SquareTerminal />
+            <Plus />
+          </button>
+        )}
         <NeedsYou requests={requests} tasks={tasks} />
         <button type="button" className={s.toggle} aria-pressed={timeline} onClick={() => setTimeline(!timeline)}>
           <History /> Timeline
@@ -166,7 +179,7 @@ export function App() {
           layout.columns.length ? (
             <Blocks layout={layout} tasks={tasks} machines={machines} />
           ) : (
-            <StartTask machines={machines} tasks={tasks} settings={settings} onStart={startingTask} />
+            !network && <StartTask machines={machines} tasks={tasks} settings={settings} onStart={startingTask} />
           )
         ) : view === 'Machines' ? (
           <Machines machines={machines} />

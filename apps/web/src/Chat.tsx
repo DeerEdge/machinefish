@@ -8,7 +8,7 @@ import s from './Chat.module.css'
 import { atPath, ChatTask, mentioned, type Picture, Pictures, picturesOf, Thumb } from './ChatImage'
 import { DictationOff } from './DictationOff'
 import { useDictation } from './dictation'
-import { hub } from './hub'
+import { hub, network } from './hub'
 import { ModelOptions } from './ModelOptions'
 import { STARTS, Subagent } from './Subagent'
 import { GoalList, progress } from './Tasks'
@@ -479,7 +479,7 @@ export function Chat({ readOnly, ...props }: ComposerProps & { readOnly?: boolea
       {task.closed ? (
         <p className={s.closed}>Closed: its worktree was removed</p>
       ) : (
-        !readOnly && <Composer {...props} />
+        !readOnly && !network && <Composer {...props} />
       )}
     </div>
   )
