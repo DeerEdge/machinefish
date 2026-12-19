@@ -71,7 +71,8 @@ export type Config = { plugins: string[]; marketplaces: Record<string, string>; 
 
 /** Agent → hub. */
 export type AgentMessage =
-  | { t: 'hello'; machine: MachineInfo }
+  /** `running`: ids of the tasks this agent is still running, so the hub can fail the ones it lost. */
+  | { t: 'hello'; machine: MachineInfo; running: string[] }
   | ({ t: 'stats' } & Stats)
   | { t: 'term.exit'; stream: number }
   | { t: 'task.event'; id: string; event: TaskEvent }

@@ -228,6 +228,11 @@ const baseKey = (id: string) => `branch.machinefish/${id}.machinefishbase`
 // Kept with the branch rather than in memory so follow-ups still resume the conversation after an agent restart.
 const sessionKey = (id: string) => `branch.machinefish/${id}.machinefishsession`
 const children = new Map<string, ChildProcess>()
+// A run outliving its agent can't report anything, so stop runs with it (node --watch restarts send SIGTERM).
+process.once('SIGTERM', () => {
+  for (const child of children.values()) child.kill()
+  process.exit()
+})
 const report = (id: string, event: TaskEvent) =>
   send({ t: 'task.event', id, event: { ...event, uuid: crypto.randomUUID() } })
 
@@ -429,7 +434,7 @@ function connect(attempt = 0) {
   ws.on('open', () => {
     attempt = 0
     console.log(`connected to ${HUB_URL} as ${info.id}`)
-    send({ t: 'hello', machine: info })
+    send({ t: 'hello', machine: info, running: [...children.keys()] })
     readConfig().then(
       config => send({ t: 'config', config }),
       e => console.error('config:', errorText(e)),
