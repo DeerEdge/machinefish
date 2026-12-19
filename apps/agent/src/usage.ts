@@ -1,0 +1,169 @@
+import { createReadStream } from 'node:fs'
+import { readdir, stat } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { createInterface } from 'node:readline'
+import type { Limit, TaskEvent, TokenDay, ToolUsage, Usage } from '@machinefish/protocol'
+
+// Token counts, model names and limits only: transcript content never leaves this file.
+const DAYS = 14
+const CLAUDE = path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude'), 'projects')
+const CODEX = path.join(process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex'), 'sessions')
+
+type Row = Omit<TokenDay, 'day'> & { at: number; id?: string }
+type Reading = Omit<ToolUsage, 'days'>
+type Parsed = { rows: Row[]; limits?: Reading }
+
+const lines = (file: string) => createInterface({ input: createReadStream(file), crlfDelay: Number.POSITIVE_INFINITY })
+
+async function claudeFile(file: string): Promise<Parsed> {
+  const rows: Row[] = []
+  for await (const line of lines(file)) {
+    // Only assistant messages carry usage; everything else is skipped unparsed.
+    if (!line.includes('"usage"')) continue
+    try {
+      const { type, timestamp, message: m } = JSON.parse(line)
+      const u = m?.usage
+      if (type !== 'assistant' || !u || m.model === '<synthetic>') continue
+      rows.push({
+        id: m.id,
+        at: Date.parse(timestamp),
+        model: m.model,
+        input: u.input_tokens ?? 0,
+        output: u.output_tokens ?? 0,
+        cacheRead: u.cache_read_input_tokens ?? 0,
+        cacheWrite: u.cache_creation_input_tokens ?? 0,
+      })
+    } catch {} // a line still being written
+  }
+  return { rows }
+}
+
+type CodexWindow = { used_percent: number; window_minutes: number; resets_at?: number; resets_in_seconds?: number }
+const codexLimit = (w: CodexWindow, at: number): Limit => ({
+  window: w.window_minutes % 1440 ? `${w.window_minutes / 60}h` : `${w.window_minutes / 1440}d`,
+  usedPercent: w.used_percent,
+  // Older Codex versions give seconds from the event instead of a time.
+  resetsAt: w.resets_at
+    ? w.resets_at * 1000
+    : w.resets_in_seconds !== undefined
+      ? at + w.resets_in_seconds * 1000
+      : undefined,
+})
+
+async function codexFile(file: string): Promise<Parsed> {
+  const rows: Row[] = []
+  let model = 'unknown'
+  let prev: Record<string, number> = {}
+  let limits: Reading | undefined
+  for await (const line of lines(file)) {
+    if (!line.includes('"turn_context"') && !line.includes('"token_count"')) continue
+    try {
+      const { type, timestamp, payload: p } = JSON.parse(line)
+      if (type === 'turn_context') model = p.model ?? model
+      if (p?.type !== 'token_count') continue
+      const at = Date.parse(timestamp)
+      const rl = p.rate_limits
+      if (rl)
+        limits = {
+          plan: rl.plan_type ?? undefined,
+          limitsAt: at,
+          limits: [rl.primary, rl.secondary].filter(Boolean).map(w => codexLimit(w, at)),
+        }
+      const total = p.info?.total_token_usage
+      if (!total) continue
+      // Codex repeats token_count when only the limits change, so count the growth of the running total.
+      const grew = (k: string) => (total[k] ?? 0) - (prev[k] ?? 0)
+      // Codex's input includes the cached part.
+      const cacheRead = grew('cached_input_tokens')
+      rows.push({
+        at,
+        model,
+        input: grew('input_tokens') - cacheRead,
+        output: grew('output_tokens'),
+        cacheRead,
+        cacheWrite: 0,
+      })
+      prev = total
+    } catch {}
+  }
+  return { rows, limits }
+}
+
+// Transcripts are large and only grow, so a file is read again only when its size or mtime changes.
+const cache = new Map<string, { size: number; mtimeMs: number; parsed: Parsed }>()
+
+/** Parsed files under `dir` changed since `cutoff`; older ones can't hold rows we'd show. */
+async function scan(
+  dir: string,
+  match: (name: string) => boolean,
+  parse: (file: string) => Promise<Parsed>,
+  cutoff: number,
+) {
+  const out: Parsed[] = []
+  for (const f of await readdir(dir, { recursive: true, withFileTypes: true }).catch(() => [])) {
+    if (!f.isFile() || !match(f.name)) continue
+    const file = path.join(f.parentPath, f.name)
+    const st = await stat(file).catch(() => undefined)
+    if (!st || st.mtimeMs < cutoff) {
+      cache.delete(file)
+      continue
+    }
+    let hit = cache.get(file)
+    if (hit?.size !== st.size || hit.mtimeMs !== st.mtimeMs) {
+      hit = { size: st.size, mtimeMs: st.mtimeMs, parsed: await parse(file) }
+      cache.set(file, hit)
+    }
+    out.push(hit.parsed)
+  }
+  return out
+}
+
+/** Rows summed per local day and model; Claude writes a message once per content block, so ids count once. */
+function days(parsed: Parsed[], cutoff: number) {
+  const seen = new Set<string>()
+  const out = new Map<string, TokenDay>()
+  for (const r of parsed.flatMap(p => p.rows)) {
+    if (!(r.at >= cutoff) || (r.id && seen.has(r.id))) continue
+    if (r.id) seen.add(r.id)
+    const day = new Date(r.at).toLocaleDateString('sv') // YYYY-MM-DD, local time
+    const d = out.get(`${day} ${r.model}`) ?? { day, model: r.model, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    d.input += r.input
+    d.output += r.output
+    d.cacheRead += r.cacheRead
+    d.cacheWrite += r.cacheWrite
+    out.set(`${day} ${r.model}`, d)
+  }
+  return [...out.values()].filter(d => d.input + d.output + d.cacheRead + d.cacheWrite)
+}
+
+// Claude Code keeps its plan limits nowhere on disk; it reports them only in the stream of a run, so the agent
+// remembers the latest from the runs it starts.
+let claudeLimits: Reading = {}
+type ClaudeWindow = { utilization?: number; resetsAt?: number }
+export function claudeRateLimit(event: TaskEvent) {
+  const info = (event.rate_limit_info ?? {}) as ClaudeWindow & { rateLimitType?: string; unifiedWindows?: object }
+  const windows = Object.entries(info.unifiedWindows ?? { [info.rateLimitType ?? 'limit']: info }) as [
+    string,
+    ClaudeWindow,
+  ][]
+  const limits = windows
+    .filter(([, w]) => typeof w.utilization === 'number')
+    .map(([name, w]) => ({
+      window: name.replace('five_hour', '5h').replace('seven_day', '7d').replaceAll('_', ' '),
+      // A fraction, unlike Codex's percent.
+      usedPercent: Math.round((w.utilization ?? 0) * 100),
+      resetsAt: w.resetsAt && w.resetsAt * 1000,
+    }))
+  if (limits.length) claudeLimits = { limits, limitsAt: Date.now() }
+}
+
+export async function readUsage(): Promise<Usage> {
+  const start = new Date()
+  start.setHours(0, 0, 0, 0)
+  const cutoff = start.setDate(start.getDate() - (DAYS - 1))
+  const claude = await scan(CLAUDE, n => n.endsWith('.jsonl'), claudeFile, cutoff)
+  const codex = await scan(CODEX, n => n.startsWith('rollout-') && n.endsWith('.jsonl'), codexFile, cutoff)
+  const latest = codex.flatMap(p => p.limits ?? []).sort((a, b) => (b.limitsAt ?? 0) - (a.limitsAt ?? 0))[0]
+  return { claude: { ...claudeLimits, days: days(claude, cutoff) }, codex: { ...latest, days: days(codex, cutoff) } }
+}

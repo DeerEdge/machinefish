@@ -37,7 +37,27 @@ export type MachineState = MachineInfo & {
   stats?: Stats
   /** User-scope marketplace plugin ids (`name@marketplace`) from the machine's last config. */
   plugins?: string[]
+  usage?: Usage
 }
+
+/** A plan limit window (`5h`, `7d`, …) as the tool last reported it; `resetsAt` in ms since the epoch. */
+export type Limit = { window: string; usedPercent: number; resetsAt?: number }
+
+/** Tokens one model used on one local day (`YYYY-MM-DD`). `input` excludes cache reads and writes. */
+export type TokenDay = {
+  day: string
+  model: string
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+}
+
+/** `limits` is absent when the machine has no reading; `limitsAt` is when the tool reported them. */
+export type ToolUsage = { limits?: Limit[]; limitsAt?: number; plan?: string; days: TokenDay[] }
+
+/** A machine's Claude Code and Codex usage, from local files only: numbers, never transcript content. */
+export type Usage = { claude: ToolUsage; codex: ToolUsage }
 
 export type Size = { cols: number; rows: number }
 
@@ -85,6 +105,7 @@ export type AgentMessage =
   | { t: 'task.diff'; id: string; diff: string; error?: string }
   | { t: 'config'; config: Config }
   | ({ t: 'plugin.result' } & PluginInstall & { error?: string })
+  | { t: 'usage'; usage: Usage }
 
 /** A plugin to install: user scope, or project scope in `repo` (a folder on that machine) when set. */
 export type PluginInstall = { plugin: string; repo?: string }

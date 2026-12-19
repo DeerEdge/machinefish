@@ -286,6 +286,8 @@ agents.on('connection', ws => {
     } else if (msg.t === 'plugin.result') {
       if (machine) broadcast({ ...msg, machineId: machine.id })
       return
+    } else if (msg.t === 'usage') {
+      if (machine) machine.usage = msg.usage
     } else if (machine) {
       const { t, ...stats } = msg
       const push = (history: number[], value: number) => [...history, value].slice(-HISTORY)

@@ -31,6 +31,8 @@
   --chart-height: 84px;
   --chart-height-sm: 48px;
   --swatch: 8px;
+  --limit-label: 3ch; /* a limit window's name: 5h, 7d */
+  --meter-height: 8px;
   --core-height: 10px;
   --num-col: 64px;
   --chat-width: 760px; /* a readable line length for prose */

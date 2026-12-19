@@ -100,9 +100,14 @@ function MachineTree({ m, all, selected, onSelect, onOpenTerminal }: Props & { m
   )
 }
 
-type SidebarProps = Props & { machines: MachineState[]; tasks: TaskState[]; onShowTasks: () => void }
+type SidebarProps = Props & {
+  machines: MachineState[]
+  tasks: TaskState[]
+  onShowTasks: () => void
+  onUsage: () => void
+}
 
-export function Sidebar({ machines, tasks, onShowTasks, ...props }: SidebarProps) {
+export function Sidebar({ machines, tasks, onShowTasks, onUsage, ...props }: SidebarProps) {
   return (
     <nav className={s.nav}>
       <div className={s.row}>
@@ -111,9 +116,9 @@ export function Sidebar({ machines, tasks, onShowTasks, ...props }: SidebarProps
       <button type="button" className={cx(s.row, s.link)} onClick={onShowTasks}>
         <ListChecks /> Tasks <span className={s.meta}>{tasks.length}</span>
       </button>
-      <div className={s.row}>
+      <button type="button" className={cx(s.row, s.link)} onClick={onUsage}>
         <Gauge /> Usage
-      </div>
+      </button>
       <div className={s.section}>
         Machines
         <button type="button">
