@@ -226,12 +226,17 @@ function Rows({ rows, running }: { rows: Row[]; running: boolean }) {
 const MAX_IMAGES = 5
 const MAX_BYTES = 10e6
 
-function Composer({ task }: { task: TaskState }) {
+function Composer({ task, focus }: { task: TaskState; focus: boolean }) {
   const [text, setText] = useState('')
   const [images, setImages] = useState<(Image & { url: string })[]>([])
   const [dropping, setDropping] = useState(false)
   const [note, setNote] = useState('')
   const field = useRef<HTMLTextAreaElement>(null)
+  // Only as it opens, like a terminal: refocusing on every click into the block would cut short selecting text.
+  const focusOnOpen = useRef(focus)
+  useEffect(() => {
+    if (focusOnOpen.current) field.current?.focus()
+  }, [])
   const mic = useDictation(setText)
   const running = task.status === 'running'
   // Each run's init event names the model it actually got, which the default (or an alias) leaves unsaid.
@@ -357,7 +362,7 @@ function Composer({ task }: { task: TaskState }) {
 }
 
 /** A task's Claude Code stream-json events as a terminal-style transcript: prose, and one row per tool call. */
-export function Chat({ task }: { task: TaskState }) {
+export function Chat({ task, focus }: { task: TaskState; focus: boolean }) {
   const end = useRef<HTMLDivElement>(null)
   const { events } = task
   const rows = useMemo(() => transcript(events), [events])
@@ -381,7 +386,7 @@ export function Chat({ task }: { task: TaskState }) {
         )}
         <div ref={end} />
       </div>
-      <Composer task={task} />
+      <Composer task={task} focus={focus} />
     </div>
   )
 }

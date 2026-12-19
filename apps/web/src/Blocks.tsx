@@ -48,10 +48,15 @@ function BlockView({ block, layout, tasks }: Props & { block: Block }) {
       </header>
       <div className={s.body}>
         {block.kind === 'terminal' ? (
-          <Terminal machineId={block.target} shellKey={block.id} command={block.command} />
+          <Terminal
+            machineId={block.target}
+            shellKey={block.id}
+            command={block.command}
+            focus={layout.focused === block.id}
+          />
         ) : task ? (
           <Workspace value={{ tasks, open: id => layout.open('task', id) }}>
-            <TaskView task={task} />
+            <TaskView task={task} focus={layout.focused === block.id} />
           </Workspace>
         ) : (
           <p className={s.empty}>This task is no longer on the hub.</p>

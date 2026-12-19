@@ -6,8 +6,9 @@ import { hub } from './hub'
 import s from './TaskView.module.css'
 import { Terminal } from './Terminal'
 
-/** The task's chat, with its shell (in the task's worktree) opened as a pane beside it on demand. */
-export function TaskView({ task }: { task: TaskState }) {
+/** The task's chat, with its shell (in the task's worktree) opened as a pane beside it on demand. `focus`: the chat
+ * takes the keyboard as it opens. */
+export function TaskView({ task, focus }: { task: TaskState; focus: boolean }) {
   const [terminal, setTerminal] = useState(false)
   const cwd = `~/.machinefish/worktrees/${task.id}`
   return (
@@ -29,7 +30,7 @@ export function TaskView({ task }: { task: TaskState }) {
         </button>
       </header>
       <div className={s.panes}>
-        <Chat task={task} />
+        <Chat task={task} focus={focus} />
         {terminal && (
           <section className={s.terminal} aria-label="Terminal">
             <header className={s.pane}>
@@ -40,7 +41,7 @@ export function TaskView({ task }: { task: TaskState }) {
                 <X />
               </button>
             </header>
-            <Terminal machineId={task.machineId} shellKey={task.id} cwd={cwd} />
+            <Terminal machineId={task.machineId} shellKey={task.id} cwd={cwd} focus />
           </section>
         )}
       </div>

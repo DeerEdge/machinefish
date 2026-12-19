@@ -19,13 +19,15 @@ const themeFromTokens = () => ({
 // Bare when safe, else single-quoted, like the paths other terminals type for dropped files.
 const shellQuote = (path: string) => (/^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`)
 
-type Props = { machineId: string; shellKey: string; cwd?: string; command?: AccountCommand }
+type Props = { machineId: string; shellKey: string; cwd?: string; command?: AccountCommand; focus?: boolean }
 
 /** A shell on `machineId` (or `command` in place of one), named by `shellKey`: it survives reloads and hub restarts
- * until killed with that key. */
-export function Terminal({ machineId, shellKey, cwd, command }: Props) {
+ * until killed with that key. `focus`: it takes the keyboard as it opens. */
+export function Terminal({ machineId, shellKey, cwd, command, focus }: Props) {
   const el = useRef<HTMLDivElement>(null)
   const term = useRef<XTerm>(null)
+  // Only as it opens: after a reload every terminal opens at once, and only the focused block's may take the keyboard.
+  const focusOnOpen = useRef(focus)
   const [link, setLink] = useState<string>()
   const [dropping, setDropping] = useState(false)
   // Only the desktop app can tell a dropped file's path; a browser keeps its default.
@@ -86,7 +88,7 @@ export function Terminal({ machineId, shellKey, cwd, command }: Props) {
     })
     retheme.observe(document.documentElement, { attributeFilter: ['data-theme'] })
     open()
-    xterm.focus()
+    if (focusOnOpen.current) xterm.focus()
 
     return () => {
       // Detach only: the shell keeps running for the next mount (closing the block kills it).
