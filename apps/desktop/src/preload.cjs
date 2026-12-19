@@ -1,5 +1,5 @@
 // Plain CommonJS so the sandboxed preload loads as is, from source and packaged alike.
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 contextBridge.exposeInMainWorld('machinefish', {
   browsers: () => ipcRenderer.invoke('browsers'),
@@ -17,5 +17,6 @@ contextBridge.exposeInMainWorld('machinefish', {
     ipcRenderer.on('update.busy', forward)
     return () => ipcRenderer.off('update.busy', forward)
   },
+  pathForFile: file => webUtils.getPathForFile(file),
   ...(process.platform === 'darwin' && { dictate: () => ipcRenderer.invoke('dictate') }),
 })
