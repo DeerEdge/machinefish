@@ -13,6 +13,13 @@ Keep changes as small as possible in lines of code.
 - Delete dead code and stale comments. Comments explain *why*, not *what*.
 - Never trade clarity for brevity. A smaller diff that does the same job wins review.
 
+## Code style
+
+- `pnpm format` before committing; `pnpm lint`, `pnpm typecheck` and `pnpm build` must pass (CI runs them).
+- Styles: raw colors, sizes, spacing, radii and fonts live only in `apps/web/src/styles/tokens.css`.
+  Components use `var(--token)` and a co-located `Component.module.css`. No inline styles.
+- Fix lint findings (especially accessibility) instead of disabling rules.
+
 ## Branches and PRs
 
 - Never commit or push to `main`. Every change goes on a branch

@@ -1,0 +1,125 @@
+.nav {
+  overflow: auto;
+  padding: var(--space-3) var(--space-2);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.row:hover,
+.row.selected {
+  background: var(--hover);
+}
+
+.meta {
+  margin-left: auto;
+  color: var(--muted);
+  font: var(--text-xs) var(--font-mono);
+}
+
+.section {
+  display: flex;
+  justify-content: space-between;
+  padding: var(--space-4) var(--space-3) var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.section button {
+  padding: 0;
+  background: none;
+  color: inherit;
+}
+
+.machine {
+  margin-top: var(--space-3);
+  background: var(--hover);
+  font-weight: 600;
+}
+
+.offline {
+  opacity: 0.45;
+}
+
+.project {
+  padding-left: var(--space-4);
+  font-weight: 500;
+}
+
+.worktree {
+  padding-left: var(--space-5);
+  color: var(--muted);
+  font: var(--text-xs) var(--font-mono);
+}
+
+.session {
+  width: 100%;
+  background: none;
+  text-align: left;
+  padding-left: var(--space-6);
+  font-size: var(--text-sm);
+}
+
+.title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spark {
+  width: 44px;
+  margin-left: auto;
+}
+
+.spark polyline {
+  fill: none;
+  stroke: var(--info);
+  stroke-width: 1.4;
+  vector-effect: non-scaling-stroke;
+}
+
+.hot polyline {
+  stroke: var(--warning);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.running {
+  border: 2px solid var(--warning);
+  border-right-color: transparent;
+  background: none;
+  animation: spin 1s linear infinite;
+}
+
+.needs-you {
+  background: var(--danger);
+}
+
+.done {
+  background: var(--success);
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (max-width: 860px) {
+  .nav {
+    display: none;
+  }
+}

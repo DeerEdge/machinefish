@@ -4,6 +4,11 @@
   "scripts": {
     "dev": "pnpm -C apps/web dev",
     "build": "pnpm -C apps/web build",
-    "typecheck": "pnpm -C apps/web typecheck"
+    "typecheck": "pnpm -C apps/web typecheck",
+    "lint": "biome check",
+    "format": "biome check --write"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11"
   }
 }

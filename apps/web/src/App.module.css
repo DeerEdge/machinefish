@@ -1,0 +1,56 @@
+.app {
+  position: relative;
+  display: grid;
+  grid-template: var(--header-height) 1fr / var(--sidebar-width) 1fr;
+  height: 100vh;
+}
+
+.header {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: 0 var(--space-4);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+}
+
+.brand {
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.views {
+  display: flex;
+  padding: var(--space-1);
+  border-radius: var(--radius-md);
+  background: var(--hover);
+}
+
+.views button {
+  background: none;
+  color: var(--muted);
+  border-radius: var(--radius-sm);
+}
+
+.views button[aria-pressed="true"] {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.main {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  overflow: auto;
+  color: var(--muted);
+}
+
+@media (max-width: 860px) {
+  .app {
+    grid-template: var(--header-height) 1fr / 1fr;
+  }
+}

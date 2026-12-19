@@ -1,5 +1,6 @@
 import { Bell, Plus, SunMoon } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import s from './App.module.css'
 import { Sidebar } from './Sidebar'
 
 const views = ['Workspace', 'Board', 'Machines'] as const
@@ -22,19 +23,29 @@ export function App() {
   }, [theme])
 
   return (
-    <div className="app">
-      <header>
-        <b>fleet</b>
-        <div className="segmented">
-          {views.map(v => <button key={v} aria-pressed={v === view} onClick={() => setView(v)}>{v}</button>)}
+    <div className={s.app}>
+      <header className={s.header}>
+        <span className={s.brand}>fleet</span>
+        <div className={s.views}>
+          {views.map(v => (
+            <button type="button" key={v} aria-pressed={v === view} onClick={() => setView(v)}>
+              {v}
+            </button>
+          ))}
         </div>
-        <span className="spacer" />
-        <button><Bell /> 3 need you</button>
-        <button><Plus /> Task</button>
-        <button aria-label="Toggle theme" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}><SunMoon /></button>
+        <span className={s.spacer} />
+        <button type="button">
+          <Bell /> 3 need you
+        </button>
+        <button type="button">
+          <Plus /> Task
+        </button>
+        <button type="button" aria-label="Toggle theme" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
+          <SunMoon />
+        </button>
       </header>
       <Sidebar selected={selected} onSelect={setSelected} />
-      <main><p className="empty">{view} view lands in the next PR.</p></main>
+      <main className={s.main}>{view} view lands in the next PR.</main>
     </div>
   )
 }
