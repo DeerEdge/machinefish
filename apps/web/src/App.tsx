@@ -12,6 +12,7 @@ import { Settings } from './Settings'
 import { Sidebar } from './Sidebar'
 import { Timeline } from './Timeline'
 import { UpdateNotice } from './UpdateNotice'
+import u from './UpdateNotice.module.css'
 import { Usage } from './Usage'
 import { useLayout } from './useLayout'
 import { useMachinefish } from './useMachinefish'
@@ -37,7 +38,9 @@ export function App() {
   const [timeline, setTimeline] = useState(() => localStorage.getItem('timeline') === 'open')
   useEffect(() => localStorage.setItem('timeline', timeline ? 'open' : 'closed'), [timeline])
   const [theme, setTheme] = useState(initialTheme)
-  const { machines, tasks, requests, loaded, settings } = useMachinefish()
+  const { machines, tasks, requests, loaded, settings, notice } = useMachinefish()
+  // Agents an orchestrator's wait closed are only opened from its chat.
+  const listed = tasks.filter(t => !t.closed)
   const layout = useLayout()
   const focused = layout.columns.flatMap(c => c.blocks).find(b => b.id === layout.focused)
   // A maximized block takes the sidebar's room too, so maximizing even a lone block visibly does something.
@@ -92,10 +95,11 @@ export function App() {
         </button>
       </header>
       <UpdateNotice />
+      {notice && <output className={`${u.notice} ${u.toast}`}>{notice}</output>}
       {!wide && (
         <Sidebar
           machines={machines}
-          tasks={tasks}
+          tasks={listed}
           settings={settings}
           selected={(focused?.kind === 'task' ? focused.target : focused?.id) ?? ''}
           onSelect={id => {
@@ -128,7 +132,7 @@ export function App() {
           />
         ) : view === 'Agents' ? (
           <Agents
-            tasks={tasks}
+            tasks={listed}
             onOpen={id => {
               layout.open('task', id)
               setView('Workspace')

@@ -18,6 +18,12 @@ export const contentOf = (e: TaskEvent) =>
   ((e.message as { content?: Content[] } | undefined)?.content ?? []) as Content[]
 export const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 export const firstLine = (v: unknown) => String(v ?? '').split('\n')[0]
+/** The model its last run used, as the run's init event names it (an alias or the default leaves it unsaid), else the
+ * one picked for it. */
+export function modelOf(task: TaskState) {
+  const used = task.events.findLast(e => e.type === 'system' && e.subtype === 'init')?.model
+  return typeof used === 'string' ? used : task.model
+}
 export const textOf = (c: Content['content']) =>
   typeof c === 'string' ? c : (c ?? []).map(p => p.text ?? '').join('\n')
 

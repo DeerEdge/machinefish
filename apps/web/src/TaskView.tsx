@@ -1,6 +1,7 @@
 import type { TaskState } from '@machinefish/protocol'
 import { GitBranch, GitPullRequest, SquareTerminal, X } from 'lucide-react'
 import { useState } from 'react'
+import { modelOf } from './activity'
 import { Chat } from './Chat'
 import { hub } from './hub'
 import s from './TaskView.module.css'
@@ -15,17 +16,17 @@ export function TaskView({ task, focus }: { task: TaskState; focus: boolean }) {
     <article className={s.task}>
       <header className={s.header}>
         <span className={s.meta}>
-          <GitBranch /> machinefish/{task.id} · {task.status}
+          <GitBranch /> {[`machinefish/${task.id}`, modelOf(task), task.status].filter(Boolean).join(' · ')}
         </span>
         <button
           type="button"
-          disabled={task.status === 'running'}
+          disabled={task.status === 'running' || task.closed}
           title="Commit the task's changes and open a pull request"
           onClick={() => hub.send({ t: 'task.pr', id: task.id })}
         >
           <GitPullRequest /> Create PR
         </button>
-        <button type="button" aria-pressed={terminal} onClick={() => setTerminal(!terminal)}>
+        <button type="button" aria-pressed={terminal} disabled={task.closed} onClick={() => setTerminal(!terminal)}>
           <SquareTerminal /> Terminal
         </button>
       </header>

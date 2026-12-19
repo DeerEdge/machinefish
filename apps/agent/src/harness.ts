@@ -1,5 +1,5 @@
 // What each agent CLI is told and allowed for its role, and how its output reads as Claude's stream-json.
-import { readdirSync, readFileSync } from 'node:fs'
+import { globSync, readdirSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -20,6 +20,7 @@ against the repository's rules (CLAUDE.md, contributing docs, conventions), and 
 (injection, secrets, unsafe input handling, missing auth). End with one line, exactly "VERDICT: PASS" or \
 "VERDICT: FAIL", then the findings (file:line, problem, fix), most severe first.`
 const MACHINEFISH = path.join(os.homedir(), '.machinefish')
+const CODEX_HOME = process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex')
 /** What no agent command may read, beyond what each CLI's sandbox hides by itself: credentials, and all the hub keeps
  * next to the worktrees (its join token, task logs, hub-<port> folders), listed since Codex ignores globs there. */
 const secrets = () => [
@@ -167,7 +168,7 @@ const codexProfile = () =>
 /** Turns off the user's MCP servers, which Codex would load into every run; `-c` can only do it one by one. */
 function codexMcpOff() {
   try {
-    const config = readFileSync(path.join(process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex'), 'config.toml'))
+    const config = readFileSync(path.join(CODEX_HOME, 'config.toml'))
     return [...String(config).matchAll(/^\[mcp_servers\.("?)([\w-]+)\1\]/gm)].flatMap(m => [
       '-c',
       `mcp_servers.${m[2]}.enabled=false`,
@@ -196,7 +197,9 @@ export function codexArgs(task: Task, prompt: string, session?: string, images: 
     ...images.flatMap(file => ['-i', file]),
     '--',
   ]
-  const role = WORKER('leave your changes uncommitted (machinefish commits them to your branch when you finish)')
+  const role = `${WORKER('leave your changes uncommitted')} machinefish commits them to your branch when you \
+finish. Your sandbox can't write the repository's .git, so never run git add, git commit or any other command that \
+changes it, even if the task asks you to commit; git status, diff and log work.`
   return ['exec', ...(session ? ['resume', ...args, session, prompt] : [...args, `${role}\n\n${prompt}`])]
 }
 
@@ -210,18 +213,35 @@ type CodexItem = {
   changes?: { path: string; kind: string }[]
 }
 
+/** The model a Codex thread's latest turn uses, which its events leave out, from the session log Codex keeps. */
+function turnModel(thread: string) {
+  try {
+    const [file] = globSync(`sessions/*/*/*/rollout-*-${thread}.jsonl`, { cwd: CODEX_HOME })
+    const lines = readFileSync(path.join(CODEX_HOME, file), 'utf8').split('\n')
+    const model = JSON.parse(lines.findLast(l => l.includes('"type":"turn_context"')) ?? '').payload.model
+    return typeof model === 'string' ? model : undefined
+  } catch {
+    return undefined // no log: the chat shows the model picked, if any
+  }
+}
+
 /** Translates one Codex run's events into Claude's stream-json shape, which the chat and the hub's tools read;
  * `onThread` gets the thread id to resume later. */
 export function codexEvents(onThread: (id: unknown) => void) {
   const runId = crypto.randomUUID() // item ids restart with each run, but the chat matches results to calls by id
   let answer = ''
+  let thread = ''
+  let turn = false // started, its model not yet named
   const tool = (content: Record<string, unknown>) => ({
     type: content.type === 'tool_use' ? 'assistant' : 'user',
     message: { content: [content] },
   })
-  return (e: TaskEvent): TaskEvent | undefined => {
+  const translate = (e: TaskEvent): TaskEvent | undefined => {
     const item = e.item as CodexItem | undefined
-    if (e.type === 'thread.started') onThread(e.thread_id)
+    if (e.type === 'thread.started') {
+      thread = String(e.thread_id)
+      onThread(thread)
+    } else if (e.type === 'turn.started') turn = true
     else if (e.type === 'turn.completed')
       return { type: 'result', subtype: 'success', is_error: false, result: answer, usage: e.usage }
     else if (e.type === 'turn.failed') return { type: 'error', message: (e.error as { message?: string })?.message }
@@ -241,5 +261,15 @@ export function codexEvents(onThread: (id: unknown) => void) {
       const content = item.aggregated_output ?? item.changes?.map(c => `${c.kind} ${c.path}`).join('\n')
       return tool({ type: 'tool_result', tool_use_id: id, is_error: item.status !== 'completed', content })
     }
+  }
+  // By a turn's first item, Codex has logged the model it uses; it's named like Claude's, in an init event.
+  return (e: TaskEvent) => {
+    const events = [translate(e)]
+    if (turn && e.type.startsWith('item.')) {
+      turn = false
+      const model = turnModel(thread)
+      if (model) events.unshift({ type: 'system', subtype: 'init', model })
+    }
+    return events.filter(event => event !== undefined)
   }
 }

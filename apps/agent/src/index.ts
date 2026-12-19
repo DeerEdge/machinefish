@@ -444,7 +444,9 @@ function spawnRun(
   onEvent: (event: TaskEvent) => void,
   after?: () => Promise<unknown>,
 ) {
-  const child = spawnProcess(cmd, args, { cwd: path.join(WORKTREES, id), stdio: ['ignore', 'pipe', 'inherit'] })
+  // Codex's sandbox can't write the repository's .git, so its `git status` mustn't try to lock the index there.
+  const env = cmd === 'codex' ? { ...process.env, GIT_OPTIONAL_LOCKS: '0' } : process.env
+  const child = spawnProcess(cmd, args, { cwd: path.join(WORKTREES, id), env, stdio: ['ignore', 'pipe', 'inherit'] })
   children.set(id, child)
   createInterface({ input: child.stdout }).on('line', line => {
     let event: TaskEvent
@@ -522,8 +524,7 @@ function codex(task: Task, prompt: string, session?: string, images: string[] = 
     'codex',
     codexArgs(task, prompt, session, images),
     e => {
-      const event = translate(e)
-      if (event) report(task.id, event)
+      for (const event of translate(e)) report(task.id, event)
     },
     () => commitAll(path.join(WORKTREES, task.id), prompt),
   )

@@ -11,6 +11,7 @@ export function useMachinefish() {
   const [requests, setRequests] = useState<Handshake[]>([])
   const [loaded, setLoaded] = useState(false)
   const [settings, setSettings] = useState<Settings>({})
+  const [notice, setNotice] = useState('')
   useEffect(
     () =>
       hub.on(msg => {
@@ -22,6 +23,7 @@ export function useMachinefish() {
           setLoaded(true)
         } else if (msg.t === 'requests') setRequests(msg.requests)
         else if (msg.t === 'settings') setSettings(msg.settings)
+        else if (msg.t === 'notice') setNotice(msg.text)
         else if (msg.t === 'tasks.removed')
           setTasks(ts => Object.fromEntries(Object.entries(ts).filter(([id]) => !msg.ids.includes(id))))
         else if (msg.t === 'machine') setMachines(ms => [...ms.filter(m => m.id !== msg.machine.id), msg.machine])
@@ -43,11 +45,18 @@ export function useMachinefish() {
       }),
     [],
   )
+  // Shown for a while, then put away.
+  useEffect(() => {
+    if (!notice) return
+    const timer = setTimeout(() => setNotice(''), 10_000)
+    return () => clearTimeout(timer)
+  }, [notice])
   return {
     machines: machines.toSorted((a, b) => a.id.localeCompare(b.id)),
     tasks: Object.values(tasks),
     requests,
     loaded,
     settings,
+    notice,
   }
 }

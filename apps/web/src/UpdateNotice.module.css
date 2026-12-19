@@ -47,3 +47,11 @@
   height: var(--space-2);
   accent-color: var(--info);
 }
+
+/* Short-lived notes sit at the bottom left, clear of the update card and the blocks' title bars. */
+.toast {
+  top: auto;
+  right: auto;
+  bottom: var(--space-4);
+  left: var(--space-4);
+}
