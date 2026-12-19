@@ -203,6 +203,13 @@ const images = (list: unknown): Image[] =>
 // An orchestrator's key to the hub's MCP tools, naming it; it goes only to its agent, never to browsers.
 const tokens = new Map<string, string>()
 const tokenOf = (id: string) => [...tokens].find(([, task]) => task === id)?.[0]
+/** An orchestrator's token, made on its first run since the hub started, as they're kept only in memory. */
+function tokenFor({ id, role }: Task) {
+  if (role !== 'orchestrator') return
+  const token = tokenOf(id) ?? crypto.randomUUID()
+  tokens.set(token, id)
+  return token
+}
 
 /** Starts an agent run: an orchestrator, or a worker or verifier when it has a parent. */
 function startTask({ role, ...fields }: StartFields) {
@@ -219,8 +226,7 @@ function startTask({ role, ...fields }: StartFields) {
   }
   const state = { ...task, events: [] }
   tasks.set(task.id, state)
-  if (task.role === 'orchestrator') tokens.set(crypto.randomUUID(), task.id)
-  json(agent, { t: 'task.start', task, token: tokenOf(task.id) })
+  json(agent, { t: 'task.start', task, token: tokenFor(task) })
   taskChanged(task)
   addPrompt(state, task.prompt)
   return task
@@ -245,7 +251,7 @@ function sendPrompt(task: TaskState, prompt: string, images: Image[] = []) {
         await writeFile(path.join(dir, file), Buffer.from(images[i].data, 'base64'))
     })
   addPrompt(task, prompt, kept.length ? kept : undefined)
-  json(agent, { t: 'task.send', task: taskOnly(task), prompt, images, token: tokenOf(task.id) })
+  json(agent, { t: 'task.send', task: taskOnly(task), prompt, images, token: tokenFor(task) })
   return true
 }
 
