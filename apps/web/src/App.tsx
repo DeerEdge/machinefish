@@ -1,5 +1,6 @@
 import { Bell, SunMoon } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { Agents } from './Agents'
 import s from './App.module.css'
 import { Blocks } from './Blocks'
 import { Logo } from './Logo'
@@ -9,7 +10,7 @@ import { Sidebar } from './Sidebar'
 import { useLayout } from './useLayout'
 import { useMachinefish } from './useMachinefish'
 
-const views = ['Workspace', 'Board', 'Machines'] as const
+const views = ['Workspace', 'Board', 'Machines', 'Agents'] as const
 type Theme = 'light' | 'dark'
 
 function initialTheme(): Theme {
@@ -65,6 +66,14 @@ export function App() {
           <Blocks layout={layout} tasks={tasks} />
         ) : view === 'Machines' ? (
           <Machines machines={machines} />
+        ) : view === 'Agents' ? (
+          <Agents
+            tasks={tasks}
+            onOpen={id => {
+              layout.open('task', id)
+              setView('Workspace')
+            }}
+          />
         ) : (
           <span className={s.empty}>{view} view lands in a later PR.</span>
         )}
