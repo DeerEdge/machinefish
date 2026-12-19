@@ -1,25 +1,22 @@
 .task {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
   min-height: 0;
-  padding: var(--space-5);
-  border-radius: var(--radius-lg);
-  background: var(--raised);
-  overflow: auto;
 }
 
 .header {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-5) var(--space-4);
 }
 
-.header h1 {
-  margin: 0;
-  font-size: var(--text-lg);
-  font-weight: 600;
+.scroll {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: 0 var(--space-5) var(--space-5);
+  overflow: auto;
 }
 
 .meta {
@@ -30,22 +27,37 @@
   font: var(--text-xs) var(--font-mono);
 }
 
-.task p {
-  margin: 0;
-  white-space: pre-wrap;
-}
-
-.tool {
-  color: var(--muted);
-  font: var(--text-sm) var(--font-mono);
-}
-
-.note {
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-
 .error {
   color: var(--danger);
   font-size: var(--text-sm);
+}
+
+.actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.actions button[aria-pressed="true"] {
+  background: var(--hover);
+}
+
+.pr {
+  align-self: flex-start;
+}
+
+.diff {
+  margin: 0;
+  font: var(--text-sm) / 1.5 var(--font-mono);
+}
+
+.added {
+  color: var(--success);
+}
+
+.removed {
+  color: var(--danger);
+}
+
+.hunk {
+  color: var(--info);
 }

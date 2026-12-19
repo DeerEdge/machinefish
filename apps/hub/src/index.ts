@@ -6,6 +6,7 @@ import {
   HUB_PORT,
   type HubMessage,
   type MachineState,
+  type TaskEvent,
   type TaskState,
   unframe,
 } from '@fleet/protocol'
@@ -18,6 +19,8 @@ const streams = new Map<number, { client: WebSocket; agent: WebSocket }>()
 let nextStream = 1
 const tasks = new Map<string, TaskState>()
 const MAX_EVENTS = 2000
+// Diffs can be large, so each goes only to the browser that asked for it.
+const diffRequests = new Map<string, WebSocket>()
 
 const agents = new WebSocketServer({ noServer: true })
 const clients = new WebSocketServer({ noServer: true })
@@ -28,6 +31,12 @@ const broadcast = (msg: ClientMessage) => {
   for (const ws of clients.clients) json(ws, msg)
 }
 const taskOnly = ({ events, ...task }: TaskState) => task
+function addEvent(task: TaskState, event: TaskEvent) {
+  task.events = [...task.events, event].slice(-MAX_EVENTS)
+  broadcast({ t: 'task.event', id: task.id, event })
+}
+// The agent's stream has only Claude's side of the conversation.
+const addPrompt = (task: TaskState, text: string) => addEvent(task, { type: 'prompt', text, uuid: crypto.randomUUID() })
 const streamOf = (data: RawData) => streams.get(unframe(data as Buffer).stream)
 
 function endStreams(match: (s: { client: WebSocket; agent: WebSocket }) => boolean, notify: 'client' | 'agent') {
@@ -55,8 +64,12 @@ agents.on('connection', ws => {
     } else if (msg.t === 'task.event') {
       const task = tasks.get(msg.id)
       if (!task || task.machineId !== machine?.id) return
-      task.events = [...task.events, msg.event].slice(-MAX_EVENTS)
-      return broadcast(msg)
+      return addEvent(task, msg.event)
+    } else if (msg.t === 'task.diff') {
+      const client = diffRequests.get(msg.id)
+      diffRequests.delete(msg.id)
+      if (client && tasks.get(msg.id)?.machineId === machine?.id) json(client, msg)
+      return
     } else if (msg.t === 'task.exit') {
       const task = tasks.get(msg.id)
       if (!task || task.machineId !== machine?.id) return
@@ -96,9 +109,28 @@ clients.on('connection', ws => {
       if (!agent) return
       const { t, ...fields } = msg
       const task = { ...fields, id: crypto.randomUUID().slice(0, 8), status: 'running' as const }
-      tasks.set(task.id, { ...task, events: [] })
+      const state = { ...task, events: [] }
+      tasks.set(task.id, state)
       json(agent, { t: 'task.start', task })
       broadcast({ t: 'task', task })
+      addPrompt(state, task.prompt)
+    } else if (msg.t === 'task.diff' || msg.t === 'task.pr' || msg.t === 'task.send' || msg.t === 'task.stop') {
+      const task = tasks.get(msg.id)
+      const agent = task && agentSockets.get(task.machineId)
+      if (!agent) return
+      if (msg.t === 'task.diff') {
+        diffRequests.set(msg.id, ws)
+        json(agent, msg)
+      } else if (msg.t === 'task.stop') {
+        if (task.status === 'running') json(agent, msg)
+      } else if (task.status === 'running') return
+      else if (msg.t === 'task.pr') json(agent, { t: 'task.pr', task: taskOnly(task) })
+      else {
+        task.status = 'running'
+        broadcast({ t: 'task', task: taskOnly(task) })
+        addPrompt(task, msg.prompt)
+        json(agent, msg)
+      }
     } else if (msg.t === 'term.open') {
       const agent = agentSockets.get(msg.machineId)
       if (!agent) return
@@ -119,7 +151,10 @@ clients.on('connection', ws => {
 const server = createServer((_, res) => res.writeHead(404).end())
 server.on('upgrade', (req, socket, head) => {
   const wss = { '/agent': agents, '/client': clients }[req.url ?? '']
-  if (!wss) return socket.destroy()
+  // Browsers always send Origin, so this stops any web page you visit from driving the hub (terminals, pushes).
+  // Agents aren't browsers and send none.
+  const origin = req.headers.origin
+  if (!wss || (origin && URL.parse(origin)?.host !== req.headers.host)) return socket.destroy()
   wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req))
 })
 

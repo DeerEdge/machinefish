@@ -1,11 +1,11 @@
 import { Bell, SunMoon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import s from './App.module.css'
+import { Blocks } from './Blocks'
 import { NewTask } from './NewTask'
 import { Sidebar } from './Sidebar'
-import { TaskView } from './TaskView'
-import { Terminal } from './Terminal'
 import { useFleet } from './useFleet'
+import { useLayout } from './useLayout'
 
 const views = ['Workspace', 'Board', 'Machines'] as const
 type Theme = 'light' | 'dark'
@@ -19,10 +19,9 @@ function initialTheme(): Theme {
 export function App() {
   const [view, setView] = useState<(typeof views)[number]>('Workspace')
   const [theme, setTheme] = useState(initialTheme)
-  const [selected, setSelected] = useState('')
-  const [terminal, setTerminal] = useState('')
   const { machines, tasks } = useFleet()
-  const task = tasks.find(t => t.id === selected)
+  const layout = useLayout()
+  const focused = layout.columns.flatMap(c => c.blocks).find(b => b.id === layout.focused)
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -52,21 +51,13 @@ export function App() {
       <Sidebar
         machines={machines}
         tasks={tasks}
-        selected={selected}
-        onSelect={id => {
-          setSelected(id)
-          setTerminal('')
-        }}
-        onOpenTerminal={id => {
-          setTerminal(id)
-          setSelected('')
-        }}
+        selected={focused?.kind === 'task' ? focused.target : ''}
+        onSelect={id => layout.open('task', id)}
+        onOpenTerminal={id => layout.open('terminal', id)}
       />
       <main className={s.main}>
-        {task ? (
-          <TaskView task={task} />
-        ) : terminal ? (
-          <Terminal key={terminal} machineId={terminal} />
+        {view === 'Workspace' ? (
+          <Blocks layout={layout} tasks={tasks} />
         ) : (
           <span className={s.empty}>{view} view lands in a later PR.</span>
         )}

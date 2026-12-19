@@ -1,4 +1,4 @@
-import { execFile, spawn as spawnProcess } from 'node:child_process'
+import { type ChildProcess, execFile, spawn as spawnProcess } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -11,6 +11,7 @@ import {
   type MachineInfo,
   type OS,
   type Task,
+  type TaskEvent,
   unframe,
 } from '@fleet/protocol'
 import { type IPty, spawn } from 'node-pty'
@@ -51,28 +52,104 @@ function cpuPercent() {
   return total ? Math.round((busy / total) * 100) : 0
 }
 
+const run = (cmd: string, args: string[], cwd: string) =>
+  promisify(execFile)(cmd, args, { cwd, maxBuffer: 64 << 20 }).then(r => r.stdout.trim())
+const errorText = (e: unknown) => String((e as { stderr?: string }).stderr || e).trim()
+const MAX_DIFF = 2 << 20
+const opening = new Set<string>()
+// Recorded at creation: the branch the task forked from, or the commit if HEAD was detached.
+const baseKey = (id: string) => `branch.fleet/${id}.fleetbase`
+// Kept with the branch rather than in memory so follow-ups still resume the conversation after an agent restart.
+const sessionKey = (id: string) => `branch.fleet/${id}.fleetsession`
+const children = new Map<string, ChildProcess>()
+const report = (id: string, event: TaskEvent) =>
+  send({ t: 'task.event', id, event: { ...event, uuid: crypto.randomUUID() } })
+
+/** Everything the task changed relative to its base, untracked files included. */
+async function taskDiff(id: string) {
+  const dir = path.join(WORKTREES, id)
+  await run('git', ['add', '--all', '--intent-to-add'], dir)
+  // merge-base, not the recorded commit, so a rebase in the worktree doesn't pull upstream commits into the diff.
+  const base = await run('git', ['merge-base', await run('git', ['config', baseKey(id)], dir), 'HEAD'], dir)
+  const diff = await run('git', ['diff', base], dir)
+  return diff.length > MAX_DIFF ? `${diff.slice(0, MAX_DIFF)}\n… diff truncated` : diff
+}
+
+async function openPr(task: Task) {
+  if (opening.has(task.id)) return
+  opening.add(task.id)
+  const dir = path.join(WORKTREES, task.id)
+  try {
+    await run('git', ['add', '--all'], dir)
+    const title = task.prompt.trim().split('\n')[0].slice(0, 72)
+    if (await run('git', ['status', '--porcelain'], dir)) await run('git', ['commit', '-m', title], dir)
+    await run('git', ['push', '-u', 'origin', `fleet/${task.id}`], dir)
+    const base = await run('git', ['config', baseKey(task.id)], dir)
+    const onto = /^[0-9a-f]{40}$/.test(base) ? [] : ['--base', base]
+    const url = await run('gh', ['pr', 'create', '--fill', '--head', `fleet/${task.id}`, ...onto], dir)
+    report(task.id, { type: 'pr', url })
+  } catch (e) {
+    report(task.id, { type: 'error', message: errorText(e) })
+  } finally {
+    opening.delete(task.id)
+  }
+}
+
+const fail = (id: string, message: string) => {
+  report(id, { type: 'error', message })
+  send({ t: 'task.exit', id, ok: false })
+}
+
+function claude(id: string, args: string[]) {
+  const dir = path.join(WORKTREES, id)
+  // acceptEdits: file edits (and filesystem-only shell commands) in the worktree run unprompted; anything else
+  // needs a permission rule, since headless runs cannot ask.
+  args = [...args, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits']
+  const child = spawnProcess('claude', args, { cwd: dir, stdio: ['ignore', 'pipe', 'inherit'] })
+  children.set(id, child)
+  createInterface({ input: child.stdout }).on('line', line => {
+    let event: TaskEvent
+    try {
+      event = JSON.parse(line)
+    } catch {
+      return // not JSON: nothing to show
+    }
+    if (event.type === 'system' && event.subtype === 'init')
+      run('git', ['config', sessionKey(id), String(event.session_id)], dir).catch(e =>
+        report(id, { type: 'error', message: errorText(e) }),
+      )
+    send({ t: 'task.event', id, event })
+  })
+  child.on('error', e => report(id, { type: 'error', message: e.message })) // 'close' still follows
+  // A stopped run has no exit code, so it counts as failed.
+  child.on('close', code => {
+    children.delete(id)
+    send({ t: 'task.exit', id, ok: code === 0 })
+  })
+}
+
 async function runTask(task: Task) {
   const dir = path.join(WORKTREES, task.id)
-  const fail = (message: string) => {
-    send({ t: 'task.event', id: task.id, event: { type: 'error', message, uuid: crypto.randomUUID() } })
-    send({ t: 'task.exit', id: task.id, ok: false })
-  }
   try {
     const repo = task.repo.replace(/^~(?=$|\/)/, os.homedir())
-    await promisify(execFile)('git', ['-C', repo, 'worktree', 'add', '-b', `fleet/${task.id}`, dir])
+    const base = await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], repo).catch(() =>
+      run('git', ['rev-parse', 'HEAD'], repo),
+    )
+    await run('git', ['worktree', 'add', '-b', `fleet/${task.id}`, dir], repo)
+    await run('git', ['config', baseKey(task.id), base], repo)
   } catch (e) {
-    return fail(String((e as { stderr?: string }).stderr || e).trim())
+    return fail(task.id, errorText(e))
   }
-  // acceptEdits: the agent may edit files in its worktree; shell commands still need permission rules.
-  const args = ['-p', task.prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits']
-  const child = spawnProcess('claude', args, { cwd: dir, stdio: ['ignore', 'pipe', 'inherit'] })
-  createInterface({ input: child.stdout }).on('line', line => {
-    try {
-      send({ t: 'task.event', id: task.id, event: JSON.parse(line) })
-    } catch {} // not JSON: nothing to show
-  })
-  child.on('error', e => fail(e.message))
-  child.on('close', code => code !== null && send({ t: 'task.exit', id: task.id, ok: code === 0 }))
+  claude(task.id, ['-p', task.prompt])
+}
+
+async function continueTask(id: string, prompt: string) {
+  try {
+    const session = await run('git', ['config', sessionKey(id)], path.join(WORKTREES, id))
+    claude(id, ['-p', prompt, '--resume', session])
+  } catch (e) {
+    fail(id, errorText(e))
+  }
 }
 
 function connect(attempt = 0) {
@@ -93,6 +170,14 @@ function connect(attempt = 0) {
     }
     const msg = JSON.parse(String(data)) as HubMessage
     if (msg.t === 'task.start') runTask(msg.task)
+    else if (msg.t === 'task.send') continueTask(msg.id, msg.prompt)
+    else if (msg.t === 'task.stop') children.get(msg.id)?.kill()
+    else if (msg.t === 'task.pr') openPr(msg.task)
+    else if (msg.t === 'task.diff')
+      taskDiff(msg.id).then(
+        diff => send({ t: 'task.diff', id: msg.id, diff }),
+        e => send({ t: 'task.diff', id: msg.id, diff: '', error: errorText(e) }),
+      )
     else if (msg.t === 'term.open') {
       const pty = spawn(SHELL, [], { cols: msg.cols, rows: msg.rows, cwd: os.homedir(), env: process.env })
       terminals.set(msg.stream, pty)

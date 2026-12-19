@@ -1,0 +1,132 @@
+.chat {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.messages {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: 0 var(--space-5) var(--space-4);
+  overflow: auto;
+}
+
+.composer {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+  margin: 0 var(--space-3) var(--space-3);
+  padding: var(--space-2);
+  border-radius: var(--radius-lg);
+  background: var(--hover);
+}
+
+.composer textarea {
+  flex: 1;
+  max-height: 200px;
+  padding: var(--space-1) var(--space-2);
+  border: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  field-sizing: content;
+  resize: none;
+  outline: none;
+}
+
+.composer button {
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--text);
+  color: var(--raised);
+}
+
+.chat p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.user {
+  align-self: flex-end;
+  max-width: 80%;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--hover);
+}
+
+.text {
+  line-height: 1.55;
+}
+
+.tool {
+  border-radius: var(--radius-md);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.tool summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  list-style: none;
+}
+
+.tool summary:hover,
+.tool[open] summary {
+  background: var(--hover);
+}
+
+.tool b {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.arg {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool summary svg:last-child {
+  flex: none;
+  margin-left: auto;
+}
+
+.tool pre {
+  max-height: 320px;
+  margin: var(--space-2) 0 0 var(--space-5);
+  overflow: auto;
+  font: var(--text-xs) / 1.5 var(--font-mono);
+  white-space: pre-wrap;
+}
+
+.failed {
+  color: var(--danger);
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+.note {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.error {
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
