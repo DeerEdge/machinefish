@@ -722,16 +722,24 @@ async function installPlugin(plugin: string, repo?: string) {
 
 const MAX_DIRS = 500
 /** What the start form may know about a folder: whether it's there and in a git work tree, and the names of the
- * folders in it to browse. Never file names or contents; links aren't listed, so browsing doesn't follow them. */
+ * folders in it to browse. Never file names or contents; a link is listed by its own name when it leads to a folder,
+ * and only opened when the user browses into it. */
 async function readFolder(asked: string): Promise<Folder | undefined> {
   const full = expandHome(asked)
   // A relative path would resolve against wherever the agent happens to run.
   if (!path.isAbsolute(full)) return
   const dir = path.resolve(full)
   if (!(await stat(dir).catch(() => undefined))?.isDirectory()) return
-  const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+  const entries = (await readdir(dir, { withFileTypes: true }).catch(() => [])).filter(e => !e.name.startsWith('.'))
+  const isDir = await Promise.all(
+    entries.map(
+      async e =>
+        e.isDirectory() ||
+        (e.isSymbolicLink() && (await stat(path.join(dir, e.name)).catch(() => undefined))?.isDirectory()),
+    ),
+  )
   const dirs = entries
-    .filter(e => e.isDirectory() && !e.name.startsWith('.'))
+    .filter((_, i) => isDir[i])
     .map(e => e.name)
     .sort((a, b) => a.localeCompare(b))
     .slice(0, MAX_DIRS)
