@@ -1,0 +1,181 @@
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--card-width), 1fr));
+  align-content: start;
+  gap: var(--space-4);
+  min-height: 0;
+  overflow: auto;
+}
+
+.card {
+  padding: var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--raised);
+}
+
+.offline {
+  opacity: 0.55;
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font: 600 var(--text-lg) var(--font-pixel);
+}
+
+.dot {
+  width: var(--swatch);
+  height: var(--swatch);
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.dot.online {
+  background: var(--success);
+}
+
+.meta,
+.empty {
+  margin: var(--space-1) 0 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.empty {
+  place-self: center;
+}
+
+.label {
+  margin: var(--space-4) 0 var(--space-2);
+  color: var(--muted);
+  font: 400 var(--text-xs) var(--font-pixel);
+}
+
+.chart {
+  display: block;
+  width: 100%;
+  height: var(--chart-height);
+}
+
+.chart.small {
+  height: var(--chart-height-sm);
+}
+
+.chart g {
+  color: var(--info);
+}
+
+.chart path {
+  fill: currentColor;
+  opacity: 0.14;
+}
+
+.chart polyline {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  vector-effect: non-scaling-stroke;
+}
+
+.legend {
+  display: flex;
+  gap: var(--space-4);
+  margin-top: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.legend i {
+  display: inline-block;
+  width: var(--swatch);
+  height: var(--swatch);
+  margin-right: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: currentColor;
+  color: var(--info);
+}
+
+.cores {
+  display: grid;
+  grid-template-columns: repeat(16, 1fr);
+  gap: var(--space-1);
+}
+
+.cores i {
+  height: var(--core-height);
+  border-radius: var(--space-1);
+}
+
+.l0 {
+  background: var(--hover);
+}
+
+.l1 {
+  background: color-mix(in srgb, var(--info) 45%, var(--hover));
+}
+
+.l2 {
+  background: var(--info);
+}
+
+.l3 {
+  background: var(--warning);
+}
+
+.procs {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: var(--text-xs);
+}
+
+.procs th {
+  width: var(--num-col);
+  color: var(--muted);
+  font-weight: 400;
+  text-align: right;
+}
+
+.procs :is(th, td):first-child {
+  width: auto;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.procs td {
+  padding: var(--space-1) 0;
+  text-align: right;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--space-3);
+  margin: var(--space-4) 0 0;
+  font-size: var(--text-xs);
+}
+
+.facts dt {
+  color: var(--muted);
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.legend b,
+.num,
+.procs td + td {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-weight: 400;
+}
+
+.chart g:nth-child(2),
+.legend span:nth-child(2) i {
+  color: var(--success);
+}
