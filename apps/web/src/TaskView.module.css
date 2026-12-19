@@ -3,9 +3,7 @@
   flex-direction: column;
   gap: var(--space-3);
   min-height: 0;
-  padding: var(--space-5);
-  border-radius: var(--radius-lg);
-  background: var(--raised);
+  padding: var(--space-2) var(--space-5) var(--space-5);
   overflow: auto;
 }
 
@@ -14,12 +12,6 @@
   flex-direction: column;
   gap: var(--space-2);
   margin-bottom: var(--space-3);
-}
-
-.header h1 {
-  margin: 0;
-  font-size: var(--text-lg);
-  font-weight: 600;
 }
 
 .meta {
