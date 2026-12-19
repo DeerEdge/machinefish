@@ -279,11 +279,15 @@ async function taskDiff(id: string) {
   return diff.length > MAX_DIFF ? `${diff.slice(0, MAX_DIFF)}\n… diff truncated` : diff
 }
 
+// The agent's own commits and pushes run unsandboxed, so they skip hooks: core.hooksPath can point into the worktree
+// (as husky's does), where an agent could have written them.
+const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null']
+
 /** Commits whatever the worktree holds, titled with the prompt's first line. */
 async function commitAll(dir: string, prompt: string) {
   await run('git', ['add', '--all'], dir)
   const title = prompt.trim().split('\n')[0].slice(0, 72)
-  if (await run('git', ['status', '--porcelain'], dir)) await run('git', ['commit', '-m', title], dir)
+  if (await run('git', ['status', '--porcelain'], dir)) await run('git', [...NO_HOOKS, 'commit', '-m', title], dir)
 }
 
 async function openPr(task: Task) {
@@ -292,7 +296,7 @@ async function openPr(task: Task) {
   const dir = path.join(WORKTREES, task.id)
   try {
     await commitAll(dir, task.prompt)
-    await run('git', ['push', '-u', 'origin', `machinefish/${task.id}`], dir)
+    await run('git', [...NO_HOOKS, 'push', '-u', 'origin', `machinefish/${task.id}`], dir)
     const base = await run('git', ['config', baseKey(task.id)], dir)
     const onto = /^[0-9a-f]{40}$/.test(base) ? [] : ['--base', base]
     const url = await run('gh', ['pr', 'create', '--fill', '--head', `machinefish/${task.id}`, ...onto], dir)
