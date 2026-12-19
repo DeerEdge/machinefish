@@ -27,8 +27,43 @@ type Props = {
   onOpenTerminal: (machineId: string) => void
 }
 
-function MachineTree({ m, tasks, selected, onSelect, onOpenTerminal }: Props & { m: MachineState; tasks: Task[] }) {
-  const repos = Map.groupBy(tasks, t => t.repo)
+type RowProps = { task: Task; all: Task[]; host?: string; selected: string; onSelect: (taskId: string) => void }
+
+/** An agent and, indented under it, the agents it started, wherever they run. */
+function AgentRow({ task: t, all, host = t.machineId, selected, onSelect }: RowProps) {
+  const children = all.filter(c => c.parentId === t.id)
+  return (
+    <>
+      <button
+        type="button"
+        className={cx(s.row, s.session, t.id === selected && s.selected)}
+        onClick={() => onSelect(t.id)}
+      >
+        <Dot status={t.status} />
+        <AgentLogo agent="claude" />
+        <span className={s.title}>{t.prompt}</span>
+        <span className={s.meta}>
+          {t.role === 'orchestrator' ? t.id : t.role}
+          {t.machineId !== host && ` · ${t.machineId}`}
+        </span>
+      </button>
+      {children.length > 0 && (
+        <div className={s.children}>
+          {children.map(c => (
+            <AgentRow key={c.id} task={c} all={all} host={t.machineId} selected={selected} onSelect={onSelect} />
+          ))}
+        </div>
+      )}
+    </>
+  )
+}
+
+function MachineTree({ m, all, selected, onSelect, onOpenTerminal }: Props & { m: MachineState; all: Task[] }) {
+  const tasks = all.filter(t => t.machineId === m.id)
+  const repos = Map.groupBy(
+    tasks.filter(t => !t.parentId),
+    t => t.repo,
+  )
   return (
     <>
       <button
@@ -47,17 +82,7 @@ function MachineTree({ m, tasks, selected, onSelect, onOpenTerminal }: Props & {
             <FolderGit2 /> {repo.split('/').pop()}
           </div>
           {list.map(t => (
-            <button
-              type="button"
-              key={t.id}
-              className={cx(s.row, s.session, t.id === selected && s.selected)}
-              onClick={() => onSelect(t.id)}
-            >
-              <Dot status={t.status} />
-              <AgentLogo agent="claude" />
-              <span className={s.title}>{t.prompt}</span>
-              <span className={s.meta}>{t.id}</span>
-            </button>
+            <AgentRow key={t.id} task={t} all={all} selected={selected} onSelect={onSelect} />
           ))}
         </div>
       ))}
@@ -87,7 +112,7 @@ export function Sidebar({ machines, tasks, ...props }: Props & { machines: Machi
         </button>
       </div>
       {machines.map(m => (
-        <MachineTree key={m.id} m={m} tasks={tasks.filter(t => t.machineId === m.id)} {...props} />
+        <MachineTree key={m.id} m={m} all={tasks} {...props} />
       ))}
     </nav>
   )

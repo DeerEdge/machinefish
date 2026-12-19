@@ -39,6 +39,9 @@ export type MachineState = MachineInfo & {
 
 export type Size = { cols: number; rows: number }
 
+/** Orchestrators are the chats you start; they run workers (and verifiers) as their children. */
+export type Role = 'orchestrator' | 'worker' | 'verifier'
+
 /** A headless agent run in its own git worktree on branch `machinefish/<id>`. */
 export type Task = {
   id: string
@@ -46,6 +49,9 @@ export type Task = {
   repo: string
   prompt: string
   status: 'running' | 'done' | 'failed'
+  role: Role
+  /** The orchestrator this agent works for; workers may run on a different machine than it. */
+  parentId?: string
 }
 /** One line of Claude Code's `--output-format stream-json`, passed through untouched, or the hub's
  * `{ type: 'prompt', text }` for each message the user sent. */
@@ -77,7 +83,7 @@ export type ClientRequest =
   | ({ t: 'term.open'; ref: string; machineId: string } & Size)
   | ({ t: 'term.resize'; stream: number } & Size)
   | { t: 'term.close'; stream: number }
-  | { t: 'task.start'; machineId: string; repo: string; prompt: string }
+  | { t: 'task.start'; machineId: string; repo: string; prompt: string; parentId?: string }
   | { t: 'task.diff'; id: string }
   | { t: 'task.pr'; id: string }
   | { t: 'task.send'; id: string; prompt: string }

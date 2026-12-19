@@ -8,6 +8,8 @@ import {
   HUB_PORT,
   type HubMessage,
   type MachineState,
+  type Role,
+  type Task,
   type TaskEvent,
   type TaskState,
   unframe,
@@ -114,9 +116,10 @@ clients.on('connection', ws => {
     const msg = JSON.parse(String(data)) as ClientRequest
     if (msg.t === 'task.start') {
       const agent = agentSockets.get(msg.machineId)
-      if (!agent) return
+      if (!agent || (msg.parentId && !tasks.has(msg.parentId))) return
       const { t, ...fields } = msg
-      const task = { ...fields, id: crypto.randomUUID().slice(0, 8), status: 'running' as const }
+      const role: Role = msg.parentId ? 'worker' : 'orchestrator'
+      const task: Task = { ...fields, role, id: crypto.randomUUID().slice(0, 8), status: 'running' }
       const state = { ...task, events: [] }
       tasks.set(task.id, state)
       json(agent, { t: 'task.start', task })

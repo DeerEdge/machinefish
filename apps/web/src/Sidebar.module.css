@@ -65,6 +65,10 @@
   font-size: var(--text-sm);
 }
 
+.children {
+  padding-left: var(--space-4);
+}
+
 .title {
   overflow: hidden;
   text-overflow: ellipsis;
