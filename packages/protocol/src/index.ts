@@ -135,8 +135,18 @@ export type Answer = 'once' | 'always' | 'deny'
 export type Config = { plugins: string[]; marketplaces: Record<string, string>; skills: Record<string, string> }
 
 /** `retentionDays`: delete finished chats idle that long; `claudeCleanup`: also set Claude Code's own on every machine;
- * `network`: accept agents from other computers (with the join token), not just this one. */
-export type Settings = { retentionDays?: number; claudeCleanup?: boolean; network?: boolean }
+ * `network`: accept agents from other computers (with the join token), not just this one; `folders`: machine id → the
+ * folder the start form begins with there. */
+export type Settings = {
+  retentionDays?: number
+  claudeCleanup?: boolean
+  network?: boolean
+  folders?: Record<string, string>
+}
+
+/** A folder on a machine as its agent found it: the resolved path (home as `~`), the names of the folders in it (not
+ * hidden ones, capped) and whether it is inside a git work tree, which a task needs for its worktree. */
+export type Folder = { path: string; dirs: string[]; git: boolean }
 
 /** What another computer needs to join: the token its agent sends, and this hub's port and IPv4 addresses. */
 export type Join = { token: string; port: number; addresses: string[] }
@@ -159,6 +169,8 @@ export type AgentMessage =
   | { t: 'plugins.directory'; plugins: DirectoryEntry[] }
   /** Sent when they change and on connecting. */
   | { t: 'terminal.sessions'; sessions: TerminalSession[] }
+  /** Absent `folder`: there's no folder at that path. */
+  | { t: 'folder'; id: number; folder?: Folder }
 
 /** A plugin the machine's marketplaces offer: `name@marketplace`, a short description, installs where known, and
  * whether it provides MCP servers or skills, where known. */
@@ -188,6 +200,8 @@ export type HubMessage =
   | ({ t: 'plugin.install' } & PluginInstall)
   | { t: 'plugins.directory' }
   | { t: 'settings'; settings: Settings }
+  /** Looks at a folder for the start form; `id` is the hub's, to route the answer. */
+  | { t: 'folder'; id: number; path: string }
 
 /** Browser → hub. */
 /** An image pasted or dropped into a chat, base64-encoded. */
@@ -224,6 +238,8 @@ export type ClientRequest =
   | { t: 'plugins.directory' }
   | { t: 'settings'; settings: Settings }
   | { t: 'join' }
+  /** Checks a folder on a machine and lists its subfolders; answered with `folder` to this browser only. */
+  | { t: 'folder'; machineId: string; path: string }
 
 /** Hub → browser. */
 export type ClientMessage =
@@ -242,6 +258,8 @@ export type ClientMessage =
   /** One machine finished (or couldn't start) an install. */
   | ({ t: 'plugin.result'; machineId: string } & PluginInstall & { error?: string })
   | { t: 'plugins.directory'; plugins: DirectoryEntry[] }
+  /** `path` as asked; no `folder` when there's none there. */
+  | { t: 'folder'; machineId: string; path: string; folder?: Folder }
 
 /** What each CLI's `--model` takes: Claude Code's aliases, each naming the latest model of its family, and the models
  * Codex's own picker lists. */

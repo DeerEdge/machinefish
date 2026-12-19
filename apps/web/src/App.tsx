@@ -116,7 +116,7 @@ export function App() {
           layout.columns.length ? (
             <Blocks layout={layout} tasks={tasks} />
           ) : (
-            <StartTask machines={machines} onStart={startingTask} />
+            <StartTask machines={machines} tasks={tasks} settings={settings} onStart={startingTask} />
           )
         ) : view === 'Machines' ? (
           <Machines
@@ -137,7 +137,7 @@ export function App() {
         ) : view === 'Plugins' ? (
           <Plugins machines={machines} />
         ) : view === 'Settings' ? (
-          <Settings settings={settings} />
+          <Settings settings={settings} machines={machines} />
         ) : view === 'Usage' ? (
           <Usage machines={machines} />
         ) : (

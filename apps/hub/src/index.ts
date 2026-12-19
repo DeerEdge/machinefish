@@ -39,6 +39,9 @@ const diffRequests = new Map<string, WebSocket>()
 // The plugin directory is megabytes and changes rarely: one machine lists it once, then the hub serves it.
 let directory: DirectoryEntry[] | undefined
 const directoryRequests = new Set<WebSocket>()
+// Folder lookups for the start form, by the hub's id: who asked, about which machine and path.
+const folderRequests = new Map<number, { client: WebSocket; machineId: string; path: string }>()
+let nextFolder = 1
 
 const agents = new WebSocketServer({ noServer: true })
 const clients = new WebSocketServer({ noServer: true })
@@ -352,6 +355,22 @@ agents.on('connection', ws => {
       // Said in its parent's chat, which still has its answer; a top-level task has nowhere left to say it.
       const parent = tasks.get(task.parentId ?? '')
       return parent ? addEvent(parent, { type: 'closed', text, uuid: crypto.randomUUID() }) : console.log(text)
+    } else if (msg.t === 'folder') {
+      const asked = folderRequests.get(msg.id)
+      if (!asked || asked.machineId !== machine?.id) return
+      folderRequests.delete(msg.id)
+      const { folder } = msg
+      const valid =
+        typeof folder?.path === 'string' &&
+        Array.isArray(folder.dirs) &&
+        folder.dirs.every(d => typeof d === 'string') &&
+        typeof folder.git === 'boolean'
+      return json(asked.client, {
+        t: 'folder',
+        machineId: asked.machineId,
+        path: asked.path,
+        folder: valid ? folder : undefined,
+      })
     } else if (msg.t === 'term.exit') {
       const s = streams.get(msg.stream)
       streams.delete(msg.stream)
@@ -456,7 +475,7 @@ clients.on('connection', ws => {
       const agent = agentSockets.get(msg.machineId)
       if (agent) json(agent, { t: 'term.kill', key: msg.key })
     } else if (msg.t === 'settings') {
-      const { retentionDays, claudeCleanup, network } = msg.settings
+      const { retentionDays, claudeCleanup, network, folders } = msg.settings
       const days =
         typeof retentionDays === 'number' &&
         Number.isInteger(retentionDays) &&
@@ -465,7 +484,15 @@ clients.on('connection', ws => {
           ? retentionDays
           : undefined
       const wasNetwork = !!settings.network
-      settings = { retentionDays: days, claudeCleanup: claudeCleanup === true, network: network === true }
+      settings = {
+        retentionDays: days,
+        claudeCleanup: claudeCleanup === true,
+        network: network === true,
+        folders:
+          folders && typeof folders === 'object'
+            ? Object.fromEntries(Object.entries(folders).filter(([, f]) => typeof f === 'string' && f))
+            : undefined,
+      }
       if (settings.network !== wasNetwork) {
         listen()
         if (!settings.network) for (const agent of agents.clients) if (remote.has(agent)) agent.terminate()
@@ -487,6 +514,13 @@ clients.on('connection', ws => {
       const agent = machineId && agentSockets.get(machineId)
       if (machineId && !agent) return fail('machine is offline')
       for (const target of agent ? [agent] : agentSockets.values()) json(target, { t: 'plugin.install', plugin, repo })
+    } else if (msg.t === 'folder') {
+      const { machineId, path: asked } = msg
+      const agent = typeof machineId === 'string' && agentSockets.get(machineId)
+      if (!agent || typeof asked !== 'string' || !asked || asked.length > 4096) return
+      const id = nextFolder++
+      folderRequests.set(id, { client: ws, machineId, path: asked })
+      json(agent, { t: 'folder', id, path: asked })
     } else if (msg.t === 'plugins.directory') {
       if (directory) return json(ws, { t: 'plugins.directory', plugins: directory })
       directoryRequests.add(ws)
@@ -502,6 +536,7 @@ clients.on('connection', ws => {
   ws.on('close', () => {
     endStreams(s => s.client === ws, 'agent')
     directoryRequests.delete(ws)
+    for (const [id, r] of folderRequests) if (r.client === ws) folderRequests.delete(id)
   })
 })
 

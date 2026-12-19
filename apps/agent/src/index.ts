@@ -13,6 +13,7 @@ import {
   type Cli,
   type Config,
   type DirectoryEntry,
+  type Folder,
   frame,
   HUB_PORT,
   type HubMessage,
@@ -624,6 +625,30 @@ async function installPlugin(plugin: string, repo?: string) {
   await run('claude', ['plugin', 'install', plugin, '--scope', cwd ? 'project' : 'user'], cwd, INSTALL_TIMEOUT)
 }
 
+const MAX_DIRS = 500
+/** What the start form may know about a folder: whether it's there and in a git work tree, and the names of the
+ * folders in it to browse. Never file names or contents; links aren't listed, so browsing doesn't follow them. */
+async function readFolder(asked: string): Promise<Folder | undefined> {
+  const full = expandHome(asked)
+  // A relative path would resolve against wherever the agent happens to run.
+  if (!path.isAbsolute(full)) return
+  const dir = path.resolve(full)
+  if (!(await stat(dir).catch(() => undefined))?.isDirectory()) return
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+  const dirs = entries
+    .filter(e => e.isDirectory() && !e.name.startsWith('.'))
+    .map(e => e.name)
+    .sort((a, b) => a.localeCompare(b))
+    .slice(0, MAX_DIRS)
+  const git = await run('git', ['rev-parse', '--is-inside-work-tree'], dir, 5000).then(
+    out => out === 'true',
+    () => false,
+  )
+  const home = os.homedir()
+  const shown = dir === home || dir.startsWith(home + path.sep) ? `~${dir.slice(home.length)}` : dir
+  return { path: shown, dirs, git }
+}
+
 type Output = { code?: unknown; stdout?: string; stderr?: string }
 // Both CLIs exit non-zero when signed out, so the output is read either way.
 const status = (cmd: string, args: string[]) =>
@@ -729,7 +754,10 @@ function connect(attempt = 0) {
         plugins => send({ t: 'plugins.directory', plugins }),
         e => console.error('directory:', errorText(e)),
       )
-    else if (msg.t === 'task.start') runTask(msg.task, msg.token)
+    else if (msg.t === 'folder') {
+      if (typeof msg.path !== 'string') return send({ t: 'folder', id: msg.id })
+      readFolder(msg.path).then(folder => send({ t: 'folder', id: msg.id, folder }))
+    } else if (msg.t === 'task.start') runTask(msg.task, msg.token)
     else if (msg.t === 'task.send') continueTask(msg.task, msg.prompt, msg.token, msg.images)
     else if (msg.t === 'task.stop') children.get(msg.id)?.kill()
     else if (msg.t === 'task.pr') openPr(msg.task)

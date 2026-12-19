@@ -76,6 +76,12 @@
   color: var(--raised);
 }
 
+.primary:disabled {
+  background: var(--hover);
+  color: var(--muted);
+  cursor: default;
+}
+
 .alert {
   background: var(--warning);
   color: var(--raised);

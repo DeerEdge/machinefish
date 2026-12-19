@@ -1,24 +1,102 @@
-import type { MachineState } from '@machinefish/protocol'
-import { Plus } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import type { Folder, MachineState, Settings, TaskState } from '@machinefish/protocol'
+import { FolderOpen, Plus } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import s from './Dialog.module.css'
 import { hub } from './hub'
 import { ModelOptions } from './ModelOptions'
+import f from './NewTask.module.css'
 
-type Props = { machines: MachineState[]; onStart: () => void }
+export type Props = { machines: MachineState[]; tasks: TaskState[]; settings: Settings; onStart: () => void }
+/** Where a machine's "Open folder…" begins: that machine, and the folder its system picker gave, if it has one. */
+type Start = { machine: string; folder?: string }
+
+const lastActive = (t: TaskState) => t.events.at(-1)?.at ?? 0
+/** The folders a machine's agents worked in, most recent first. */
+const recentFolders = (tasks: TaskState[], machine: string) => [
+  ...new Set(
+    tasks
+      .filter(t => t.machineId === machine)
+      .toSorted((a, b) => lastActive(b) - lastActive(a))
+      .map(t => t.repo),
+  ),
+]
+
+/** What agents answered about folders, by machine and path as asked; null when there's no folder there. */
+function useFolders() {
+  const [folders, setFolders] = useState<Record<string, Folder | null>>({})
+  useEffect(
+    () =>
+      hub.on(msg => {
+        if (msg.t === 'folder')
+          setFolders(all => ({ ...all, [JSON.stringify([msg.machineId, msg.path])]: msg.folder ?? null }))
+      }),
+    [],
+  )
+  return (machineId: string, path: string) => folders[JSON.stringify([machineId, path])]
+}
 
 /** Machine, repository and prompt; Enter starts the task (Shift+Enter for a new line). */
-function TaskForm({ machines, onStart, onCancel }: Props & { onCancel?: () => void }) {
+function TaskForm({
+  machines,
+  tasks,
+  settings,
+  onStart,
+  onCancel,
+  start,
+}: Props & { onCancel?: () => void; start?: Start }) {
   const online = machines.filter(m => m.online)
   const [choice, setChoice] = useState<{ model?: string; effort?: string }>({})
+  const [picked, setPicked] = useState(start?.machine)
+  const machine = online.find(m => m.id === picked)?.id ?? online[0]?.id ?? ''
+  const recent = recentFolders(tasks, machine)
+  // Until one is typed or picked: the machine's default folder, else the one it worked in last.
+  const [typed, setTyped] = useState(start?.folder)
+  const repo = typed ?? settings.folders?.[machine] ?? recent[0] ?? ''
+  const [browsing, setBrowsing] = useState(start && !start.folder ? '~' : undefined)
+  const folder = useFolders()
+  const checked = folder(machine, repo)
+  const answer = browsing === undefined ? undefined : folder(machine, browsing)
+  // The open folder stays listed until the next one's answer arrives, so the list doesn't flicker.
+  const [listing, setListing] = useState<Folder>()
+  useEffect(() => {
+    if (answer) setListing(answer)
+  }, [answer])
+  const closeBrowser = () => {
+    setBrowsing(undefined)
+    setListing(undefined)
+  }
+  const ids = useId()
+
+  // Asked once typing pauses; Start waits for the answer.
+  useEffect(() => {
+    if (!machine || !repo) return
+    const timer = setTimeout(() => hub.send({ t: 'folder', machineId: machine, path: repo }), 300)
+    return () => clearTimeout(timer)
+  }, [machine, repo])
+  useEffect(() => {
+    if (browsing !== undefined) hub.send({ t: 'folder', machineId: machine, path: browsing })
+  }, [machine, browsing])
+
+  // The system's picker sees only this computer; any other machine is browsed through its agent.
+  async function openFolder() {
+    if (browsing !== undefined) return closeBrowser()
+    const native = await window.machinefish?.pickFolder(machine)
+    if (!native) setBrowsing(checked?.path ?? '~')
+    else if (native.path) setTyped(native.path)
+  }
+
+  const problem =
+    checked === null
+      ? `No folder ${repo} on ${machine}`
+      : checked?.git === false
+        ? `${repo} isn't a git repository, which tasks need for their worktrees`
+        : undefined
 
   function submit(form: FormData) {
-    const repo = String(form.get('repo'))
-    localStorage.setItem('repo', repo)
     hub.send({
       t: 'task.start',
-      machineId: String(form.get('machine')),
+      machineId: machine,
       repo,
       prompt: String(form.get('prompt')),
       ...choice,
@@ -30,16 +108,73 @@ function TaskForm({ machines, onStart, onCancel }: Props & { onCancel?: () => vo
     <form action={submit} className={s.form}>
       <label>
         Machine
-        <select name="machine" required>
+        <select
+          required
+          value={machine}
+          onChange={e => {
+            setPicked(e.target.value)
+            setTyped(undefined)
+            closeBrowser()
+          }}
+        >
           {online.map(m => (
             <option key={m.id}>{m.id}</option>
           ))}
         </select>
       </label>
-      <label>
-        Repository
-        <input name="repo" required placeholder="~/code/project" defaultValue={localStorage.getItem('repo') ?? ''} />
-      </label>
+      <div className={f.field}>
+        <label htmlFor={`${ids}repo`}>Repository</label>
+        <div className={f.pick}>
+          <input
+            id={`${ids}repo`}
+            required
+            placeholder="~/code/project"
+            list={`${ids}recent`}
+            value={repo}
+            onChange={e => setTyped(e.target.value)}
+            aria-invalid={!!problem}
+            aria-describedby={problem && `${ids}problem`}
+          />
+          <button type="button" aria-expanded={browsing !== undefined} onClick={openFolder}>
+            <FolderOpen /> Open folder…
+          </button>
+        </div>
+        <datalist id={`${ids}recent`}>
+          {recent.map(r => (
+            <option key={r} value={r} />
+          ))}
+        </datalist>
+        {problem && (
+          <p id={`${ids}problem`} className={f.problem}>
+            {problem}
+          </p>
+        )}
+        {listing && (
+          <div className={f.browser}>
+            <header>
+              <span>{listing.path}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setTyped(listing.path)
+                  closeBrowser()
+                }}
+              >
+                Use this folder
+              </button>
+            </header>
+            <ul>
+              {['..', ...listing.dirs].map(d => (
+                <li key={d}>
+                  <button type="button" onClick={() => setBrowsing(`${listing.path}/${d}`)}>
+                    {d}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
       <label>
         Prompt
         <textarea
@@ -50,7 +185,8 @@ function TaskForm({ machines, onStart, onCancel }: Props & { onCancel?: () => vo
           onKeyDown={e => {
             if (e.key !== 'Enter' || e.shiftKey) return
             e.preventDefault()
-            e.currentTarget.form?.requestSubmit()
+            // requestSubmit doesn't wait for Start, so it checks the folder itself.
+            if (checked?.git) e.currentTarget.form?.requestSubmit()
           }}
         />
       </label>
@@ -63,7 +199,7 @@ function TaskForm({ machines, onStart, onCancel }: Props & { onCancel?: () => vo
             Cancel
           </button>
         )}
-        <button type="submit" className={s.primary} disabled={!online.length}>
+        <button type="submit" className={s.primary} disabled={!checked?.git}>
           Start
         </button>
       </footer>
@@ -71,31 +207,40 @@ function TaskForm({ machines, onStart, onCancel }: Props & { onCancel?: () => vo
   )
 }
 
-/** A compact button for beside a heading; its dialog lives under the body so the surroundings don't style it. */
-export function NewTask({ className, ...props }: Props & { className?: string }) {
+/** A compact button for beside a heading; its dialog lives under the body so the surroundings don't style it. With
+ * `machine`, it opens a folder there first, then a fresh form on that machine and folder. */
+export function NewTask({ className, machine, ...props }: Props & { className?: string; machine?: string }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const close = () => dialog.current?.close()
+  const [start, setStart] = useState<Start & { opened: number }>()
+  async function open() {
+    if (machine) {
+      const native = await window.machinefish?.pickFolder(machine)
+      if (native && !native.path) return
+      setStart({ machine, folder: native?.path, opened: Date.now() })
+    }
+    dialog.current?.showModal()
+  }
+  const label = machine ? `Open a folder on ${machine}…` : 'New task'
   return (
     <>
-      <button
-        type="button"
-        className={className}
-        aria-label="New task"
-        title="New task"
-        onClick={() => dialog.current?.showModal()}
-      >
-        <Plus />
+      <button type="button" className={className} aria-label={label} title={label} onClick={open}>
+        {machine ? <FolderOpen /> : <Plus />}
       </button>
       {createPortal(
         <dialog ref={dialog} className={s.dialog} closedby="any">
-          <TaskForm
-            {...props}
-            onStart={() => {
-              props.onStart()
-              close()
-            }}
-            onCancel={close}
-          />
+          {(!machine || start) && (
+            <TaskForm
+              {...props}
+              key={start?.opened}
+              start={start}
+              onStart={() => {
+                props.onStart()
+                close()
+              }}
+              onCancel={close}
+            />
+          )}
         </dialog>,
         document.body,
       )}

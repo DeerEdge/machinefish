@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { HUB_PORT } from '@machinefish/protocol'
-import { app, BrowserWindow, ipcMain, Menu, screen, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell } from 'electron'
 import { applyUpdate, checkUpdate, stageUpdate, type Update } from './update.ts'
 
 const mac = process.platform === 'darwin'
@@ -46,6 +46,18 @@ ipcMain.handle('open-in', (_e, url: unknown, browser?: unknown) => {
   if (typeof url !== 'string' || !/^https?:\/\//.test(url)) return
   if (browser === undefined) return shell.openExternal(url)
   if (typeof browser === 'string' && browsers().includes(browser)) execFile('open', ['-a', browser, url])
+})
+
+// The native picker only sees this computer, so it answers only for this machine's agent (named as the agent names
+// itself); the UI browses any other machine through its agent.
+const machine = process.env.MACHINEFISH_MACHINE ?? os.hostname().split('.')[0]
+ipcMain.handle('folder.pick', async (e, id: unknown) => {
+  if (id !== machine) return
+  const win = BrowserWindow.fromWebContents(e.sender)
+  const options: Electron.OpenDialogOptions = { properties: ['openDirectory'] }
+  const [picked] = (await (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options))).filePaths
+  const home = os.homedir()
+  return { path: picked?.startsWith(home + path.sep) ? `~${picked.slice(home.length)}` : picked }
 })
 
 // Electron's Web Speech API can't reach Google's speech service without its key, so the mic button starts the

@@ -32,6 +32,7 @@
   --card-width: 340px;
   --chart-height: 84px;
   --chart-height-sm: 48px;
+  --folder-list-height: 240px;
   --swatch: 8px;
   --thumb: 56px; /* an image attached to a chat message */
   --limit-label: 3ch; /* a limit window's name: 5h, 7d */
