@@ -283,7 +283,7 @@ function shareConfig(from: WebSocket) {
   for (const ws of targets) json(ws, { t: 'config', config: union })
 }
 
-const hub: Hub = { machines, tasks, start: startTask, send: sendPrompt, stop: stopTask, permit }
+const hub: Hub = { machines, tasks, start: startTask, send: sendPrompt, stop: stopTask, close: closeTask, permit }
 
 const streamOf = (data: RawData) => streams.get(unframe(data as Buffer).stream)
 

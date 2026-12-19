@@ -8,6 +8,8 @@ export type Hub = {
   start: (fields: StartFields) => Task | undefined
   send: (task: TaskState, prompt: string) => boolean
   stop: (task: TaskState) => void
+  /** Closes a finished task and the agents it started: their worktrees go, and their branches once merged. */
+  close: (task: TaskState) => void
   /** Resolves once the user lets `caller` act on another machine; rejects if they don't. */
   permit: (caller: TaskState, machineId: string, action: string) => Promise<void>
 }
@@ -78,7 +80,7 @@ const tools = {
   agents: tool('List the workers and verifiers you started, with their status.'),
   read: tool("A worker's final answer, or what it last said while it is still running.", { id: str }, ['id']),
   wait: tool(
-    'Wait until workers finish (all of yours by default), up to a timeout; returns their status and answers.',
+    'Wait until workers finish (all of yours by default), up to a timeout; returns their status and answers, then closes the finished ones: their worktrees go, and their branches once merged, so merge or verify what they committed.',
     { ids: { type: 'array', items: str }, timeout_seconds: { type: 'number', description: 'Default 300, max 600.' } },
   ),
   send: tool('Send a finished worker a follow-up message; it resumes its conversation.', { id: str, prompt: str }, [
@@ -108,7 +110,7 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
   const children = () => [...hub.tasks.values()].filter(t => t.parentId === caller.id)
   const child = (id: unknown) => {
     const t = hub.tasks.get(String(id))
-    if (t?.parentId !== caller.id) throw new Error(`No worker ${id} of yours.`)
+    if (t?.parentId !== caller.id) throw new Error(`No worker ${id} of yours; wait closes those it returns finished.`)
     return t
   }
   if (name === 'machines')
@@ -137,7 +139,10 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
     const deadline = Date.now() + Math.min(Number(args.timeout_seconds) || 300, 600) * 1000
     while (waitFor.some(t => t.status === 'running') && Date.now() < deadline)
       await new Promise(r => setTimeout(r, 1000))
-    return waitFor.map(report)
+    const reports = waitFor.map(report)
+    // Like a CLI's subagents, they're done once their answer is in: it stays in this chat, their branches in git.
+    for (const t of new Set(waitFor)) if (t.status !== 'running') hub.close(t)
+    return reports
   }
   if (name === 'send') {
     const t = child(args.id)
