@@ -5,7 +5,9 @@ import { AgentLogo } from './AgentLogo'
 import { now } from './activity'
 import { hub } from './hub'
 import { NewTask, type Props as StartProps } from './NewTask'
+import { SHORTCUT } from './Search'
 import s from './Sidebar.module.css'
+import { sessionBlock } from './useLayout'
 
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
 
@@ -23,7 +25,21 @@ function Spark({ values }: { values: number[] }) {
   )
 }
 
-export const Dot = ({ status }: { status: Task['status'] }) => <i className={cx(s.dot, s[status])} />
+// Red and green tell what happened lately: a chat or session idle this long sleeps instead, whatever it last did.
+const SLEEPY = 60 * 60_000
+/** How a status shows, given `at`, its last activity: `idle` once that's long ago, unless it still runs. */
+export const look = (status: Task['status'], at = Date.now()) =>
+  status !== 'running' && Date.now() - at > SLEEPY ? 'idle' : status
+
+type DotProps = { status: Task['status']; at?: number; title?: string }
+export const Dot = ({ status, at, title }: DotProps) =>
+  look(status, at) === 'idle' ? (
+    <span className={s.idle} role="img" aria-label="idle" title="idle">
+      zᶻ
+    </span>
+  ) : (
+    <i className={cx(s.dot, s[status])} title={title} />
+  )
 
 // How long a finished agent its orchestrator hasn't closed stays listed under it; its chat still shows it.
 const LINGER = 5 * 60_000
@@ -34,11 +50,12 @@ const finished = (t: TaskState, all: TaskState[]): boolean =>
   t.status !== 'running' && all.filter(c => c.parentId === t.id).every(c => finished(c, all))
 
 type Props = {
-  /** A task's id, or a terminal's key. */
+  /** A task's id, or another block's. */
   selected: string
   onSelect: (taskId: string) => void
-  /** `key` reopens that shell. */
-  onOpenTerminal: (machineId: string, key?: string) => void
+  onOpenTerminal: (machineId: string) => void
+  /** A terminal session's chat, or with `worker` one of its subagents or background commands. */
+  onOpenSession: (machineId: string, key: string, worker?: string) => void
 }
 
 type RowProps = {
@@ -62,7 +79,7 @@ function AgentRow({ task: t, all, online, host = t.machineId, selected, onSelect
           className={cx(s.row, s.session, t.id === selected && s.selected)}
           onClick={() => onSelect(t.id)}
         >
-          <Dot status={t.status} />
+          <Dot status={t.status} at={t.events.at(-1)?.at ?? 0} />
           <AgentLogo agent={t.cli ?? 'claude'} />
           <span className={s.text}>
             <span className={s.title}>{t.prompt}</span>
@@ -112,19 +129,20 @@ function SessionRow({
 }: {
   session: TerminalSession
   selected: string
-  onOpen: () => void
+  onOpen: (worker?: string) => void
 }) {
   return (
     <>
       <button
         type="button"
-        className={cx(s.row, s.session, t.key === selected && s.selected)}
+        className={cx(s.row, s.session, sessionBlock(t.key) === selected && s.selected)}
         title={t.cwd}
-        onClick={onOpen}
+        onClick={() => onOpen()}
       >
         {/* Claude reports `shell` while it waits on a background command, which is working too. */}
-        <i
-          className={cx(s.dot, (t.status === 'busy' || t.status === 'shell') && s.running)}
+        <Dot
+          status={t.status === 'busy' || t.status === 'shell' ? 'running' : 'done'}
+          at={t.at}
           title={t.status === 'shell' ? 'running a background command' : t.status}
         />
         <AgentLogo agent={t.cli} />
@@ -136,14 +154,20 @@ function SessionRow({
       {t.workers.length > 0 && (
         <div className={s.children}>
           {t.workers.map(w => (
-            <div key={w.id} className={cx(s.row, s.session)}>
+            <button
+              type="button"
+              key={w.id}
+              className={cx(s.row, s.session, sessionBlock(t.key, w.id) === selected && s.selected)}
+              title={w.job ? 'Show its output' : 'Show its transcript'}
+              onClick={() => onOpen(w.id)}
+            >
               <Dot status={w.status} />
               {w.job ? <SquareTerminal /> : <AgentLogo agent={t.cli} />}
               <span className={s.text}>
                 <span className={s.title}>{w.description}</span>
               </span>
               <span className={s.meta}>{w.job ? 'job' : 'worker'}</span>
-            </div>
+            </button>
           ))}
         </div>
       )}
@@ -165,6 +189,7 @@ function MachineTree({
   selected,
   onSelect,
   onOpenTerminal,
+  onOpenSession,
 }: Props & { m: MachineState; all: TaskState[]; start: StartProps }) {
   const tasks = all.filter(t => t.machineId === m.id)
   const repos = Map.groupBy(
@@ -188,7 +213,12 @@ function MachineTree({
       </div>
       {m.online &&
         m.sessions?.map(t => (
-          <SessionRow key={t.sessionId} session={t} selected={selected} onOpen={() => onOpenTerminal(m.id, t.key)} />
+          <SessionRow
+            key={t.sessionId}
+            session={t}
+            selected={selected}
+            onOpen={worker => onOpenSession(m.id, t.key, worker)}
+          />
         ))}
       {[...repos].map(([repo, list]) => (
         <div key={repo}>
@@ -208,17 +238,27 @@ type SidebarProps = Props & {
   machines: MachineState[]
   tasks: TaskState[]
   settings: Settings
+  onSearch: () => void
   onShowTasks: () => void
   onStartTask: () => void
   onUsage: () => void
 }
 
-export function Sidebar({ machines, tasks, settings, onShowTasks, onStartTask, onUsage, ...props }: SidebarProps) {
+export function Sidebar({
+  machines,
+  tasks,
+  settings,
+  onSearch,
+  onShowTasks,
+  onStartTask,
+  onUsage,
+  ...props
+}: SidebarProps) {
   return (
     <nav className={s.nav}>
-      <div className={s.row}>
-        <Search /> Search <span className={s.meta}>⌘K</span>
-      </div>
+      <button type="button" className={cx(s.row, s.link)} onClick={onSearch}>
+        <Search /> Search <span className={s.meta}>{SHORTCUT}</span>
+      </button>
       <div className={s.tasks}>
         <button type="button" className={cx(s.row, s.link)} onClick={onShowTasks}>
           <ListChecks /> Tasks{' '}

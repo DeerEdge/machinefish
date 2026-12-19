@@ -254,7 +254,10 @@ function Rows({ rows, running }: { rows: Row[]; running: boolean }) {
 const MAX_IMAGES = 5
 const MAX_BYTES = 10e6
 
-function Composer({ task, focus }: { task: TaskState; focus: boolean }) {
+type ComposerProps = { task: TaskState; focus: boolean; onSend?: (text: string) => boolean }
+
+/** `onSend`: where a terminal session's chat sends its messages, rather than the task's run. */
+function Composer({ task, focus, onSend }: ComposerProps) {
   const [text, setText] = useState('')
   const [images, setImages] = useState<(Image & { url: string })[]>([])
   const [dropping, setDropping] = useState(false)
@@ -266,8 +269,10 @@ function Composer({ task, focus }: { task: TaskState; focus: boolean }) {
     if (focusOnOpen.current) field.current?.focus()
   }, [])
   const mic = useDictation(setText)
-  const running = task.status === 'running'
+  // A terminal session takes the next message while it works.
+  const running = task.status === 'running' && !onSend
   const attach = (files: FileList) => {
+    if (onSend) return setNote('Paste images into the terminal')
     const picked = [...files].filter(f => f.type.startsWith('image/'))
     setNote(picked.length < files.length ? 'Only images can be attached' : '')
     for (const file of picked) {
@@ -287,7 +292,8 @@ function Composer({ task, focus }: { task: TaskState; focus: boolean }) {
   }
   const send = () => {
     const sent = images.map(({ name, data }) => ({ name, data }))
-    if ((!text.trim() && !sent.length) || !hub.send({ t: 'task.send', id: task.id, prompt: text, images: sent })) return
+    if (!text.trim() && !sent.length) return
+    if (!(onSend ? onSend(text) : hub.send({ t: 'task.send', id: task.id, prompt: text, images: sent }))) return
     mic.cancel()
     setText('')
     setImages([])
@@ -352,12 +358,14 @@ function Composer({ task, focus }: { task: TaskState; focus: boolean }) {
         }}
       />
       <div className={s.bar}>
-        <ModelOptions
-          cli={task.cli}
-          model={task.model}
-          effort={task.effort}
-          onChange={(model, effort) => hub.send({ t: 'task.model', id: task.id, model, effort })}
-        />
+        {!onSend && (
+          <ModelOptions
+            cli={task.cli}
+            model={task.model}
+            effort={task.effort}
+            onChange={(model, effort) => hub.send({ t: 'task.model', id: task.id, model, effort })}
+          />
+        )}
         <span className={s.hint}>{(!mic.settings && mic.error) || note}</span>
         <DictationOff open={!!mic.settings} onSettings={() => mic.settings?.()} onClose={mic.dismiss} />
         {mic.supported && (
@@ -386,8 +394,10 @@ function Composer({ task, focus }: { task: TaskState; focus: boolean }) {
   )
 }
 
-/** A task's Claude Code stream-json events as a terminal-style transcript: prose, and one row per tool call. */
-export function Chat({ task, focus }: { task: TaskState; focus: boolean }) {
+/** A task's Claude Code stream-json events as a terminal-style transcript: prose, and one row per tool call.
+ * `readOnly`: no composer, as for a terminal session's subagent. */
+export function Chat({ readOnly, ...props }: ComposerProps & { readOnly?: boolean }) {
+  const { task } = props
   const end = useRef<HTMLDivElement>(null)
   const { events } = task
   const rows = useMemo(() => transcript(events), [events])
@@ -430,7 +440,7 @@ export function Chat({ task, focus }: { task: TaskState; focus: boolean }) {
       {task.closed ? (
         <p className={s.closed}>Closed: its worktree was removed</p>
       ) : (
-        <Composer task={task} focus={focus} />
+        !readOnly && <Composer {...props} />
       )}
     </div>
   )

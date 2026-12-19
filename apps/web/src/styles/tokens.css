@@ -46,6 +46,9 @@
   --plugin-machines-width: 140px;
   --plugin-status-width: 200px;
   --plugin-action-width: 84px;
+  --search-width: 600px;
+  --search-height: 400px; /* its results, before they scroll */
+  --search-top: 12vh;
   --rule: 2px;
 
   /* The logo is a sprite, so it keeps one palette in both themes. */

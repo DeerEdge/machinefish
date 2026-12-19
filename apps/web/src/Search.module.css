@@ -1,0 +1,85 @@
+.search {
+  width: min(var(--search-width), 92vw);
+  margin: var(--search-top) auto auto;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-lg);
+  background: var(--raised);
+  color: var(--text);
+}
+
+.search::backdrop {
+  background: color-mix(in srgb, var(--bg) 60%, transparent);
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--hover);
+  color: var(--muted);
+}
+
+.field:focus-within {
+  border-bottom-color: var(--info);
+}
+
+/* The field's underline shows focus. */
+.field input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-lg);
+}
+
+.results {
+  display: flex;
+  flex-direction: column;
+  max-height: var(--search-height);
+  padding: var(--space-2);
+  overflow: auto;
+}
+
+.results button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: none;
+  color: inherit;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.results [aria-selected="true"] {
+  background: var(--hover);
+}
+
+/* The label gives way first, and the rest only so far. */
+.label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.meta {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--muted);
+  font: var(--text-xs) var(--font-mono);
+  text-overflow: ellipsis;
+}
+
+.empty {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}

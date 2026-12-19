@@ -8,6 +8,7 @@ import { Machines } from './Machines'
 import { NeedsYou } from './NeedsYou'
 import { StartTask } from './NewTask'
 import { Plugins } from './Plugins'
+import { Search } from './Search'
 import { Settings } from './Settings'
 import { Sidebar } from './Sidebar'
 import { Tasks } from './Tasks'
@@ -15,7 +16,7 @@ import { Timeline } from './Timeline'
 import { UpdateNotice } from './UpdateNotice'
 import u from './UpdateNotice.module.css'
 import { Usage } from './Usage'
-import { useLayout } from './useLayout'
+import { sessionBlock, useLayout } from './useLayout'
 import { useMachinefish } from './useMachinefish'
 
 const views = ['Workspace', 'Machines', 'Agents', 'Plugins', 'Settings'] as const
@@ -39,6 +40,7 @@ export function App() {
   const [timeline, setTimeline] = useState(() => localStorage.getItem('timeline') === 'open')
   useEffect(() => localStorage.setItem('timeline', timeline ? 'open' : 'closed'), [timeline])
   const [theme, setTheme] = useState(initialTheme)
+  const [searching, setSearching] = useState(false)
   const { machines, tasks, requests, loaded, settings, notice } = useMachinefish()
   // Agents an orchestrator's wait closed are only opened from its chat.
   const listed = tasks.filter(t => !t.closed)
@@ -50,6 +52,12 @@ export function App() {
   const terminalOn = machines.find(m => m.online && m.id === near) ?? machines.find(m => m.online)
   const openTerminal = (id: string, options?: Parameters<typeof layout.open>[2]) => {
     layout.open('terminal', id, options)
+    setView('Workspace')
+  }
+  const openSession = (machineId: string, key: string, worker?: string) => {
+    const session = machines.find(m => m.id === machineId)?.sessions?.find(t => t.key === key)
+    const title = worker ? session?.workers.find(w => w.id === worker)?.description : session?.name
+    layout.open('session', machineId, { id: sessionBlock(key, worker), session: key, worker, title })
     setView('Workspace')
   }
   // A maximized block takes the sidebar's room too, so maximizing even a lone block visibly does something.
@@ -121,6 +129,20 @@ export function App() {
       </header>
       <UpdateNotice />
       {notice && <output className={`${u.notice} ${u.toast}`}>{notice}</output>}
+      <Search
+        open={searching}
+        onOpenChange={setSearching}
+        machines={machines}
+        tasks={tasks}
+        views={[...views, 'Usage' as const, 'Tasks' as const]}
+        onView={setView}
+        onMachine={() => setView('Machines')}
+        onTask={id => {
+          layout.open('task', id)
+          setView('Workspace')
+        }}
+        onSession={openSession}
+      />
       {!wide && (
         <Sidebar
           machines={machines}
@@ -131,7 +153,9 @@ export function App() {
             layout.open('task', id)
             setView('Workspace')
           }}
-          onOpenTerminal={(id, key) => openTerminal(id, { id: key })}
+          onOpenTerminal={openTerminal}
+          onOpenSession={openSession}
+          onSearch={() => setSearching(true)}
           onShowTasks={() => setView('Tasks')}
           onStartTask={startingTask}
           onUsage={() => setView('Usage')}
@@ -140,7 +164,7 @@ export function App() {
       <main className={s.main}>
         {view === 'Workspace' ? (
           layout.columns.length ? (
-            <Blocks layout={layout} tasks={tasks} />
+            <Blocks layout={layout} tasks={tasks} machines={machines} />
           ) : (
             <StartTask machines={machines} tasks={tasks} settings={settings} onStart={startingTask} />
           )
@@ -166,7 +190,7 @@ export function App() {
               layout.open('task', id)
               setView('Workspace')
             }}
-            onOpenTerminal={(id, key) => openTerminal(id, { id: key })}
+            onOpenSession={openSession}
           />
         ) : (
           <Usage machines={machines} onRun={(id, command) => openTerminal(id, { command })} />

@@ -38,6 +38,8 @@ type Orchestrator = {
   machine: string
   goals: Goal[]
   at: number
+  /** Its last activity. */
+  last?: number
   open: () => void
 }
 
@@ -45,11 +47,11 @@ type Props = {
   tasks: TaskState[]
   machines: MachineState[]
   onOpen: (id: string) => void
-  onOpenTerminal: (machineId: string, key: string) => void
+  onOpenSession: (machineId: string, key: string) => void
 }
 
 /** Every orchestrator, task chats and terminal Claude sessions alike, with the goals it set itself, newest first. */
-export function Tasks({ tasks, machines, onOpen, onOpenTerminal }: Props) {
+export function Tasks({ tasks, machines, onOpen, onOpenSession }: Props) {
   const list: Orchestrator[] = [
     // A terminal session is live, so it comes first.
     ...machines
@@ -63,7 +65,8 @@ export function Tasks({ tasks, machines, onOpen, onOpenTerminal }: Props) {
           machine: m.id,
           goals: t.goals ?? [],
           at: Number.POSITIVE_INFINITY,
-          open: () => onOpenTerminal(m.id, t.key),
+          last: t.at,
+          open: () => onOpenSession(m.id, t.key),
         })),
       ),
     ...tasks
@@ -76,6 +79,7 @@ export function Tasks({ tasks, machines, onOpen, onOpenTerminal }: Props) {
         machine: t.machineId,
         goals: t.goals ?? [],
         at: t.events[0]?.at ?? 0, // its first prompt's
+        last: t.events.at(-1)?.at ?? 0,
         open: () => onOpen(t.id),
       })),
   ].sort((a, b) => b.at - a.at)
@@ -84,7 +88,7 @@ export function Tasks({ tasks, machines, onOpen, onOpenTerminal }: Props) {
       {list.map(o => (
         <section key={o.key} className={s.orchestrator}>
           <button type="button" className={s.row} onClick={o.open}>
-            <Dot status={o.status} />
+            <Dot status={o.status} at={o.last} />
             <AgentLogo agent={o.cli} />
             <span className={s.title}>{o.title}</span>
             <span className={s.meta}>{o.machine}</span>

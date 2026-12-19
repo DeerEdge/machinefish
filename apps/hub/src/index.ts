@@ -47,6 +47,17 @@ let nextFolder = 1
 // Images a chat asked a machine for, by the hub's id likewise.
 const imageRequests = new Map<number, { client: WebSocket; id: string; path: string }>()
 let nextImage = 1
+// Terminal sessions browsers watch as chats, by the hub's id likewise; their events only pass through.
+type Watch = { client: WebSocket; agent: WebSocket; ref: string }
+const watches = new Map<number, Watch>()
+let nextWatch = 1
+function unwatch(match: (w: Watch) => boolean) {
+  for (const [id, w] of watches)
+    if (match(w)) {
+      watches.delete(id)
+      json(w.agent, { t: 'session.unwatch', id })
+    }
+}
 
 const agents = new WebSocketServer({ noServer: true })
 const clients = new WebSocketServer({ noServer: true })
@@ -358,6 +369,36 @@ const hub: Hub = {
   permit,
 }
 
+const MAX_HITS = 20
+/** The tasks whose prompts, replies or errors mention `q` (ignoring case), with the words around the latest mention. */
+function search(q: string) {
+  const want = q.trim().toLowerCase()
+  if (want.length < 2) return []
+  const latest = (t: TaskState) => t.events.at(-1)?.at ?? 0
+  const hits: { id: string; snippet: string }[] = []
+  for (const task of [...tasks.values()].sort((a, b) => latest(b) - latest(a))) {
+    for (const e of task.events.toReversed()) {
+      const content =
+        e.type === 'assistant' ? (e.message as { content?: { type: string; text?: string }[] }).content : []
+      // Errors too: "what was that error" is a common search.
+      const text =
+        e.type === 'prompt'
+          ? String(e.text)
+          : e.type === 'error'
+            ? String(e.message ?? '')
+            : e.type === 'result' && e.is_error
+              ? String(e.result ?? '')
+              : (content ?? []).map(c => c.text ?? '').join('\n')
+      const at = text.toLowerCase().indexOf(want)
+      if (at < 0) continue
+      hits.push({ id: task.id, snippet: text.slice(Math.max(0, at - 40), at + want.length + 80).replace(/\s+/g, ' ') })
+      break
+    }
+    if (hits.length === MAX_HITS) break
+  }
+  return hits
+}
+
 const streamOf = (data: RawData) => streams.get(unframe(data as Buffer).stream)
 
 function endStreams(match: (s: { client: WebSocket; agent: WebSocket }) => boolean, notify: 'client' | 'agent') {
@@ -461,6 +502,11 @@ agents.on('connection', ws => {
       imageRequests.delete(msg.id)
       const data = typeof msg.data === 'string' ? msg.data : undefined
       return json(asked.client, { t: 'image', id: asked.id, path: asked.path, data })
+    } else if (msg.t === 'session.events') {
+      const w = watches.get(msg.id)
+      if (w?.agent === ws && Array.isArray(msg.events))
+        json(w.client, { t: 'session.events', ref: w.ref, events: msg.events })
+      return
     } else if (msg.t === 'term.exit') {
       const s = streams.get(msg.stream)
       streams.delete(msg.stream)
@@ -503,6 +549,7 @@ agents.on('connection', ws => {
   })
   ws.on('close', () => {
     endStreams(s => s.agent === ws, 'client')
+    for (const [id, w] of watches) if (w.agent === ws) watches.delete(id)
     if (!machine) return
     if (agentSockets.get(machine.id) === ws) agentSockets.delete(machine.id)
     machine.online = false
@@ -644,7 +691,18 @@ clients.on('connection', ws => {
       const { machineId, ...change } = msg
       const agent = agentSockets.get(machineId)
       if (agent) json(agent, change)
-    } else if (msg.t === 'plugins.directory') {
+    } else if (msg.t === 'session.watch' || msg.t === 'session.send') {
+      const agent = agentSockets.get(msg.machineId)
+      if (!agent || typeof msg.key !== 'string') return
+      if (msg.t === 'session.send') return json(agent, { t: 'session.send', key: msg.key, text: String(msg.text) })
+      const { ref, key, worker } = msg
+      unwatch(w => w.client === ws && w.ref === ref)
+      const id = nextWatch++
+      watches.set(id, { client: ws, agent, ref })
+      json(agent, { t: 'session.watch', id, key, worker: typeof worker === 'string' ? worker : undefined })
+    } else if (msg.t === 'session.unwatch') unwatch(w => w.client === ws && w.ref === msg.ref)
+    else if (msg.t === 'search') json(ws, { t: 'search', q: String(msg.q), hits: search(String(msg.q)) })
+    else if (msg.t === 'plugins.directory') {
       if (directory) return json(ws, { t: 'plugins.directory', plugins: directory })
       directoryRequests.add(ws)
       const agent = agentSockets.values().next().value
@@ -658,6 +716,7 @@ clients.on('connection', ws => {
   })
   ws.on('close', () => {
     endStreams(s => s.client === ws, 'agent')
+    unwatch(w => w.client === ws)
     directoryRequests.delete(ws)
     for (const [id, r] of folderRequests) if (r.client === ws) folderRequests.delete(id)
     for (const [id, r] of imageRequests) if (r.client === ws) imageRequests.delete(id)
