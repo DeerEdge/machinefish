@@ -21,6 +21,7 @@ import {
   type Settings,
   type Task,
   type TaskEvent,
+  type TaskReport,
   type TaskState,
   unframe,
 } from '@machinefish/protocol'
@@ -73,13 +74,12 @@ for (const id of await readdir(TASKS).catch(() => [])) {
   try {
     const task: Task = JSON.parse(await readFile(path.join(dir, 'task.json'), 'utf8'))
     const lines = (await readFile(path.join(dir, 'events.jsonl'), 'utf8').catch(() => '')).split('\n')
-    tasks.set(task.id, {
-      ...task,
-      events: lines
-        .filter(Boolean)
-        .slice(-MAX_EVENTS)
-        .map(l => JSON.parse(l)),
-    })
+    const events: TaskEvent[] = lines
+      .filter(Boolean)
+      .slice(-MAX_EVENTS)
+      .map(l => JSON.parse(l))
+    // task.json is saved when the task changes, its events as they come, so either may have the latest report.
+    tasks.set(task.id, { ...task, seq: Math.max(task.seq ?? 0, events.findLast(e => e.seq)?.seq ?? 0), events })
   } catch (e) {
     console.error(`skipping task ${id}:`, e)
   }
@@ -365,6 +365,31 @@ function endStreams(match: (s: { client: WebSocket; agent: WebSocket }) => boole
 
 agents.on('connection', ws => {
   let machine: MachineState | undefined
+  // Once what came before is on disk, so a hub crash can't lose what the agent then drops.
+  const ack = (seqs: Record<string, number>, all?: true) =>
+    persist(async () => json(ws, { t: 'task.acked', seqs, all }))
+  function onReport(msg: TaskReport) {
+    const task = tasks.get(msg.id)
+    if (!task || task.machineId !== machine?.id) return
+    // The reply so far, which the complete message supersedes: relayed, and kept only if the run ends first. One
+    // arriving after its run ended would linger, so it's dropped.
+    if (msg.t === 'task.event' && msg.event.type === 'partial') {
+      if (task.status !== 'running') return
+      if (msg.event.text) partials.set(task.id, String(msg.event.text))
+      return broadcast({ t: 'task.event', id: task.id, event: msg.event })
+    }
+    // Already stored: resent because the agent hadn't heard so. An older agent numbers nothing, so its reports
+    // are taken as they come.
+    if (msg.seq && msg.seq <= (task.seq ?? 0)) return
+    if (msg.seq) task.seq = msg.seq
+    if (msg.t === 'task.exit') runEnded(task, msg.ok)
+    else {
+      if (msg.event.type === 'assistant') partials.delete(task.id)
+      addEvent(task, msg.seq ? { ...msg.event, seq: msg.seq } : msg.event)
+    }
+    // A long run's reports are acknowledged now and then, so the agent's outbox stays small.
+    if (msg.seq && (msg.t === 'task.exit' || msg.seq % 100 === 0)) ack({ [task.id]: msg.seq })
+  }
   ws.on('message', (data, binary) => {
     if (binary) {
       const s = streamOf(data)
@@ -380,32 +405,19 @@ agents.on('connection', ws => {
       machines.set(machine.id, machine)
       agentSockets.set(machine.id, ws)
       json(ws, { t: 'settings', settings })
+      // What happened while it was away first: a run that ended meanwhile ends as it did.
+      for (const report of msg.outbox ?? []) onReport(report)
       // Runs the agent no longer has (it restarted) will never finish, so stop showing them as running.
-      for (const task of tasks.values())
-        if (task.machineId === machine.id && task.status === 'running' && !msg.running.includes(task.id))
-          runEnded(task, false)
+      const own = [...tasks.values()].filter(t => t.machineId === machine?.id)
+      for (const task of own) if (task.status === 'running' && !msg.running.includes(task.id)) runEnded(task, false)
+      ack(Object.fromEntries(own.map(t => [t.id, t.seq ?? 0])), true)
       sweeping()
-    } else if (msg.t === 'task.event') {
-      const task = tasks.get(msg.id)
-      if (!task || task.machineId !== machine?.id) return
-      // The reply so far, which the complete message supersedes: relayed, and kept only if the run ends first. One
-      // arriving after its run ended would linger, so it's dropped.
-      if (msg.event.type === 'partial') {
-        if (task.status !== 'running') return
-        if (msg.event.text) partials.set(task.id, String(msg.event.text))
-        return broadcast({ t: 'task.event', id: task.id, event: msg.event })
-      }
-      if (msg.event.type === 'assistant') partials.delete(task.id)
-      return addEvent(task, msg.event)
-    } else if (msg.t === 'task.diff') {
+    } else if (msg.t === 'task.event' || msg.t === 'task.exit') return onReport(msg)
+    else if (msg.t === 'task.diff') {
       const client = diffRequests.get(msg.id)
       diffRequests.delete(msg.id)
       if (client && tasks.get(msg.id)?.machineId === machine?.id) json(client, msg)
       return
-    } else if (msg.t === 'task.exit') {
-      const task = tasks.get(msg.id)
-      if (!task || task.machineId !== machine?.id) return
-      return runEnded(task, msg.ok)
     } else if (msg.t === 'task.closed') {
       const task = closing.get(msg.id)
       if (!task || task.machineId !== machine?.id) return

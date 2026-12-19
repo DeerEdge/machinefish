@@ -1,5 +1,14 @@
 import { type ChildProcess, execFile, execFileSync, spawn as spawnProcess } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -26,6 +35,7 @@ import {
   type Settings,
   type Task,
   type TaskEvent,
+  type TaskReport,
   type TerminalSession,
   unframe,
 } from '@machinefish/protocol'
@@ -383,8 +393,57 @@ process.once('SIGTERM', () => {
   for (const child of children.values()) child.kill()
   process.exit()
 })
+
+// A run outlives the hub connection, and the hub may restart, so its events and exit are numbered and kept in the
+// task's outbox until the hub acknowledges them, and resent with each hello (see TaskReport). They're the user's
+// transcripts, so only the owner can read them; beside the terminals, so each hub has its own.
+const OUTBOX = path.join(path.dirname(TERMINALS), 'outbox')
+const outboxFile = (id: string) => path.join(OUTBOX, `${id}.jsonl`)
+// The last number each task's reports got.
+const seqs = new Map<string, number>()
+function readOutbox(id: string): TaskReport[] {
+  let text = ''
+  try {
+    text = readFileSync(outboxFile(id), 'utf8')
+  } catch {} // nothing kept
+  return text.split('\n').flatMap(line => {
+    try {
+      return [JSON.parse(line)]
+    } catch {
+      return [] // the last line's end, if the agent died writing it
+    }
+  })
+}
+function deliver(msg: { t: 'task.event'; id: string; event: TaskEvent } | { t: 'task.exit'; id: string; ok: boolean }) {
+  const seq = (seqs.get(msg.id) ?? 0) + 1
+  seqs.set(msg.id, seq)
+  const report = { ...msg, seq }
+  try {
+    mkdirSync(OUTBOX, { recursive: true, mode: 0o700 })
+    appendFileSync(outboxFile(msg.id), `${JSON.stringify(report)}\n`, { mode: 0o600 })
+  } catch (e) {
+    console.error("couldn't keep a task's report:", e)
+  }
+  send(report)
+}
+/** Drops the reports the hub has up to `acked`, and the task's outbox once that's all of them. */
+function trim(id: string, acked: number) {
+  seqs.set(id, Math.max(seqs.get(id) ?? 0, acked))
+  const kept = readOutbox(id)
+  const rest = kept.filter(r => r.seq && r.seq > acked)
+  if (!rest.length) rmSync(outboxFile(id), { force: true })
+  else if (rest.length < kept.length) writeFileSync(outboxFile(id), rest.map(r => `${JSON.stringify(r)}\n`).join(''))
+}
+const unacked = () => {
+  try {
+    return readdirSync(OUTBOX).flatMap(file => readOutbox(path.basename(file, '.jsonl')))
+  } catch {
+    return [] // no outbox yet
+  }
+}
+
 const report = (id: string, event: TaskEvent) =>
-  send({ t: 'task.event', id, event: { ...event, uuid: crypto.randomUUID() } })
+  deliver({ t: 'task.event', id, event: { ...event, uuid: crypto.randomUUID() } })
 
 /** Everything the task changed relative to its base, untracked files included. */
 async function taskDiff(id: string) {
@@ -429,7 +488,7 @@ const MCP_URL = HUB_URL.replace(/^ws/, 'http').replace(/\/agent$/, '/mcp')
 
 const fail = (id: string, message: string) => {
   report(id, { type: 'error', message })
-  send({ t: 'task.exit', id, ok: false })
+  deliver({ t: 'task.exit', id, ok: false })
 }
 
 const saveSession = (id: string, session: unknown) =>
@@ -472,7 +531,7 @@ function spawnRun(
         },
       )
     children.delete(id)
-    send({ t: 'task.exit', id, ok })
+    deliver({ t: 'task.exit', id, ok })
   })
 }
 
@@ -514,7 +573,7 @@ function claude(id: string, args: string[]) {
       claudeRateLimit(event)
       reportUsage()
     }
-    send({ t: 'task.event', id, event })
+    deliver({ t: 'task.event', id, event })
   })
 }
 
@@ -638,6 +697,7 @@ async function closeTask({ id, parentId, repo, prompt }: Task) {
   const dir = path.join(WORKTREES, id)
   const cwd = expandHome(repo)
   shells.get(id)?.pty.kill()
+  rmSync(outboxFile(id), { force: true })
   if (await stat(dir).catch(() => undefined)) {
     await commitAll(dir, prompt)
     await gitWrite(['worktree', 'remove', '--force', dir], cwd)
@@ -894,7 +954,7 @@ function connect(attempt = 0) {
   ws.on('open', () => {
     attempt = 0
     console.log(`connected to ${HUB_URL} as ${info.id}`)
-    send({ t: 'hello', machine: info, running: [...children.keys()] })
+    send({ t: 'hello', machine: info, running: [...children.keys()], outbox: unacked() })
     reportAccounts()
     send({ t: 'terminal.sessions', sessions })
     readConfig().then(
@@ -940,7 +1000,12 @@ function connect(attempt = 0) {
       readImage(msg.task, String(msg.path))
         .catch(() => undefined)
         .then(data => send({ t: 'image', id: msg.id, data }))
-    else if (msg.t === 'task.start') runTask(msg.task, msg.token)
+    else if (msg.t === 'task.acked') {
+      // The hub no longer has those tasks.
+      if (msg.all)
+        for (const r of unacked()) if (!Object.hasOwn(msg.seqs, r.id)) rmSync(outboxFile(r.id), { force: true })
+      for (const [id, seq] of Object.entries(msg.seqs)) if (TASK_ID.test(id)) trim(id, seq)
+    } else if (msg.t === 'task.start') runTask(msg.task, msg.token)
     else if (msg.t === 'task.send') continueTask(msg.task, msg.prompt, msg.token, msg.images)
     else if (msg.t === 'task.stop') children.get(msg.id)?.kill()
     else if (msg.t === 'task.pr') openPr(msg.task)
@@ -1024,7 +1089,7 @@ function connect(attempt = 0) {
   ws.on('close', () => {
     for (const stream of [...streamShells.keys()]) detach(stream)
     // Exponential backoff with jitter so many agents don't reconnect in lockstep after a hub restart.
-    const delay = Math.min(30_000, 1000 * 2 ** attempt) * (0.8 + Math.random() * 0.4)
+    const delay = Math.min(10_000, 1000 * 2 ** attempt) * (0.8 + Math.random() * 0.4)
     setTimeout(() => connect(attempt + 1), delay)
   })
 }
