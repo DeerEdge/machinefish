@@ -107,9 +107,17 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // that isn't on would move the cursor to the top, so that's only done when it is. Focus reporting is taken out of the
 // output instead: turning it on makes the terminal report focus at once, which would type into the shell.
 const [ALT_ON, ALT_OFF, FOCUS] = [`${ESC}[?1049h`, `${ESC}[?1049l`, `${ESC}[?1004h`]
-const restoredOutput = (out: string) =>
-  `${out.replaceAll(FOCUS, '')}${out.lastIndexOf(ALT_ON) > out.lastIndexOf(ALT_OFF) ? ALT_OFF : ''}${ESC}[0m` +
-  `${ESC}[?1000;1002;1003;1006l${ESC}[?25h\r\n${ESC}[2m— restored after restart —${ESC}[0m\r\n`
+const RESTORED = `${ESC}[0m${ESC}[?1000;1002;1003;1006l${ESC}[?25h\r\n${ESC}[2m— restored after restart —${ESC}[0m\r\n`
+function restoredOutput(out: string) {
+  // A restart with nothing run since leaves only a prompt after the last mark: drop it, so marks don't pile up.
+  for (
+    let i = out.lastIndexOf(RESTORED);
+    i >= 0 && !out.includes('\n', i + RESTORED.length);
+    i = out.lastIndexOf(RESTORED)
+  )
+    out = out.slice(0, i)
+  return `${out.replaceAll(FOCUS, '')}${out.lastIndexOf(ALT_ON) > out.lastIndexOf(ALT_OFF) ? ALT_OFF : ''}${RESTORED}`
+}
 let dirty = false
 
 /** Writes every shell's state now; the desktop app calls it as it quits. */
