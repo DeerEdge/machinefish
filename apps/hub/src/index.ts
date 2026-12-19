@@ -369,6 +369,36 @@ const hub: Hub = {
   permit,
 }
 
+const MAX_HITS = 20
+/** The tasks whose prompts, replies or errors mention `q` (ignoring case), with the words around the latest mention. */
+function search(q: string) {
+  const want = q.trim().toLowerCase()
+  if (want.length < 2) return []
+  const latest = (t: TaskState) => t.events.at(-1)?.at ?? 0
+  const hits: { id: string; snippet: string }[] = []
+  for (const task of [...tasks.values()].sort((a, b) => latest(b) - latest(a))) {
+    for (const e of task.events.toReversed()) {
+      const content =
+        e.type === 'assistant' ? (e.message as { content?: { type: string; text?: string }[] }).content : []
+      // Errors too: "what was that error" is a common search.
+      const text =
+        e.type === 'prompt'
+          ? String(e.text)
+          : e.type === 'error'
+            ? String(e.message ?? '')
+            : e.type === 'result' && e.is_error
+              ? String(e.result ?? '')
+              : (content ?? []).map(c => c.text ?? '').join('\n')
+      const at = text.toLowerCase().indexOf(want)
+      if (at < 0) continue
+      hits.push({ id: task.id, snippet: text.slice(Math.max(0, at - 40), at + want.length + 80).replace(/\s+/g, ' ') })
+      break
+    }
+    if (hits.length === MAX_HITS) break
+  }
+  return hits
+}
+
 const streamOf = (data: RawData) => streams.get(unframe(data as Buffer).stream)
 
 function endStreams(match: (s: { client: WebSocket; agent: WebSocket }) => boolean, notify: 'client' | 'agent') {
@@ -671,6 +701,7 @@ clients.on('connection', ws => {
       watches.set(id, { client: ws, agent, ref })
       json(agent, { t: 'session.watch', id, key, worker: typeof worker === 'string' ? worker : undefined })
     } else if (msg.t === 'session.unwatch') unwatch(w => w.client === ws && w.ref === msg.ref)
+    else if (msg.t === 'search') json(ws, { t: 'search', q: String(msg.q), hits: search(String(msg.q)) })
     else if (msg.t === 'plugins.directory') {
       if (directory) return json(ws, { t: 'plugins.directory', plugins: directory })
       directoryRequests.add(ws)

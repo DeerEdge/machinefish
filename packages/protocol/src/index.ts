@@ -352,6 +352,8 @@ export type ClientRequest =
   | { t: 'session.watch'; ref: string; machineId: string; key: string; worker?: string }
   | { t: 'session.unwatch'; ref: string }
   | { t: 'session.send'; machineId: string; key: string; text: string }
+  /** Looks for `q` in what was said in the task chats the hub has; answered with `search` to this browser only. */
+  | { t: 'search'; q: string }
 
 /** Hub → browser. */
 export type ClientMessage =
@@ -377,6 +379,8 @@ export type ClientMessage =
   /** As asked, with the image base64-encoded; no `data` when there's none to show. */
   | { t: 'image'; id: string; path: string; sent?: boolean; data?: string }
   | { t: 'session.events'; ref: string; events: TaskEvent[] }
+  /** The task chats that mention `q`, most recently active first, with a bit of the latest message that does. */
+  | { t: 'search'; q: string; hits: { id: string; snippet: string }[] }
 
 /** What each CLI's `--model` takes: Claude Code's aliases, each naming the latest model of its family, and the models
  * Codex's own picker lists. */

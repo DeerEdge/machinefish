@@ -5,6 +5,7 @@ import { AgentLogo } from './AgentLogo'
 import { now } from './activity'
 import { hub } from './hub'
 import { NewTask, type Props as StartProps } from './NewTask'
+import { SHORTCUT } from './Search'
 import s from './Sidebar.module.css'
 import { sessionBlock } from './useLayout'
 
@@ -222,17 +223,27 @@ type SidebarProps = Props & {
   machines: MachineState[]
   tasks: TaskState[]
   settings: Settings
+  onSearch: () => void
   onShowTasks: () => void
   onStartTask: () => void
   onUsage: () => void
 }
 
-export function Sidebar({ machines, tasks, settings, onShowTasks, onStartTask, onUsage, ...props }: SidebarProps) {
+export function Sidebar({
+  machines,
+  tasks,
+  settings,
+  onSearch,
+  onShowTasks,
+  onStartTask,
+  onUsage,
+  ...props
+}: SidebarProps) {
   return (
     <nav className={s.nav}>
-      <div className={s.row}>
-        <Search /> Search <span className={s.meta}>⌘K</span>
-      </div>
+      <button type="button" className={cx(s.row, s.link)} onClick={onSearch}>
+        <Search /> Search <span className={s.meta}>{SHORTCUT}</span>
+      </button>
       <div className={s.tasks}>
         <button type="button" className={cx(s.row, s.link)} onClick={onShowTasks}>
           <ListChecks /> Tasks{' '}
