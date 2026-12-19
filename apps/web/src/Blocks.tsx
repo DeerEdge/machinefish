@@ -56,7 +56,6 @@ function BlockView({ block, layout, tasks }: Props & { block: Block }) {
 
 export function Blocks(props: Props) {
   const { columns, maximized } = props.layout
-  if (!columns.length) return <p className={s.empty}>Open a terminal or a task from the sidebar.</p>
   return (
     // Hidden, not unmounted, while another block is maximized, so terminals keep their shells.
     <div className={cx(s.grid, !!maximized && s.maximized)}>
