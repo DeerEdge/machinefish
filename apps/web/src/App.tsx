@@ -137,7 +137,7 @@ export function App() {
         ) : view === 'Plugins' ? (
           <Plugins machines={machines} />
         ) : view === 'Settings' ? (
-          <Settings settings={settings} />
+          <Settings settings={settings} machines={machines} />
         ) : view === 'Usage' ? (
           <Usage machines={machines} />
         ) : (

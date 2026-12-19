@@ -1,17 +1,26 @@
-import type { Settings as SettingsType } from '@machinefish/protocol'
+import type { MachineState, Settings as SettingsType } from '@machinefish/protocol'
 import s from './Dialog.module.css'
 import { hub } from './hub'
 
-/** Retention: how long finished chats are kept, here and (opted in) in Claude Code on every machine. */
-export function Settings({ settings }: { settings: SettingsType }) {
+/** Retention: how long finished chats are kept, here and (opted in) in Claude Code on every machine; and the folder
+ * the start form begins with on each machine. */
+export function Settings({ settings, machines }: { settings: SettingsType; machines: MachineState[] }) {
   function save(form: FormData) {
     const days = Number(form.get('days'))
+    // Machines not connected right now keep theirs.
+    const folders = { ...settings.folders }
+    for (const m of machines) {
+      const folder = String(form.get(`folder:${m.id}`) ?? '').trim()
+      if (folder) folders[m.id] = folder
+      else delete folders[m.id]
+    }
     hub.send({
       t: 'settings',
       settings: {
         ...settings,
         retentionDays: form.get('retain') ? days : undefined,
         claudeCleanup: !!form.get('claude'),
+        folders,
       },
     })
   }
@@ -43,6 +52,16 @@ export function Settings({ settings }: { settings: SettingsType }) {
           Claude Code&apos;s setting (cleanupPeriodDays) covers all of its chats, including ones you run yourself.
           Running chats are never deleted.
         </p>
+        {machines.map(m => (
+          <label key={m.id}>
+            Default folder on {m.id}
+            <input
+              name={`folder:${m.id}`}
+              defaultValue={settings.folders?.[m.id]}
+              placeholder="The folder it worked in last"
+            />
+          </label>
+        ))}
         <footer>
           <button type="submit" className={s.primary}>
             Save
