@@ -1,0 +1,7 @@
+packages:
+  - apps/*
+  - packages/*
+
+# node-pty ships prebuilt binaries; its install script (a source build fallback) is not needed.
+allowBuilds:
+  node-pty: false

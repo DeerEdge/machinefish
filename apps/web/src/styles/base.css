@@ -1,0 +1,41 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: var(--text-md) / 1.45 var(--font-sans);
+}
+
+/* Faint, sparse pixel field behind the app, fading toward the edges. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: var(--pixel);
+  mask:
+    url("./pixels.svg") intersect,
+    radial-gradient(ellipse at 65% 35%, #000 20%, transparent 95%);
+}
+
+svg {
+  width: var(--icon);
+  height: var(--icon);
+  flex: none;
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
