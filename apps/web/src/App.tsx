@@ -17,7 +17,7 @@ import { Usage } from './Usage'
 import { useLayout } from './useLayout'
 import { useMachinefish } from './useMachinefish'
 
-const views = ['Workspace', 'Board', 'Machines', 'Agents', 'Plugins', 'Settings'] as const
+const views = ['Workspace', 'Machines', 'Agents', 'Plugins', 'Settings'] as const
 type Theme = 'light' | 'dark'
 
 function initialTheme(): Theme {
@@ -156,10 +156,8 @@ export function App() {
           <Plugins machines={machines} />
         ) : view === 'Settings' ? (
           <Settings settings={settings} machines={machines} />
-        ) : view === 'Usage' ? (
-          <Usage machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
         ) : (
-          <span className={s.empty}>{view} view lands in a later PR.</span>
+          <Usage machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
         )}
       </main>
       {timeline && (
