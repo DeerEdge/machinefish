@@ -110,6 +110,14 @@
   white-space: nowrap;
 }
 
+.link {
+  padding: 0;
+  background: none;
+  color: var(--info);
+  font: var(--text-xs) var(--font-mono);
+  text-decoration: underline;
+}
+
 .send {
   padding: var(--space-2);
   border-radius: 50%;

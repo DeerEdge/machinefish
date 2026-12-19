@@ -61,8 +61,24 @@ ipcMain.handle('folder.pick', async (e, id: unknown) => {
 })
 
 // Electron's Web Speech API can't reach Google's speech service without its key, so the mic button starts the
-// system's Dictation in the focused field instead (macOS asks to turn it on the first time).
-ipcMain.handle('dictate', () => mac && Menu.sendActionToFirstResponder('startDictation:'))
+// system's Dictation in the focused field instead. With Dictation off, as on a new Mac, that silently does nothing,
+// and Apple's speech recognizer, which the app could run itself, needs Siri or Dictation on too; so the answer says
+// whether it's on, for the UI to point to the setting.
+const dictationOn = () =>
+  new Promise<boolean>(done =>
+    execFile('defaults', ['read', 'com.apple.HIToolbox', 'AppleDictationAutoEnable'], (e, out) =>
+      done(!e && out.trim() === '1'),
+    ),
+  )
+ipcMain.handle('dictate', () => {
+  if (!mac) return false
+  Menu.sendActionToFirstResponder('startDictation:')
+  return dictationOn()
+})
+ipcMain.handle(
+  'dictation.settings',
+  () => mac && shell.openExternal('x-apple.systempreferences:com.apple.preference.keyboard?Dictation'),
+)
 
 // The UI asks; only the latest check's release can be installed, so the page can't pick what gets downloaded.
 let update: Update | undefined

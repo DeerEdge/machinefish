@@ -21,6 +21,7 @@ declare global {
 // so the desktop app hands dictation to macOS instead.
 const Speech = window.machinefish ? undefined : (window.SpeechRecognition ?? window.webkitSpeechRecognition)
 const QUIET = new Set(['aborted', 'no-speech'])
+const OFF = 'Turn on Dictation in System Settings › Keyboard'
 
 /** Voice input for a text field: the browser's speech recognition, which appends what it hears to the field's text
  * until a pause or `toggle` again, or macOS Dictation in the desktop app, which types into the field itself. */
@@ -34,7 +35,7 @@ export function useDictation(setText: (text: string) => void) {
     if (current.current) return current.current.stop()
     if (window.machinefish?.dictate) {
       field.focus()
-      return window.machinefish.dictate()
+      return window.machinefish.dictate().then(on => setError(on ? '' : OFF))
     }
     if (!Speech) return
     const before = field.value.trimEnd()
@@ -59,5 +60,7 @@ export function useDictation(setText: (text: string) => void) {
 
   // Abort, not stop: a message just sent mustn't come back with the last words appended.
   const cancel = () => current.current?.abort()
-  return { supported: !!(Speech || window.machinefish?.dictate), listening, error, toggle, cancel }
+  // With Dictation off, the error comes with the way to its setting.
+  const settings = error === OFF ? window.machinefish?.dictationSettings : undefined
+  return { supported: !!(Speech || window.machinefish?.dictate), listening, error, settings, toggle, cancel }
 }

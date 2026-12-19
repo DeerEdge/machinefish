@@ -355,6 +355,11 @@ function Composer({ task, focus }: { task: TaskState; focus: boolean }) {
           onChange={(model, effort) => hub.send({ t: 'task.model', id: task.id, model, effort })}
         />
         <span className={s.hint}>{mic.error || note}</span>
+        {mic.settings && (
+          <button type="button" className={s.link} onClick={() => mic.settings?.()}>
+            Open Settings
+          </button>
+        )}
         {mic.supported && (
           <button
             type="button"

@@ -8,8 +8,10 @@ declare global {
     machinefish?: {
       browsers(): Promise<string[]>
       openIn(url: string, browser?: string): Promise<void>
-      /** Starts macOS Dictation in the focused field; macOS only. */
-      dictate?(): Promise<void>
+      /** Starts macOS Dictation in the focused field; whether Dictation is turned on. macOS only. */
+      dictate?(): Promise<boolean>
+      /** Opens the Dictation setting in System Settings; macOS only. */
+      dictationSettings?(): Promise<void>
       /** The local path of a dropped file, or '' if it has none (Electron dropped File.path). */
       pathForFile(file: File): string
       /** The system's folder picker, when `machine` is this computer: the folder picked, if any; else undefined. */
