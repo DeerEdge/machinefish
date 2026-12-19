@@ -2,9 +2,8 @@ import { Check, ChevronDown } from 'lucide-react'
 import { Fragment, useId, useRef, useState } from 'react'
 import s from './Menu.module.css'
 
-/** `group`: the heading it's listed under, with the other options that share it; `hint`: a line on what it is;
- * `off`: why it can't be picked. */
-export type Option = [value: string, name: string, more?: { group?: string; hint?: string; off?: string }]
+/** `group`: the heading it's listed under, with the other options that share it; `off`: why it can't be picked. */
+export type Option = [value: string, name: string, more?: { group?: string; off?: string }]
 
 type Props = {
   label: string
@@ -56,7 +55,7 @@ export function Menu({ label, value, options, onChange }: Props) {
         }}
       >
         {[...Map.groupBy(options, ([, , more]) => more?.group ?? '')].map(([group, list]) => {
-          const items = list.map(([v, name, { hint, off } = {}]) => (
+          const items = list.map(([v, name, { off } = {}]) => (
             <button
               key={v}
               type="button"
@@ -71,7 +70,7 @@ export function Menu({ label, value, options, onChange }: Props) {
             >
               <span className={s.option}>
                 {name}
-                {(off || hint) && <small>{[off, hint].filter(Boolean).join(' · ')}</small>}
+                {off && <small>{off}</small>}
               </span>
               {v === value && <Check />}
             </button>

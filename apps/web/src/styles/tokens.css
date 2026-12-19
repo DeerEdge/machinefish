@@ -52,7 +52,7 @@
   --search-top: 12vh;
   --rule: 2px;
   --menu-height: 70vh;
-  --menu-hint-width: 320px; /* a model's line on what it's best for */
+  --menu-hint-width: 320px; /* why a model can't be picked */
 
   /* The logo is a sprite, so it keeps one palette in both themes. */
   --fish-outline: #1f2d4d;
