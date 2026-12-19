@@ -80,8 +80,15 @@ const EOL_MARK = new RegExp(`(%(?:${ESC}\\[[\\d;]*m)*) +\r \r`, 'g')
 // Shells end with the agent (an app update restarts it), so each one's folder, recent output and Claude session are
 // saved, and a terminal block asking for its key afterwards gets a shell there with that output and session back. It's
 // the user's own terminal output: private to them, and only ever replayed into that block. A hub on another port (a
-// dev build next to the app) keeps its own, as the hub does its data.
-const TERMINALS = path.join(os.homedir(), '.machinefish', HUB_PORT === 7070 ? '' : `hub-${HUB_PORT}`, 'terminals.json')
+// dev build next to the app) keeps its own, as the hub does its data, and so does an agent a hub runs to share this
+// computer with a network it joined (MACHINEFISH_DATA).
+const DATA =
+  process.env.MACHINEFISH_DATA ?? path.join(os.homedir(), '.machinefish', HUB_PORT === 7070 ? '' : `hub-${HUB_PORT}`)
+const TERMINALS = path.join(DATA, 'terminals.json')
+// Run by a hub to share this computer (as Node, from the desktop app's binary), it ends with that hub, and the shells
+// and runs it starts are ordinary ones, not pointed at that hub.
+process.on('disconnect', () => process.exit())
+for (const name of ['ELECTRON_RUN_AS_NODE', 'MACHINEFISH_HUB', 'MACHINEFISH_DATA']) delete process.env[name]
 type Saved = { cwd?: string; scrollback: string; sessionId?: string }
 // Saved shells not yet reopened.
 const saved = new Map<string, Saved>()
@@ -199,8 +206,11 @@ function osVersion() {
   } catch {} // fall back to the kernel version
 }
 
+const BASE_NAME = process.env.MACHINEFISH_MACHINE ?? os.hostname().split('.')[0]
+const NAME_TAKEN = 4009
+let renamed = 0
 const info: MachineInfo = {
-  id: process.env.MACHINEFISH_MACHINE ?? os.hostname().split('.')[0],
+  id: BASE_NAME,
   os: platforms[process.platform] ?? 'Linux',
   osVersion: osVersion() ?? os.release(),
   arch: os.arch(),
@@ -1205,7 +1215,9 @@ function connect(attempt = 0) {
   ws.on('error', e => {
     if (!attempt) console.error(`can't connect to ${HUB_URL}: ${e.message}`)
   })
-  ws.on('close', () => {
+  ws.on('close', code => {
+    // The hub has another machine by this name: try the next, "name-2", "name-3"…, which it then keeps for us.
+    if (code === NAME_TAKEN) info.id = `${BASE_NAME}-${++renamed + 1}`
     for (const stream of [...streamShells.keys()]) detach(stream)
     for (const w of watches.values()) w.stop?.()
     watches.clear()

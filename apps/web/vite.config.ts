@@ -8,6 +8,9 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     strictPort: true,
-    proxy: { '/client': { target: `ws://127.0.0.1:${HUB_PORT}`, ws: true } },
+    proxy: {
+      '/client': { target: `ws://127.0.0.1:${HUB_PORT}`, ws: true },
+      '/network': { target: `ws://127.0.0.1:${HUB_PORT}`, ws: true },
+    },
   },
 })
