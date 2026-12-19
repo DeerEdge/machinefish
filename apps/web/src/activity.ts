@@ -1,4 +1,4 @@
-import type { TaskEvent } from '@machinefish/protocol'
+import type { TaskEvent, TaskState } from '@machinefish/protocol'
 
 export type Content = {
   type: string
@@ -40,4 +40,17 @@ export function describe({ name = '', input = {} }: Content) {
         ? [Array.isArray(input.ids) ? input.ids.join(', ') : 'all workers']
         : [input.id, firstLine(input.prompt)]
   return { name: tool, arg: parts.filter(Boolean).join(' · ') }
+}
+
+/** What a running agent is doing now, from its latest event: the tool it runs, or thinking or writing. */
+export function now(task: TaskState, all: TaskState[]) {
+  const e = task.events.findLast(e => ['assistant', 'user', 'prompt'].includes(e.type))
+  const block = e?.type === 'assistant' ? contentOf(e).at(-1) : undefined
+  if (block?.type === 'text') return 'writing'
+  if (block?.type !== 'tool_use') return 'thinking'
+  const { name, arg } = describe(block)
+  if (name !== 'wait') return `${name} ${arg}`
+  const ids = block.input?.ids
+  const running = all.filter(t => t.parentId === task.id && t.status === 'running')
+  return `waiting on ${count(Array.isArray(ids) ? ids.length : running.length, 'worker')}`
 }
