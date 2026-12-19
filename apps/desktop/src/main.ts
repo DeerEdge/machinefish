@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { HUB_PORT } from '@machinefish/protocol'
 import { app, BrowserWindow, ipcMain, Menu, shell } from 'electron'
+import { checkUpdate, installUpdate, type Update } from './update.ts'
 
 const mac = process.platform === 'darwin'
 // `pnpm dev` runs the hub, agent and Vite dev server itself, so --dev only opens a window on Vite (hot reload).
@@ -47,6 +48,15 @@ ipcMain.handle('open-in', (_e, url: unknown, browser?: unknown) => {
 // Electron's Web Speech API can't reach Google's speech service without its key, so the mic button starts the
 // system's Dictation in the focused field instead (macOS asks to turn it on the first time).
 ipcMain.handle('dictate', () => mac && Menu.sendActionToFirstResponder('startDictation:'))
+
+// The UI asks; only the latest check's release can be installed, so the page can't pick what gets downloaded.
+let update: Update | undefined
+ipcMain.handle('update.check', async () => (update = await checkUpdate().catch(() => update)))
+ipcMain.handle('update.install', () => {
+  if (!update) return
+  if (!mac) return shell.openExternal(update.page)
+  return installUpdate(update)
+})
 
 function createWindow() {
   const win = new BrowserWindow({
