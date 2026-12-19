@@ -190,6 +190,17 @@ const run = (cmd: string, args: string[], cwd?: string) =>
 const errorText = (e: unknown) => String((e as { stderr?: string }).stderr || e).trim()
 const MAX_DIFF = 2 << 20
 const opening = new Set<string>()
+// Git refuses concurrent writes to a repo's config, so tasks starting together take turns writing.
+let gitWrites = Promise.resolve()
+function gitWrite(args: string[], cwd: string) {
+  const done = gitWrites.then(() => run('git', args, cwd))
+  gitWrites = done.then(
+    () => {},
+    () => {},
+  )
+  return done
+}
+
 // Recorded at creation: the branch the task forked from, or the commit if HEAD was detached.
 const baseKey = (id: string) => `branch.machinefish/${id}.machinefishbase`
 // Kept with the branch rather than in memory so follow-ups still resume the conversation after an agent restart.
@@ -248,7 +259,7 @@ function claude(id: string, args: string[]) {
       return // not JSON: nothing to show
     }
     if (event.type === 'system' && event.subtype === 'init')
-      run('git', ['config', sessionKey(id), String(event.session_id)], dir).catch(e =>
+      gitWrite(['config', sessionKey(id), String(event.session_id)], dir).catch(e =>
         report(id, { type: 'error', message: errorText(e) }),
       )
     send({ t: 'task.event', id, event })
@@ -268,8 +279,8 @@ async function runTask(task: Task) {
     const base = await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], repo).catch(() =>
       run('git', ['rev-parse', 'HEAD'], repo),
     )
-    await run('git', ['worktree', 'add', '-b', `machinefish/${task.id}`, dir], repo)
-    await run('git', ['config', baseKey(task.id), base], repo)
+    await gitWrite(['worktree', 'add', '-b', `machinefish/${task.id}`, dir], repo)
+    await gitWrite(['config', baseKey(task.id), base], repo)
   } catch (e) {
     return fail(task.id, errorText(e))
   }
