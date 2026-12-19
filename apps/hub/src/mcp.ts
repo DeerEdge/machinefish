@@ -94,7 +94,13 @@ const tools = {
   ),
   start_verifier: tool(
     "Start a read-only verifier on a committed branch (yours by default): it runs type checks, lint and tests, checks the repo rules and reviews security, and answers PASS or FAIL with findings. Unless you pick its model, it's one from the other family than the branch author's (Claude or OpenAI), for a second opinion. Commit before verifying.",
-    { ref: { ...str, description: 'Branch or commit to check.' }, focus: str, machine: str, repo: str, ...model },
+    {
+      ref: { ...str, description: 'Branch or commit to check; HEAD is your branch.' },
+      focus: str,
+      machine: str,
+      repo: str,
+      ...model,
+    },
   ),
   start_orchestrator: tool(
     'Start an orchestrator on another machine (an idle one, say) for a separate project or a large part of this one; it runs its own workers and reports back like a worker. Asks the user first.',
@@ -230,7 +236,10 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
   if (name === 'start_worker' || name === 'start_orchestrator')
     return startChild(hub, caller, args, { prompt: String(args.prompt), role: name.slice(6) as Role })
   if (name === 'start_verifier') {
-    const ref = String(args.ref ?? `machinefish/${caller.id}`)
+    // A chat's HEAD is its branch, not the repository's checkout, where the verifier's worktree would resolve it; a
+    // terminal's is that checkout.
+    const own = hub.tasks.has(caller.id) ? `machinefish/${caller.id}` : 'HEAD'
+    const ref = String(args.ref ?? own).replace(/^(HEAD|@)(?=$|[~^])/, own)
     const prompt = `Verify ${ref}.${args.focus ? ` Focus: ${args.focus}` : ''}`
     const author = hub.tasks.get(ref.replace('machinefish/', '')) ?? caller
     const model =
