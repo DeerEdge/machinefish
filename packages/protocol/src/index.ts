@@ -30,6 +30,7 @@ export type AgentMessage =
   | { t: 'term.exit'; stream: number }
   | { t: 'task.event'; id: string; event: TaskEvent }
   | { t: 'task.exit'; id: string; ok: boolean }
+  | { t: 'task.diff'; id: string; diff: string; error?: string }
 
 /** Hub → agent. Stream ids are assigned by the hub and unique across the fleet. */
 export type HubMessage =
@@ -37,6 +38,8 @@ export type HubMessage =
   | ({ t: 'term.resize'; stream: number } & Size)
   | { t: 'term.close'; stream: number }
   | { t: 'task.start'; task: Task }
+  | { t: 'task.diff'; id: string }
+  | { t: 'task.pr'; task: Task }
 
 /** Browser → hub. */
 export type ClientRequest =
@@ -44,6 +47,8 @@ export type ClientRequest =
   | ({ t: 'term.resize'; stream: number } & Size)
   | { t: 'term.close'; stream: number }
   | { t: 'task.start'; machineId: string; repo: string; prompt: string }
+  | { t: 'task.diff'; id: string }
+  | { t: 'task.pr'; id: string }
 
 /** Hub → browser. */
 export type ClientMessage =
@@ -53,6 +58,7 @@ export type ClientMessage =
   | { t: 'term.exit'; stream: number }
   | { t: 'task'; task: Task }
   | { t: 'task.event'; id: string; event: TaskEvent }
+  | { t: 'task.diff'; id: string; diff: string; error?: string }
 
 export const HUB_PORT = 7070
 
