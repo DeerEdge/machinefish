@@ -1,0 +1,64 @@
+import type { TaskState } from '@fleet/protocol'
+import { Maximize2, Minimize2, SquareTerminal, X } from 'lucide-react'
+import { AgentLogo } from './AgentLogo'
+import s from './Blocks.module.css'
+import { TaskView } from './TaskView'
+import { Terminal } from './Terminal'
+import type { Block, useLayout } from './useLayout'
+
+const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
+
+type Props = { layout: ReturnType<typeof useLayout>; tasks: TaskState[] }
+
+function BlockView({ block, layout, tasks }: Props & { block: Block }) {
+  const task = block.kind === 'task' ? tasks.find(t => t.id === block.target) : undefined
+  const isMax = layout.maximized === block.id
+  return (
+    <section
+      className={cx(s.block, layout.focused === block.id && s.focused, isMax && s.max)}
+      onPointerDown={() => layout.setFocused(block.id)}
+    >
+      <header className={s.header}>
+        {block.kind === 'terminal' ? <SquareTerminal /> : <AgentLogo agent="claude" />}
+        <span className={s.title}>{block.kind === 'terminal' ? 'Terminal' : (task?.prompt ?? 'Task')}</span>
+        <span className={s.host}>{task?.machineId ?? block.target}</span>
+        <button
+          type="button"
+          aria-label={isMax ? 'Restore' : 'Maximize'}
+          onClick={() => layout.toggleMaximized(block.id)}
+        >
+          {isMax ? <Minimize2 /> : <Maximize2 />}
+        </button>
+        <button type="button" aria-label="Close" onClick={() => layout.close(block.id)}>
+          <X />
+        </button>
+      </header>
+      <div className={s.body}>
+        {block.kind === 'terminal' ? (
+          <Terminal machineId={block.target} />
+        ) : task ? (
+          <TaskView task={task} />
+        ) : (
+          <p className={s.empty}>This task is no longer on the hub.</p>
+        )}
+      </div>
+    </section>
+  )
+}
+
+export function Blocks(props: Props) {
+  const { columns, maximized } = props.layout
+  if (!columns.length) return <p className={s.empty}>Open a terminal or a task from the sidebar.</p>
+  return (
+    // Hidden, not unmounted, while another block is maximized, so terminals keep their shells.
+    <div className={cx(s.grid, !!maximized && s.maximized)}>
+      {columns.map(c => (
+        <div key={c.id} className={cx(s.column, c.blocks.some(b => b.id === maximized) && s.max)}>
+          {c.blocks.map(b => (
+            <BlockView key={b.id} block={b} {...props} />
+          ))}
+        </div>
+      ))}
+    </div>
+  )
+}

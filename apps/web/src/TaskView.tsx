@@ -75,7 +75,6 @@ export function TaskView({ task }: { task: TaskState }) {
   return (
     <article className={s.task}>
       <header className={s.header}>
-        <h1>{task.prompt}</h1>
         <span className={s.meta}>
           <GitBranch /> fleet/{task.id} · {task.machineId} · {task.status}
         </span>
