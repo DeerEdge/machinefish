@@ -89,6 +89,25 @@
   cursor: default;
 }
 
+.mic {
+  padding: var(--space-2);
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+}
+
+.mic:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* Recording: unmistakably on, like a recording light. */
+.mic[aria-pressed="true"] {
+  background: var(--danger);
+  color: var(--raised);
+  animation: pulse 1.5s ease-in-out infinite;
+}
+
 /* The user's turns: a bubble on the right, starting a new stretch of the conversation. */
 .prompt {
   align-self: flex-end;
