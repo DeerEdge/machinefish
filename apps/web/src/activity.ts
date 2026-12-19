@@ -36,9 +36,11 @@ export function describe({ name = '', input = {} }: Content) {
   const parts =
     tool === 'start_worker'
       ? [firstLine(input.prompt), input.machine && `on ${input.machine}`]
-      : tool === 'wait'
-        ? [Array.isArray(input.ids) ? input.ids.join(', ') : 'all workers']
-        : [input.id, firstLine(input.prompt)]
+      : tool === 'start_verifier'
+        ? [input.ref ?? 'own branch', input.focus]
+        : tool === 'wait'
+          ? [Array.isArray(input.ids) ? input.ids.join(', ') : 'all workers']
+          : [input.id, firstLine(input.prompt)]
   return { name: tool, arg: parts.filter(Boolean).join(' · ') }
 }
 
@@ -52,5 +54,5 @@ export function now(task: TaskState, all: TaskState[]) {
   if (name !== 'wait') return `${name} ${arg}`
   const ids = block.input?.ids
   const running = all.filter(t => t.parentId === task.id && t.status === 'running')
-  return `waiting on ${count(Array.isArray(ids) ? ids.length : running.length, 'worker')}`
+  return `waiting on ${count(Array.isArray(ids) ? ids.length : running.length, 'agent')}`
 }
