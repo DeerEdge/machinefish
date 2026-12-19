@@ -12,6 +12,7 @@ import {
   type AgentMessage,
   type Cli,
   type Config,
+  type DirectoryEntry,
   frame,
   HUB_PORT,
   type HubMessage,
@@ -576,6 +577,35 @@ async function readConfig(): Promise<Config> {
   return { plugins, marketplaces, skills }
 }
 
+type Listed = { id: string; pluginId: string; description?: string; installCount?: number; installPath: string }
+/** Every plugin the marketplaces offer, cut down to what the Plugins search shows (the full list is megabytes). */
+async function readDirectory() {
+  const { installed, available } = JSON.parse(
+    await run('claude', ['plugin', 'list', '--json', '--available'], undefined, INSTALL_TIMEOUT),
+  ) as { installed: Listed[]; available: Listed[] }
+  const entry = (id: string, description = '', installs?: number): DirectoryEntry => ({
+    id,
+    // Cut at a word, marked, rather than mid-word.
+    description: description.length > 200 ? `${description.slice(0, 200).replace(/\s+\S*$/, '')}…` : description,
+    installs,
+  })
+  // The CLI leaves out what's installed here, so those come from each plugin's own manifest; built-in and synced
+  // ones come from no marketplace and can't be installed.
+  const markets = new Set(available.map(p => p.pluginId.split('@')[1]))
+  const mine = installed
+    .filter(p => markets.has(p.id.split('@')[1]))
+    .map(p =>
+      readFile(path.join(p.installPath, '.claude-plugin', 'plugin.json'), 'utf8')
+        .then(JSON.parse)
+        .then(
+          m => entry(p.id, m.description),
+          () => entry(p.id),
+        ),
+    )
+  const listed = available.map(p => entry(p.pluginId, p.description, p.installCount))
+  return [...new Map([...(await Promise.all(mine)), ...listed].map(e => [e.id, e])).values()]
+}
+
 /** Adds what other machines have and this one lacks; never removes or overwrites anything. */
 async function applyConfig(shared: Config) {
   const mine = await readConfig()
@@ -712,7 +742,12 @@ function connect(attempt = 0) {
           },
         )
         .catch(console.error)
-    } else if (msg.t === 'task.start') runTask(msg.task, msg.token)
+    } else if (msg.t === 'plugins.directory')
+      readDirectory().then(
+        plugins => send({ t: 'plugins.directory', plugins }),
+        e => console.error('directory:', errorText(e)),
+      )
+    else if (msg.t === 'task.start') runTask(msg.task, msg.token)
     else if (msg.t === 'task.send') continueTask(msg.task, msg.prompt, msg.token)
     else if (msg.t === 'task.stop') children.get(msg.id)?.kill()
     else if (msg.t === 'task.pr') openPr(msg.task)

@@ -9,6 +9,7 @@ import {
   type ClientMessage,
   type ClientRequest,
   type Config,
+  type DirectoryEntry,
   type Handshake,
   HUB_PORT,
   type HubMessage,
@@ -33,6 +34,9 @@ const tasks = new Map<string, TaskState>()
 const MAX_EVENTS = 2000
 // Diffs can be large, so each goes only to the browser that asked for it.
 const diffRequests = new Map<string, WebSocket>()
+// The plugin directory is megabytes and changes rarely: one machine lists it once, then the hub serves it.
+let directory: DirectoryEntry[] | undefined
+const directoryRequests = new Set<WebSocket>()
 
 const agents = new WebSocketServer({ noServer: true })
 const clients = new WebSocketServer({ noServer: true })
@@ -318,6 +322,11 @@ agents.on('connection', ws => {
       if (machine) machine.usage = msg.usage
     } else if (msg.t === 'accounts') {
       if (machine) machine.accounts = msg.accounts
+    } else if (msg.t === 'plugins.directory') {
+      if (!Array.isArray(msg.plugins)) return
+      directory = msg.plugins
+      for (const client of directoryRequests) json(client, msg)
+      return directoryRequests.clear()
     } else if (machine) {
       const { t, ...stats } = msg
       const push = (history: number[], value: number) => [...history, value].slice(-HISTORY)
@@ -422,6 +431,11 @@ clients.on('connection', ws => {
       const agent = machineId && agentSockets.get(machineId)
       if (machineId && !agent) return fail('machine is offline')
       for (const target of agent ? [agent] : agentSockets.values()) json(target, { t: 'plugin.install', plugin, repo })
+    } else if (msg.t === 'plugins.directory') {
+      if (directory) return json(ws, { t: 'plugins.directory', plugins: directory })
+      directoryRequests.add(ws)
+      const agent = agentSockets.values().next().value
+      if (agent) json(agent, { t: 'plugins.directory' })
     } else {
       const s = streams.get(msg.stream)
       if (s?.client !== ws) return
@@ -429,7 +443,10 @@ clients.on('connection', ws => {
       json(s.agent, msg)
     }
   })
-  ws.on('close', () => endStreams(s => s.client === ws, 'agent'))
+  ws.on('close', () => {
+    endStreams(s => s.client === ws, 'agent')
+    directoryRequests.delete(ws)
+  })
 })
 
 // The built web UI, served from the hub so the desktop app (and a browser) load it same-origin with the API.

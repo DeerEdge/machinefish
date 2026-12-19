@@ -28,6 +28,10 @@
   font: inherit;
 }
 
+.search {
+  flex: 1;
+}
+
 .table {
   display: grid;
   grid-template-columns: auto minmax(0, 3fr) minmax(0, 1fr) minmax(0, 2fr) auto;
@@ -78,6 +82,13 @@
   border-radius: var(--radius-sm);
   background: var(--surface);
   font: var(--text-xs) var(--font-mono);
+}
+
+.note {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  color: var(--muted);
 }
 
 .muted {
