@@ -19,12 +19,15 @@ export function useLayout() {
 
   useEffect(() => localStorage.setItem('layout', JSON.stringify(columns, withoutCommands)), [columns])
 
-  function open(kind: Block['kind'], target: string, command?: AccountCommand) {
-    // A task has one view, so reopening it focuses the existing block; terminals are independent shells.
-    const existing = kind === 'task' && columns.flatMap(c => c.blocks).find(b => b.kind === kind && b.target === target)
+  /** `id` reopens a terminal's shell by its key, focusing its block if there is one. */
+  function open(kind: Block['kind'], target: string, command?: AccountCommand, id?: string) {
+    // A task has one view, so reopening it focuses the existing block; other terminals are independent shells.
+    const existing = columns
+      .flatMap(c => c.blocks)
+      .find(b => (id ? b.id === id : kind === 'task' && b.kind === kind && b.target === target))
     setMaximized('')
     if (existing) return setFocused(existing.id)
-    const block = { id: crypto.randomUUID(), kind, target, command }
+    const block = { id: id ?? crypto.randomUUID(), kind, target, command }
     setFocused(block.id)
     setColumns(cs => {
       if (cs.length < MAX_COLUMNS) return [...cs, { id: crypto.randomUUID(), blocks: [block] }]

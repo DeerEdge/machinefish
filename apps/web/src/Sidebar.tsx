@@ -1,5 +1,5 @@
-import type { MachineState, Settings, Task, TaskState } from '@machinefish/protocol'
-import { FolderGit2, Gauge, ListChecks, Monitor, Search, X } from 'lucide-react'
+import type { MachineState, Settings, Task, TaskState, TerminalSession } from '@machinefish/protocol'
+import { FolderGit2, Gauge, ListChecks, Monitor, Search, SquareTerminal, X } from 'lucide-react'
 import { AddMachine } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
 import { now } from './activity'
@@ -30,9 +30,11 @@ const finished = (t: TaskState, all: TaskState[]): boolean =>
   t.status !== 'running' && all.filter(c => c.parentId === t.id).every(c => finished(c, all))
 
 type Props = {
+  /** A task's id, or a terminal's key. */
   selected: string
   onSelect: (taskId: string) => void
-  onOpenTerminal: (machineId: string) => void
+  /** `key` reopens that shell. */
+  onOpenTerminal: (machineId: string, key?: string) => void
 }
 
 type RowProps = {
@@ -98,6 +100,49 @@ function AgentRow({ task: t, all, online, host = t.machineId, selected, onSelect
   )
 }
 
+/** A Claude session in one of the machine's terminals, with the subagents and background commands it started. */
+function SessionRow({
+  session: t,
+  selected,
+  onOpen,
+}: {
+  session: TerminalSession
+  selected: string
+  onOpen: () => void
+}) {
+  return (
+    <>
+      <button
+        type="button"
+        className={cx(s.row, s.session, t.key === selected && s.selected)}
+        title={t.cwd}
+        onClick={onOpen}
+      >
+        <i className={cx(s.dot, t.status === 'busy' && s.running)} title={t.status} />
+        <AgentLogo agent={t.cli} />
+        <span className={s.text}>
+          <span className={s.title}>{t.name}</span>
+        </span>
+        <span className={s.meta}>orchestrator</span>
+      </button>
+      {t.workers.length > 0 && (
+        <div className={s.children}>
+          {t.workers.map(w => (
+            <div key={w.id} className={cx(s.row, s.session)}>
+              <Dot status={w.status} />
+              {w.job ? <SquareTerminal /> : <AgentLogo agent={t.cli} />}
+              <span className={s.text}>
+                <span className={s.title}>{w.description}</span>
+              </span>
+              <span className={s.meta}>{w.job ? 'job' : 'worker'}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  )
+}
+
 function MachineTree({ m, all, selected, onSelect, onOpenTerminal }: Props & { m: MachineState; all: TaskState[] }) {
   const tasks = all.filter(t => t.machineId === m.id)
   const repos = Map.groupBy(
@@ -116,6 +161,10 @@ function MachineTree({ m, all, selected, onSelect, onOpenTerminal }: Props & { m
         <Monitor /> {m.id} <span className={s.meta}>{m.online ? tasks.length : 'offline'}</span>
         {m.online && m.cpu.length > 1 && <Spark values={m.cpu} />}
       </button>
+      {m.online &&
+        m.sessions?.map(t => (
+          <SessionRow key={t.sessionId} session={t} selected={selected} onOpen={() => onOpenTerminal(m.id, t.key)} />
+        ))}
       {[...repos].map(([repo, list]) => (
         <div key={repo}>
           <div className={cx(s.row, s.project)} title={repo}>
