@@ -1,0 +1,139 @@
+import type { Join, Settings } from '@machinefish/protocol'
+import { Plus } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import s from './AddMachine.module.css'
+import d from './Dialog.module.css'
+import { hub } from './hub'
+
+// Tailscale gives each device an address in 100.64.0.0/10.
+const tailscale = (address: string) => /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(address)
+const HIDDEN = '••••••••'
+const SETUP = `git clone https://github.com/DeerEdge/machinefish.git
+cd machinefish
+pnpm install --filter "@machinefish/agent..."
+`
+
+/** Text to copy, with the token hidden until the user reveals it. */
+function Copyable({ text, token, shown }: { text: string; token: string; shown: boolean }) {
+  return (
+    <div className={s.copyable}>
+      <pre>{shown ? text : text.replaceAll(token, HIDDEN)}</pre>
+      <button type="button" onClick={() => navigator.clipboard.writeText(text)}>
+        Copy
+      </button>
+    </div>
+  )
+}
+
+/** Connects another computer: let it reach this hub, then run the agent there with the hub's address and token. */
+export function AddMachine({ settings }: { settings: Settings }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [join, setJoin] = useState<Join>()
+  const [shown, setShown] = useState(false)
+  const [chosen, setChosen] = useState('')
+  useEffect(
+    () =>
+      hub.on(msg => {
+        if (msg.t === 'join') setJoin(msg)
+      }),
+    [],
+  )
+  function open() {
+    // Addresses change as networks come and go, so ask each time.
+    hub.send({ t: 'join' })
+    dialog.current?.showModal()
+  }
+
+  const addresses = join?.addresses.toSorted((a, b) => Number(tailscale(b)) - Number(tailscale(a))) ?? []
+  const address = addresses.includes(chosen) ? chosen : addresses[0]
+  const url = `ws://${address}:${join?.port}/agent`
+  const token = join?.token ?? ''
+  const unix = `${SETUP}MACHINEFISH_HUB=${url} MACHINEFISH_TOKEN=${token} node apps/agent/src/index.ts`
+  const windows = `${SETUP}$env:MACHINEFISH_HUB = "${url}"; $env:MACHINEFISH_TOKEN = "${token}"; node apps/agent/src/index.ts`
+
+  return (
+    <>
+      <button type="button" onClick={open}>
+        <Plus /> Add
+      </button>
+      {createPortal(
+        <dialog ref={dialog} className={`${d.dialog} ${s.add}`} closedby="any" onClose={() => setShown(false)}>
+          <div className={d.form}>
+            <h2>Add a machine</h2>
+            <p className={d.muted}>
+              Run the machinefish agent on another Mac, Linux or Windows computer. It connects to this one, and its
+              terminals and agents show up here.
+            </p>
+
+            <h3>1. Let other computers connect</h3>
+            <label className={d.check}>
+              <input
+                type="checkbox"
+                checked={!!settings.network}
+                onChange={e => hub.send({ t: 'settings', settings: { ...settings, network: e.target.checked } })}
+              />
+              Accept machines from the network
+            </label>
+            <p className={d.muted}>
+              They get in only with the token below. It travels unencrypted, so on a network you don&apos;t fully trust,
+              install Tailscale on both computers and use this one&apos;s Tailscale address. Your computer may ask to
+              allow incoming connections.
+            </p>
+
+            {settings.network && join && (
+              <>
+                <h3>2. This computer&apos;s address and token</h3>
+                {address ? (
+                  <label>
+                    Address the other computer can reach
+                    <select value={address} onChange={e => setChosen(e.target.value)}>
+                      {addresses.map(a => (
+                        <option key={a} value={a}>
+                          {a} ({tailscale(a) ? 'Tailscale' : 'local network'})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <p className={d.muted}>No network address yet: connect to a network or start Tailscale.</p>
+                )}
+                <div className={s.copyable}>
+                  <pre>{shown ? token : HIDDEN}</pre>
+                  <button type="button" onClick={() => setShown(!shown)}>
+                    {shown ? 'Hide' : 'Reveal'}
+                  </button>
+                  <button type="button" onClick={() => navigator.clipboard.writeText(token)}>
+                    Copy
+                  </button>
+                </div>
+
+                {address && (
+                  <>
+                    <h3>3. On the other computer</h3>
+                    <p className={d.muted}>Install git, Node.js 24 or newer and pnpm, then run:</p>
+                    <h4>macOS or Linux</h4>
+                    <Copyable text={unix} token={token} shown={shown} />
+                    <h4>Windows (PowerShell)</h4>
+                    <Copyable text={windows} token={token} shown={shown} />
+                    <p className={d.muted}>
+                      It appears under Machines once it connects. To start it again later, run the last line in the
+                      machinefish folder; set MACHINEFISH_MACHINE to give it another name.
+                    </p>
+                  </>
+                )}
+              </>
+            )}
+
+            <footer>
+              <button type="button" className={d.primary} onClick={() => dialog.current?.close()}>
+                Done
+              </button>
+            </footer>
+          </div>
+        </dialog>,
+        document.body,
+      )}
+    </>
+  )
+}

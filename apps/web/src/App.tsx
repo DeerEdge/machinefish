@@ -83,6 +83,7 @@ export function App() {
         <Sidebar
           machines={machines}
           tasks={tasks}
+          settings={settings}
           selected={focused?.kind === 'task' ? focused.target : ''}
           onSelect={id => {
             layout.open('task', id)
