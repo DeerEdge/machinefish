@@ -1,12 +1,13 @@
 import { type ChildProcess, execFile, execFileSync, spawn as spawnProcess } from 'node:child_process'
 import { readFileSync, realpathSync } from 'node:fs'
-import { readdir, readFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import {
   type AgentMessage,
+  type Config,
   frame,
   HUB_PORT,
   type HubMessage,
@@ -370,6 +371,57 @@ async function continueTask(task: Task, prompt: string, token?: string) {
   }
 }
 
+const SKILLS = path.join(os.homedir(), '.claude', 'skills')
+// Account skills (skills/synced) and built-in plugins arrive with Claude itself, so only the rest is shared.
+const own = (rel: string) => !rel.startsWith(`synced${path.sep}`)
+
+/** This machine's plugins from marketplaces, the marketplaces, and the user's own skill files. */
+async function readConfig(): Promise<Config> {
+  const list = async (args: string[]) =>
+    JSON.parse(await run('claude', [...args, '--json'])) as Record<string, string>[]
+  const marketplaces = Object.fromEntries(
+    (await list(['plugin', 'marketplace', 'list'])).map(m => [m.name, m.repo ?? m.url ?? m.path]),
+  )
+  const plugins = (await list(['plugin', 'list'])).map(p => p.id).filter(id => id.split('@')[1] in marketplaces)
+  const skills: Record<string, string> = {}
+  for (const f of await readdir(SKILLS, { recursive: true, withFileTypes: true }).catch(() => [])) {
+    const file = path.join(f.parentPath, f.name)
+    if (!f.isFile() || !own(path.relative(SKILLS, file))) continue
+    const data = await readFile(file)
+    if (data.length < 1 << 20) skills[path.relative(SKILLS, file)] = data.toString('base64')
+  }
+  return { plugins, marketplaces, skills }
+}
+
+/** Adds what other machines have and this one lacks; never removes or overwrites anything. */
+async function applyConfig(shared: Config) {
+  const mine = await readConfig()
+  let added = false
+  const step = (what: string, args: string[]) =>
+    run('claude', args).then(
+      () => {
+        added = true
+      },
+      e => console.error(`${what}:`, errorText(e)),
+    )
+  for (const [rel, data] of Object.entries(shared.skills)) {
+    const file = path.resolve(SKILLS, rel)
+    if (rel in mine.skills || !own(rel) || !file.startsWith(SKILLS + path.sep)) continue
+    await mkdir(path.dirname(file), { recursive: true })
+    await writeFile(file, Buffer.from(data, 'base64'), { flag: 'wx' }).then(() => {
+      added = true
+    }, console.error)
+  }
+  for (const [name, source] of Object.entries(shared.marketplaces))
+    if (!(name in mine.marketplaces)) await step(`marketplace ${name}`, ['plugin', 'marketplace', 'add', source])
+  // User scope: synced plugins are there for every project, as skills should be. Plugins whose marketplace declares a
+  // command to run need it accepted, which is left to the user (the install fails and is logged).
+  for (const id of shared.plugins)
+    if (!mine.plugins.includes(id)) await step(`plugin ${id}`, ['plugin', 'install', id, '--scope', 'user'])
+  if (added) send({ t: 'config', config: await readConfig() })
+}
+let applying = Promise.resolve()
+
 function connect(attempt = 0) {
   const ws = new WebSocket(HUB_URL)
   hub = ws
@@ -378,6 +430,10 @@ function connect(attempt = 0) {
     attempt = 0
     console.log(`connected to ${HUB_URL} as ${info.id}`)
     send({ t: 'hello', machine: info })
+    readConfig().then(
+      config => send({ t: 'config', config }),
+      e => console.error('config:', errorText(e)),
+    )
   })
   ws.on('message', (data, binary) => {
     if (binary) {
@@ -385,7 +441,8 @@ function connect(attempt = 0) {
       return terminals.get(stream)?.write(Buffer.from(bytes))
     }
     const msg = JSON.parse(String(data)) as HubMessage
-    if (msg.t === 'task.start') runTask(msg.task, msg.token)
+    if (msg.t === 'config') applying = applying.then(() => applyConfig(msg.config)).catch(console.error)
+    else if (msg.t === 'task.start') runTask(msg.task, msg.token)
     else if (msg.t === 'task.send') continueTask(msg.task, msg.prompt, msg.token)
     else if (msg.t === 'task.stop') children.get(msg.id)?.kill()
     else if (msg.t === 'task.pr') openPr(msg.task)
