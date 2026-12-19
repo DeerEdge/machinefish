@@ -387,9 +387,12 @@ agents.on('connection', ws => {
       const text = msg.error
         ? `Couldn't clean up ${task.role} ${task.id}: ${msg.error}`
         : `Closed ${task.role} ${task.id}: ${msg.kept ? `kept ${branch}, not merged yet` : `deleted ${branch}, merged`}`
-      // Said in its parent's chat, which still has its answer; a top-level task has nowhere left to say it.
+      // Said in its parent's chat, which still has its answer; a top-level task's chat is gone, so the user is told.
       const parent = tasks.get(task.parentId ?? '')
-      return parent ? addEvent(parent, { type: 'closed', text, uuid: crypto.randomUUID() }) : console.log(text)
+      if (parent) return addEvent(parent, { type: 'closed', text, uuid: crypto.randomUUID() })
+      console.log(text)
+      if (!task.parentId) broadcast({ t: 'notice', text })
+      return
     } else if (msg.t === 'folder') {
       const asked = folderRequests.get(msg.id)
       if (!asked || asked.machineId !== machine?.id) return

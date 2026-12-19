@@ -257,6 +257,8 @@ export type ClientMessage =
   | { t: 'settings'; settings: Settings }
   | ({ t: 'join' } & Join)
   | { t: 'tasks.removed'; ids: string[] }
+  /** Something to tell the user that no chat can show, such as how closing a top-level task went. */
+  | { t: 'notice'; text: string }
   | { t: 'requests'; requests: Handshake[] }
   | { t: 'machine'; machine: MachineState }
   | { t: 'term.opened'; ref: string; stream: number }
