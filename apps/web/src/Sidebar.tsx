@@ -1,5 +1,6 @@
-import type { MachineState, Task, TaskState } from '@machinefish/protocol'
-import { FolderGit2, Gauge, ListChecks, Monitor, Plus, Search } from 'lucide-react'
+import type { MachineState, Settings, Task, TaskState } from '@machinefish/protocol'
+import { FolderGit2, Gauge, ListChecks, Monitor, Search } from 'lucide-react'
+import { AddMachine } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
 import { now } from './activity'
 import s from './Sidebar.module.css'
@@ -103,11 +104,12 @@ function MachineTree({ m, all, selected, onSelect, onOpenTerminal }: Props & { m
 type SidebarProps = Props & {
   machines: MachineState[]
   tasks: TaskState[]
+  settings: Settings
   onShowTasks: () => void
   onUsage: () => void
 }
 
-export function Sidebar({ machines, tasks, onShowTasks, onUsage, ...props }: SidebarProps) {
+export function Sidebar({ machines, tasks, settings, onShowTasks, onUsage, ...props }: SidebarProps) {
   return (
     <nav className={s.nav}>
       <div className={s.row}>
@@ -121,9 +123,7 @@ export function Sidebar({ machines, tasks, onShowTasks, onUsage, ...props }: Sid
       </button>
       <div className={s.section}>
         Machines
-        <button type="button">
-          <Plus /> Add
-        </button>
+        <AddMachine settings={settings} />
       </div>
       {machines.map(m => (
         <MachineTree key={m.id} m={m} all={tasks} {...props} />

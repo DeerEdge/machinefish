@@ -1,0 +1,47 @@
+.add {
+  width: min(640px, 92vw);
+}
+
+.add :is(h2, h3, h4) {
+  margin: 0;
+  font-weight: 500;
+}
+
+.add h2 {
+  font-size: var(--text-xl);
+}
+
+.add h3 {
+  font-size: var(--text-lg);
+}
+
+.add h4 {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.add p {
+  margin: 0;
+}
+
+.copyable {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.copyable pre {
+  flex: 1;
+  margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--hover);
+  font: var(--text-sm) var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.copyable button {
+  padding: var(--space-2) var(--space-3);
+  background: var(--hover);
+}
