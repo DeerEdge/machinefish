@@ -60,6 +60,10 @@ export type Task = {
 export type TaskEvent = { type: string; [key: string]: unknown }
 export type TaskState = Task & { events: TaskEvent[] }
 
+/** An orchestrator asking to act on another machine; the user allows it once, always (for that pair), or not. */
+export type Handshake = { id: string; from: string; to: string; taskId: string; action: string }
+export type Answer = 'once' | 'always' | 'deny'
+
 /** Agent → hub. */
 export type AgentMessage =
   | { t: 'hello'; machine: MachineInfo }
@@ -88,6 +92,7 @@ export type ClientRequest =
   | ({ t: 'term.resize'; stream: number } & Size)
   | { t: 'term.close'; stream: number }
   | { t: 'task.start'; machineId: string; repo: string; prompt: string; parentId?: string }
+  | { t: 'request.answer'; id: string; answer: Answer }
   | { t: 'task.diff'; id: string }
   | { t: 'task.pr'; id: string }
   | { t: 'task.send'; id: string; prompt: string }
@@ -95,7 +100,8 @@ export type ClientRequest =
 
 /** Hub → browser. */
 export type ClientMessage =
-  | { t: 'snapshot'; machines: MachineState[]; tasks: TaskState[] }
+  | { t: 'snapshot'; machines: MachineState[]; tasks: TaskState[]; requests: Handshake[] }
+  | { t: 'requests'; requests: Handshake[] }
   | { t: 'machine'; machine: MachineState }
   | { t: 'term.opened'; ref: string; stream: number }
   | { t: 'term.exit'; stream: number }

@@ -3,8 +3,10 @@ import { createServer } from 'node:http'
 import path from 'node:path'
 import {
   type AgentMessage,
+  type Answer,
   type ClientMessage,
   type ClientRequest,
+  type Handshake,
   HUB_PORT,
   type HubMessage,
   type MachineState,
@@ -80,7 +82,32 @@ function stopTask(task: TaskState) {
   if (agent && task.status === 'running') json(agent, { t: 'task.stop', id: task.id })
 }
 
-const hub: Hub = { machines, tasks, start: startTask, send: sendPrompt, stop: stopTask }
+// Pending handshakes, and machine pairs ("from>to") the user always allows.
+const pending = new Map<string, Handshake & { decide: (answer: Answer) => void }>()
+const allowed = new Set<string>()
+const requests = () => [...pending.values()].map(({ decide, ...r }) => r)
+
+/** Lets an orchestrator act on another machine once the user allows it; its tool call waits until then. */
+function permit(caller: TaskState, to: string, action: string) {
+  const pair = `${caller.machineId}>${to}`
+  if (to === caller.machineId || allowed.has(pair)) return Promise.resolve()
+  return new Promise<void>((resolve, reject) => {
+    const id = crypto.randomUUID().slice(0, 8)
+    const timer = setTimeout(() => decide('deny'), 10 * 60_000)
+    function decide(answer: Answer) {
+      clearTimeout(timer)
+      pending.delete(id)
+      broadcast({ t: 'requests', requests: requests() })
+      if (answer === 'always') allowed.add(pair)
+      if (answer === 'deny') reject(new Error(`Not allowed to act on ${to}: the user declined or didn't answer.`))
+      else resolve()
+    }
+    pending.set(id, { id, from: caller.machineId, to, taskId: caller.id, action, decide })
+    broadcast({ t: 'requests', requests: requests() })
+  })
+}
+
+const hub: Hub = { machines, tasks, start: startTask, send: sendPrompt, stop: stopTask, permit }
 
 const streamOf = (data: RawData) => streams.get(unframe(data as Buffer).stream)
 
@@ -147,7 +174,7 @@ agents.on('connection', ws => {
 })
 
 clients.on('connection', ws => {
-  json(ws, { t: 'snapshot', machines: [...machines.values()], tasks: [...tasks.values()] })
+  json(ws, { t: 'snapshot', machines: [...machines.values()], tasks: [...tasks.values()], requests: requests() })
   ws.on('message', (data, binary) => {
     if (binary) {
       const s = streamOf(data)
@@ -158,7 +185,8 @@ clients.on('connection', ws => {
     if (msg.t === 'task.start') {
       const { machineId, repo, prompt, parentId } = msg
       startTask({ machineId, repo, prompt, parentId })
-    } else if (msg.t === 'task.diff' || msg.t === 'task.pr' || msg.t === 'task.send' || msg.t === 'task.stop') {
+    } else if (msg.t === 'request.answer') pending.get(msg.id)?.decide(msg.answer)
+    else if (msg.t === 'task.diff' || msg.t === 'task.pr' || msg.t === 'task.send' || msg.t === 'task.stop') {
       const task = tasks.get(msg.id)
       const agent = task && agentSockets.get(task.machineId)
       if (!agent) return

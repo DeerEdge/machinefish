@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { MachineState, Task, TaskState } from '@machinefish/protocol'
+import type { MachineState, Role, Task, TaskState } from '@machinefish/protocol'
 
 /** What the tools need from the hub. */
 export type Hub = {
@@ -8,11 +8,11 @@ export type Hub = {
   start: (fields: StartFields) => Task | undefined
   send: (task: TaskState, prompt: string) => boolean
   stop: (task: TaskState) => void
+  /** Resolves once the user lets `caller` act on another machine; rejects if they don't. */
+  permit: (caller: TaskState, machineId: string, action: string) => Promise<void>
 }
 type Args = Record<string, unknown>
-export type StartFields = Pick<Task, 'machineId' | 'repo' | 'prompt' | 'parentId' | 'ref'> & {
-  role?: 'worker' | 'verifier'
-}
+export type StartFields = Pick<Task, 'machineId' | 'repo' | 'prompt' | 'parentId' | 'ref'> & { role?: Role }
 
 const summary = (t: Task) => ({
   id: t.id,
@@ -50,7 +50,7 @@ const tool = (description: string, properties: Args = {}, required: string[] = [
 const tools = {
   machines: tool('List the machines on this hub with their load and how many agents each is running.'),
   start_worker: tool(
-    'Start a worker agent on a task. It runs in parallel in its own git worktree and branch, on this machine and repo unless you name others. Returns its id.',
+    'Start a worker agent on a task. It runs in parallel in its own git worktree and branch, on this machine and repo unless you name others; another machine asks the user first. Returns its id.',
     {
       prompt: { ...str, description: 'Everything the worker needs to know; it sees nothing else.' },
       machine: str,
@@ -61,6 +61,11 @@ const tools = {
   start_verifier: tool(
     'Start a read-only verifier on a committed branch (yours by default): it runs type checks, lint and tests, checks the repo rules and reviews security, and answers PASS or FAIL with findings. Commit before verifying.',
     { ref: { ...str, description: 'Branch or commit to check.' }, focus: str, machine: str, repo: str },
+  ),
+  start_orchestrator: tool(
+    'Start an orchestrator on another machine (an idle one, say) for a separate project or a large part of this one; it runs its own workers and reports back like a worker. Asks the user first.',
+    { prompt: str, machine: str, repo: str },
+    ['prompt', 'machine'],
   ),
   agents: tool('List the workers and verifiers you started, with their status.'),
   read: tool("A worker's final answer, or what it last said while it is still running.", { id: str }, ['id']),
@@ -73,6 +78,22 @@ const tools = {
     'prompt',
   ]),
   stop: tool('Stop a running worker.', { id: str }, ['id']),
+}
+
+/** Starts an agent under `caller`, on its machine and repo unless `args` names others, which needs a handshake. */
+async function startChild(
+  hub: Hub,
+  caller: TaskState,
+  args: Args,
+  fields: Pick<StartFields, 'prompt' | 'ref' | 'role'>,
+) {
+  const machineId = String(args.machine ?? caller.machineId)
+  const repo = String(args.repo ?? caller.repo)
+  const what = `${fields.role === 'orchestrator' ? 'an' : 'a'} ${fields.role} in ${repo}`
+  await hub.permit(caller, machineId, `Start ${what}: ${fields.prompt.split('\n')[0].slice(0, 200)}`)
+  const task = hub.start({ ...fields, machineId, repo, parentId: caller.id })
+  if (!task) throw new Error(`Machine ${machineId} is not connected.`)
+  return summary(task)
 }
 
 async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
@@ -92,30 +113,12 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
       memUsedPercent: Math.round(((m.mem.at(-1) ?? 0) / m.memTotal) * 100),
       runningAgents: [...hub.tasks.values()].filter(t => t.machineId === m.id && t.status === 'running').length,
     }))
-  if (name === 'start_worker') {
-    const machineId = String(args.machine ?? caller.machineId)
-    const task = hub.start({
-      machineId,
-      repo: String(args.repo ?? caller.repo),
-      prompt: String(args.prompt),
-      parentId: caller.id,
-    })
-    if (!task) throw new Error(`Machine ${machineId} is not connected.`)
-    return summary(task)
-  }
+  if (name === 'start_worker' || name === 'start_orchestrator')
+    return startChild(hub, caller, args, { prompt: String(args.prompt), role: name.slice(6) as Role })
   if (name === 'start_verifier') {
-    const machineId = String(args.machine ?? caller.machineId)
     const ref = String(args.ref ?? `machinefish/${caller.id}`)
-    const task = hub.start({
-      machineId,
-      repo: String(args.repo ?? caller.repo),
-      prompt: `Verify ${ref}.${args.focus ? ` Focus: ${args.focus}` : ''}`,
-      parentId: caller.id,
-      ref,
-      role: 'verifier',
-    })
-    if (!task) throw new Error(`Machine ${machineId} is not connected.`)
-    return summary(task)
+    const prompt = `Verify ${ref}.${args.focus ? ` Focus: ${args.focus}` : ''}`
+    return startChild(hub, caller, args, { prompt, ref, role: 'verifier' })
   }
   if (name === 'agents') return children().map(t => ({ ...summary(t), prompt: t.prompt.slice(0, 200) }))
   if (name === 'read') return report(child(args.id))

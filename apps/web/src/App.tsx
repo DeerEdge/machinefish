@@ -1,10 +1,11 @@
-import { Bell, SunMoon } from 'lucide-react'
+import { SunMoon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Agents } from './Agents'
 import s from './App.module.css'
 import { Blocks } from './Blocks'
 import { Logo } from './Logo'
 import { Machines } from './Machines'
+import { NeedsYou } from './NeedsYou'
 import { NewTask } from './NewTask'
 import { Sidebar } from './Sidebar'
 import { useLayout } from './useLayout'
@@ -22,7 +23,7 @@ function initialTheme(): Theme {
 export function App() {
   const [view, setView] = useState<(typeof views)[number]>('Workspace')
   const [theme, setTheme] = useState(initialTheme)
-  const { machines, tasks } = useMachinefish()
+  const { machines, tasks, requests } = useMachinefish()
   const layout = useLayout()
   const focused = layout.columns.flatMap(c => c.blocks).find(b => b.id === layout.focused)
 
@@ -46,9 +47,7 @@ export function App() {
           ))}
         </div>
         <span className={s.spacer} />
-        <button type="button">
-          <Bell /> 3 need you
-        </button>
+        <NeedsYou requests={requests} tasks={tasks} />
         <NewTask machines={machines} />
         <button type="button" aria-label="Toggle theme" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
           <SunMoon />

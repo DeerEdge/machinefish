@@ -1,8 +1,8 @@
 import type { MachineState } from '@machinefish/protocol'
 import { Plus } from 'lucide-react'
 import { useRef } from 'react'
+import s from './Dialog.module.css'
 import { hub } from './hub'
-import s from './NewTask.module.css'
 
 export function NewTask({ machines }: { machines: MachineState[] }) {
   const dialog = useRef<HTMLDialogElement>(null)

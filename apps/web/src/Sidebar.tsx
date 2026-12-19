@@ -52,9 +52,9 @@ function AgentRow({ task: t, all, host = t.machineId, selected, onSelect }: RowP
           <span className={s.title}>{t.prompt}</span>
           {t.status === 'running' && <span className={s.now}>{now(t, all)}</span>}
         </span>
+        {/* One short label so the title keeps its room: where it runs if not with its parent, else what it is. */}
         <span className={s.meta}>
-          {t.role === 'orchestrator' ? t.id : t.role}
-          {t.machineId !== host && ` · ${t.machineId}`}
+          {t.machineId !== host ? `@${t.machineId}` : t.role === 'orchestrator' ? t.id : t.role}
         </span>
       </button>
       {children.length > 0 && (

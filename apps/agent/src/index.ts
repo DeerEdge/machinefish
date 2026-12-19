@@ -40,7 +40,7 @@ function osVersion() {
 }
 
 const info: MachineInfo = {
-  id: os.hostname().split('.')[0],
+  id: process.env.MACHINEFISH_MACHINE ?? os.hostname().split('.')[0],
   os: platforms[process.platform] ?? 'Linux',
   osVersion: osVersion() ?? os.release(),
   arch: os.arch(),
@@ -204,10 +204,17 @@ const run = (cmd: string, args: string[], cwd?: string) =>
 const errorText = (e: unknown) => String((e as { stderr?: string }).stderr || e).trim()
 const MAX_DIFF = 2 << 20
 const opening = new Set<string>()
-// Git refuses concurrent writes to a repo's config, so tasks starting together take turns writing.
+// Git refuses concurrent writes to a repo's config, so tasks starting together take turns writing; a lock held
+// by another process (another agent on this host, the user's own git) is retried briefly.
 let gitWrites = Promise.resolve()
 function gitWrite(args: string[], cwd: string) {
-  const done = gitWrites.then(() => run('git', args, cwd))
+  const attempt = (tries: number): Promise<string> =>
+    run('git', args, cwd).catch(async e => {
+      if (!tries || !/could not lock|\.lock': File exists/.test(errorText(e))) throw e
+      await new Promise(r => setTimeout(r, 100 + Math.random() * 200))
+      return attempt(tries - 1)
+    })
+  const done = gitWrites.then(() => attempt(10))
   gitWrites = done.then(
     () => {},
     () => {},
