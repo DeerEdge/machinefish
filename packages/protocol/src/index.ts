@@ -120,7 +120,8 @@ export type Task = {
   closed?: boolean
 }
 /** One line of Claude Code's `--output-format stream-json`, passed through untouched but for `at` (Codex's events
- * are translated into the same shape), or the hub's `{ type: 'prompt', text }` for each message the user sent, or the
+ * are translated into the same shape), or the hub's `{ type: 'prompt', text, images? }` for each message the user sent
+ * (`images`: each attached image's `name` and the `file` the hub keeps it in), or the
  * agent's `{ type: 'partial', text, thinking }`: the reply being written, which browsers get but the hub keeps only
  * when its run ends first, as an `assistant` event marked `interrupted: true`. */
 export type TaskEvent = {
@@ -181,6 +182,8 @@ export type AgentMessage =
   | { t: 'terminal.sessions'; sessions: TerminalSession[] }
   /** Absent `folder`: there's no folder at that path. */
   | { t: 'folder'; id: number; folder?: Folder }
+  /** The image file asked for, base64-encoded; absent `data`: it isn't one the chat may show. */
+  | { t: 'image'; id: number; data?: string }
 
 /** A plugin the machine's marketplaces offer: `name@marketplace`, a short description, installs where known, and
  * whether it provides MCP servers or skills, where known. */
@@ -212,6 +215,8 @@ export type HubMessage =
   | { t: 'settings'; settings: Settings }
   /** Looks at a folder for the start form; `id` is the hub's, to route the answer. */
   | { t: 'folder'; id: number; path: string }
+  /** An image file in the task's worktree or images folder that its chat shows; `id` is the hub's, as for `folder`. */
+  | { t: 'image'; id: number; task: string; path: string }
 
 /** Browser → hub. */
 /** An image pasted or dropped into a chat, base64-encoded. */
@@ -250,6 +255,9 @@ export type ClientRequest =
   | { t: 'join' }
   /** Checks a folder on a machine and lists its subfolders; answered with `folder` to this browser only. */
   | { t: 'folder'; machineId: string; path: string }
+  /** An image a task's chat shows: a file in its worktree or images folder, or (`sent`) one the hub kept from a
+   * prompt, as its event's `images` name it. Answered with `image` to this browser only. */
+  | { t: 'image'; id: string; path: string; sent?: boolean }
 
 /** Hub → browser. */
 export type ClientMessage =
@@ -272,6 +280,8 @@ export type ClientMessage =
   | { t: 'plugins.directory'; plugins: DirectoryEntry[] }
   /** `path` as asked; no `folder` when there's none there. */
   | { t: 'folder'; machineId: string; path: string; folder?: Folder }
+  /** As asked, with the image base64-encoded; no `data` when there's none to show. */
+  | { t: 'image'; id: string; path: string; sent?: boolean; data?: string }
 
 /** What each CLI's `--model` takes: Claude Code's aliases, each naming the latest model of its family, and the models
  * Codex's own picker lists. */

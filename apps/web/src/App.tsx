@@ -64,6 +64,7 @@ export function App() {
     if (!started) return
     known.current = undefined
     layout.open('task', started.id)
+    setView('Workspace')
   }, [started, layout.open])
 
   // Blocks of tasks the hub no longer has (it restarted) would only hold space.

@@ -35,6 +35,7 @@
   --folder-list-height: 240px;
   --swatch: 8px;
   --thumb: 56px; /* an image attached to a chat message */
+  --image-preview: 240px; /* an image shown in a chat, before it's opened */
   --limit-label: 3ch; /* a limit window's name: 5h, 7d */
   --meter-height: 8px;
   --core-height: 10px;
