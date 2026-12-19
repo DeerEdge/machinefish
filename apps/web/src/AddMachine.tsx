@@ -27,7 +27,7 @@ function Copyable({ text, token, shown }: { text: string; token: string; shown: 
 }
 
 /** Connects another computer: let it reach this hub, then run the agent there with the hub's address and token. */
-export function AddMachine({ settings }: { settings: Settings }) {
+export function AddMachine({ className, settings }: { className?: string; settings: Settings }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [join, setJoin] = useState<Join>()
   const [shown, setShown] = useState(false)
@@ -54,8 +54,8 @@ export function AddMachine({ settings }: { settings: Settings }) {
 
   return (
     <>
-      <button type="button" onClick={open}>
-        <Plus /> Add
+      <button type="button" className={className} aria-label="Add a machine" title="Add a machine" onClick={open}>
+        <Plus />
       </button>
       {createPortal(
         <dialog ref={dialog} className={`${d.dialog} ${s.add}`} closedby="any" onClose={() => setShown(false)}>

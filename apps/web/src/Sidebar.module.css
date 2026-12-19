@@ -54,18 +54,14 @@ button.row:enabled:hover,
   font: var(--text-xs) var(--font-mono);
 }
 
+/* Its add button lines up with the ones on the Tasks and machine rows. */
 .section {
   display: flex;
+  align-items: center;
   justify-content: space-between;
-  padding: var(--space-4) var(--space-3) var(--space-2);
+  padding: var(--space-3) 0 0 var(--space-3);
   color: var(--muted);
   font: var(--text-sm) var(--font-pixel);
-}
-
-.section button {
-  padding: 0;
-  background: none;
-  color: inherit;
 }
 
 .machineRow {

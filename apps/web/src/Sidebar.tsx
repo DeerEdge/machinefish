@@ -215,7 +215,7 @@ export function Sidebar({ machines, tasks, settings, onShowTasks, onStartTask, o
       </button>
       <div className={s.section}>
         Machines
-        <AddMachine settings={settings} />
+        <AddMachine className={s.add} settings={settings} />
       </div>
       {machines.map(m => (
         <MachineTree
