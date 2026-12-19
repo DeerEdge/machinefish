@@ -1,6 +1,8 @@
-import type { Handshake, MachineState, Settings, TaskState } from '@machinefish/protocol'
+import type { Handshake, MachineState, Settings, TaskEvent, TaskState } from '@machinefish/protocol'
 import { useEffect, useState } from 'react'
 import { hub } from './hub'
+
+const isPartial = (e: TaskEvent) => e.type === 'partial'
 
 /** Live machines and tasks from the hub. */
 export function useMachinefish() {
@@ -24,11 +26,19 @@ export function useMachinefish() {
           setTasks(ts => Object.fromEntries(Object.entries(ts).filter(([id]) => !msg.ids.includes(id))))
         else if (msg.t === 'machine') setMachines(ms => [...ms.filter(m => m.id !== msg.machine.id), msg.machine])
         else if (msg.t === 'task')
-          setTasks(ts => ({ ...ts, [msg.task.id]: { ...msg.task, events: ts[msg.task.id]?.events ?? [] } }))
+          setTasks(ts => {
+            // A run that stopped mid-reply never sends the message its partial stood for.
+            const events = (ts[msg.task.id]?.events ?? []).filter(e => msg.task.status === 'running' || !isPartial(e))
+            return { ...ts, [msg.task.id]: { ...msg.task, events } }
+          })
         else if (msg.t === 'task.event')
           setTasks(ts => {
             const task = ts[msg.id]
-            return task ? { ...ts, [msg.id]: { ...task, events: [...task.events, msg.event] } } : ts
+            if (!task) return ts
+            // Each partial holds the whole text so far, and the complete message replaces it.
+            const replaces = isPartial(msg.event) || msg.event.type === 'assistant'
+            const events = replaces ? task.events.filter(e => !isPartial(e)) : task.events
+            return { ...ts, [msg.id]: { ...task, events: [...events, msg.event] } }
           })
       }),
     [],

@@ -333,6 +333,12 @@ agents.on('connection', ws => {
     } else if (msg.t === 'task.event') {
       const task = tasks.get(msg.id)
       if (!task || task.machineId !== machine?.id) return
+      // The reply so far, which the complete message supersedes: relayed, never kept. One arriving after its run
+      // ended would linger, so it's dropped.
+      if (msg.event.type === 'partial') {
+        if (task.status === 'running') broadcast({ t: 'task.event', id: task.id, event: msg.event })
+        return
+      }
       return addEvent(task, msg.event)
     } else if (msg.t === 'task.diff') {
       const client = diffRequests.get(msg.id)

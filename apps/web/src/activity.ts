@@ -48,7 +48,8 @@ export function describe({ name = '', input = {} }: Content) {
 
 /** What a running agent is doing now, from its latest event: the tool it runs, or thinking or writing. */
 export function now(task: TaskState, all: TaskState[]) {
-  const e = task.events.findLast(e => ['assistant', 'user', 'prompt'].includes(e.type))
+  const e = task.events.findLast(e => ['assistant', 'user', 'prompt', 'partial'].includes(e.type))
+  if (e?.type === 'partial') return e.text ? 'writing' : 'thinking'
   const block = e?.type === 'assistant' ? contentOf(e).at(-1) : undefined
   if (block?.type === 'text') return 'writing'
   if (block?.type !== 'tool_use') return 'thinking'

@@ -341,7 +341,7 @@
   animation: pulse 1s ease-in-out infinite;
 }
 
-/* Shown under the transcript while a run is going, since a reply arrives only once it's complete. */
+/* Shown under the transcript while a run is going but not writing a reply, which shows itself as it grows. */
 .working {
   display: flex;
   align-items: center;

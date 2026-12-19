@@ -376,8 +376,36 @@ function spawnRun(
   })
 }
 
+type StreamEvent = { type: string; content_block?: { type: string }; delta?: { type: string; text?: string } }
+
 function claude(id: string, args: string[]) {
-  spawnRun(id, 'claude', [...args, '--output-format', 'stream-json', '--verbose'], event => {
+  // The block being written, sent at most every 100 ms as the whole text so far rather than each delta: a browser
+  // that connects mid-reply still sees all of it, and the hub relays it without keeping it.
+  let partial: { text: string; thinking: boolean } | undefined
+  let timer: NodeJS.Timeout | undefined
+  const flush = () => {
+    timer = undefined
+    if (partial && (partial.text || partial.thinking))
+      send({ t: 'task.event', id, event: { type: 'partial', ...partial } })
+  }
+  const flags = ['--output-format', 'stream-json', '--verbose', '--include-partial-messages']
+  spawnRun(id, 'claude', [...args, ...flags], event => {
+    if (event.type === 'stream_event') {
+      const e = event.event as StreamEvent
+      if (event.parent_tool_use_id) return // a subagent's: its tool call's row shows its messages
+      if (e.type === 'content_block_start') {
+        const type = e.content_block?.type
+        partial = type === 'text' || type === 'thinking' ? { text: '', thinking: type === 'thinking' } : undefined
+      } else if (partial && e.delta?.type === 'text_delta') partial.text += e.delta.text ?? ''
+      timer ??= setTimeout(flush, 100)
+      return
+    }
+    // Claude sends each block complete as it ends, and that replaces the partial.
+    if (event.type === 'assistant') {
+      clearTimeout(timer)
+      timer = undefined
+      partial = undefined
+    }
     if (event.type === 'system' && event.subtype === 'init') {
       saveSession(id, event.session_id)
       if (!event.sandbox_enabled) report(id, { type: 'error', message: UNSANDBOXED })

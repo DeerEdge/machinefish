@@ -116,7 +116,8 @@ export type Task = {
   effort?: string
 }
 /** One line of Claude Code's `--output-format stream-json`, passed through untouched but for `at` (Codex's events
- * are translated into the same shape), or the hub's `{ type: 'prompt', text }` for each message the user sent. */
+ * are translated into the same shape), or the hub's `{ type: 'prompt', text }` for each message the user sent, or the
+ * agent's `{ type: 'partial', text, thinking }`: the reply being written, which browsers get but the hub never keeps. */
 export type TaskEvent = {
   type: string
   /** When the hub received it, in ms since the epoch; absent from events recorded before hubs stamped them. */
