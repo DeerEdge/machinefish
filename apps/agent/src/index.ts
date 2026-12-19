@@ -59,6 +59,10 @@ const QUERIES = new RegExp(
   `${ESC}\\](?:1\\d|4;\\d+);\\?(?:${BEL}|${ESC}\\\\)|${ESC}\\[[>=?]?[\\d;]*[cn]|${ESC}\\[\\?[\\d;]*\\$p|${ESC}\\[>\\d*q|${ESC}\\[\\?u`,
   'g',
 )
+// zsh marks output that didn't end in a newline with a `%` padded to the terminal's width, then returns to the line's
+// start and blanks it, so on its own line it vanishes. Replayed into a narrower terminal the padding wraps, leaving the
+// `%` behind, so it's padded to the width it's replayed at.
+const EOL_MARK = new RegExp(`(%(?:${ESC}\\[[\\d;]*m)*) +\r \r`, 'g')
 // Shells end with the agent (an app update restarts it), so each one's folder, recent output and Claude session are
 // saved, and a terminal block asking for its key afterwards gets a shell there with that output and session back. It's
 // the user's own terminal output: private to them, and only ever replayed into that block. A hub on another port (a
@@ -948,7 +952,10 @@ function connect(attempt = 0) {
           send({ t: 'term.exit', stream: s.stream })
         })
       }
-      if (shell.scrollback) ws.send(frame(msg.stream, Buffer.from(shell.scrollback.replace(QUERIES, ''))))
+      if (shell.scrollback) {
+        const replay = shell.scrollback.replace(QUERIES, '').replace(EOL_MARK, `$1${' '.repeat(msg.cols - 1)}\r \r`)
+        ws.send(frame(msg.stream, Buffer.from(replay)))
+      }
       shell.stream = msg.stream
       streamShells.set(msg.stream, shell)
     } else if (msg.t === 'term.resize') streamShells.get(msg.stream)?.pty.resize(msg.cols, msg.rows)
