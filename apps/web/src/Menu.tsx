@@ -1,11 +1,15 @@
 import { Check, ChevronDown } from 'lucide-react'
-import { useId, useRef, useState } from 'react'
+import { Fragment, useId, useRef, useState } from 'react'
 import s from './Menu.module.css'
+
+/** `group`: the heading it's listed under, with the other options that share it; `hint`: a line on what it is;
+ * `off`: why it can't be picked. */
+export type Option = [value: string, name: string, more?: { group?: string; hint?: string; off?: string }]
 
 type Props = {
   label: string
   value: string
-  options: [value: string, name: string][]
+  options: Option[]
   onChange: (value: string) => void
 }
 
@@ -38,11 +42,12 @@ export function Menu({ label, value, options, onChange }: Props) {
         className={s.menu}
         onToggle={e => {
           setOpen(e.newState === 'open')
-          if (e.newState === 'open') menu.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus()
+          const item = (state: string) => menu.current?.querySelector<HTMLElement>(`[role="menuitemradio"]${state}`)
+          if (e.newState === 'open') (item('[aria-checked="true"]:not(:disabled)') ?? item(':not(:disabled)'))?.focus()
         }}
         onKeyDown={e => {
           if (e.key === 'Tab') return close()
-          const items = [...e.currentTarget.children] as HTMLElement[]
+          const items = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"]:not(:disabled)')]
           const at = items.indexOf(document.activeElement as HTMLElement)
           const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: -1 }[e.key]
           if (next === undefined) return
@@ -50,22 +55,36 @@ export function Menu({ label, value, options, onChange }: Props) {
           items.at(next % items.length)?.focus()
         }}
       >
-        {options.map(([v, name]) => (
-          <button
-            key={v}
-            type="button"
-            role="menuitemradio"
-            aria-checked={v === value}
-            tabIndex={-1}
-            onClick={() => {
-              onChange(v)
-              close()
-            }}
-          >
-            {name}
-            {v === value && <Check />}
-          </button>
-        ))}
+        {[...Map.groupBy(options, ([, , more]) => more?.group ?? '')].map(([group, list]) => {
+          const items = list.map(([v, name, { hint, off } = {}]) => (
+            <button
+              key={v}
+              type="button"
+              role="menuitemradio"
+              aria-checked={v === value}
+              disabled={!!off}
+              tabIndex={-1}
+              onClick={() => {
+                onChange(v)
+                close()
+              }}
+            >
+              <span className={s.option}>
+                {name}
+                {(off || hint) && <small>{[off, hint].filter(Boolean).join(' · ')}</small>}
+              </span>
+              {v === value && <Check />}
+            </button>
+          ))
+          return group ? (
+            <fieldset key={group}>
+              <legend>{group}</legend>
+              {items}
+            </fieldset>
+          ) : (
+            <Fragment key="">{items}</Fragment>
+          )
+        })}
       </div>
     </span>
   )

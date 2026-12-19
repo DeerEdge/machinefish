@@ -1,4 +1,7 @@
 // Messages between agent, hub and browser. Type-only for now; validation lands with auth.
+import type { Runtimes } from './models.ts'
+
+export * from './models.ts'
 
 export type OS = 'macOS' | 'Linux' | 'Windows'
 
@@ -41,6 +44,7 @@ export type MachineState = MachineInfo & {
   plugins?: string[]
   usage?: Usage
   accounts?: Accounts
+  runtimes?: Runtimes
   sessions?: TerminalSession[]
   mcp?: McpServer[]
   branches?: Branch[]
@@ -157,7 +161,7 @@ export type Size = { cols: number; rows: number }
 
 /** Orchestrators are the chats you start; they run workers (and verifiers) as their children. */
 export type Role = 'orchestrator' | 'worker' | 'verifier'
-/** The coding agent CLI a run uses; only workers may run Codex. */
+/** The coding agent CLI a run uses: its model's. */
 export type Cli = 'claude' | 'codex'
 
 /** A headless agent run in its own git worktree on branch `machinefish/<id>`. */
@@ -174,9 +178,9 @@ export type Task = {
   ref?: string
   /** Claude when unset. */
   cli?: Cli
-  /** The model its next run uses (one of its CLI's MODELS); the CLI's default when unset. */
+  /** The model its next run uses (a CATALOG id, or an alias tasks saved before it); the CLI's default when unset. */
   model?: string
-  /** Its next run's reasoning effort (one of EFFORTS); the CLI's default when unset. */
+  /** Its next run's reasoning effort (one its model takes); the CLI's default when unset. */
   effort?: string
   /** Closed by its orchestrator's `wait`: its worktree is gone, but its chat stays, read-only, until that closes. */
   closed?: boolean
@@ -219,6 +223,7 @@ export type Settings = {
   network?: boolean
   folders?: Record<string, string>
   resumeClaude?: boolean
+  model?: string
 }
 
 /** Where the start form begins on a machine with no default folder set; its agent creates it on first use. */
@@ -266,7 +271,8 @@ export type AgentMessage =
   | { t: 'config'; config: Config }
   | ({ t: 'plugin.result' } & PluginInstall & { error?: string })
   | { t: 'usage'; usage: Usage }
-  | { t: 'accounts'; accounts: Accounts }
+  /** Sent with what the machine has to run models with, which sign-ins change too. */
+  | { t: 'accounts'; accounts: Accounts; runtimes: Runtimes }
   | { t: 'plugins.directory'; plugins: DirectoryEntry[] }
   /** On connecting, when asked, and after a change or sign-in; `error`: why the change failed. */
   | { t: 'mcp'; mcp: McpServer[]; error?: string }
@@ -346,7 +352,6 @@ export type ClientRequest =
       repo: string
       prompt: string
       parentId?: string
-      cli?: Cli
       model?: string
       effort?: string
     }
@@ -362,7 +367,7 @@ export type ClientRequest =
   | { t: 'branch.delete'; machineId: string; repo: string; id: string }
   /** Removes an offline machine and its tasks from the hub. */
   | { t: 'machine.forget'; id: string }
-  /** Picks the model and effort for the task's next run; unset goes back to the default. */
+  /** Picks the model (one on the task's CLI) and effort for its next run; unset goes back to the default. */
   | { t: 'task.model'; id: string; model?: string; effort?: string }
   /** On `machineId`, or on every online machine when unset; `repo` needs a machine. */
   | ({ t: 'plugin.install'; machineId?: string } & PluginInstall)
@@ -427,26 +432,6 @@ export type ClientMessage =
   | { t: 'session.events'; ref: string; events: TaskEvent[] }
   /** The task chats that mention `q`, most recently active first, with a bit of the latest message that does. */
   | { t: 'search'; q: string; hits: { id: string; snippet: string }[] }
-
-/** What each CLI's `--model` takes: Claude Code's aliases, each naming the latest model of its family, and the models
- * Codex's own picker lists. */
-export const MODELS: Record<Cli, string[]> = {
-  claude: ['fable', 'opus', 'sonnet', 'haiku'],
-  codex: [
-    'gpt-6.3-astra',
-    'gpt-6.2-astra',
-    'gpt-6.2-sol',
-    'gpt-6.1-terra',
-    'gpt-6.1-sol',
-    'gpt-6-astra',
-    'gpt-6-sol',
-    'gpt-6-luna',
-    'gpt-5.6-luna',
-  ],
-}
-
-/** Reasoning efforts both `claude --effort` and Codex's `model_reasoning_effort` accept. */
-export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 
 /** `name@marketplace`: letters, digits, `.`, `_`, `-`, starting with a letter or digit, so it can't pass as a flag. */
 export const PLUGIN_ID = /^\w[\w.-]*@\w[\w.-]*$/

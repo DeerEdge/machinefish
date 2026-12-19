@@ -6,17 +6,18 @@ import path from 'node:path'
 import {
   type AgentMessage,
   type Answer,
+  type Cli,
   type ClientMessage,
   type ClientRequest,
   type Config,
   type DirectoryEntry,
   EFFORTS,
+  findModel,
   type Handshake,
   HUB_PORT,
   type HubMessage,
   type Image,
   type MachineState,
-  MODELS,
   nextGoals,
   PLUGIN_ID,
   type Settings,
@@ -185,6 +186,12 @@ const addPrompt = (task: TaskState, text: string, images?: { name: string; file:
 const KEPT_IMAGE = /^[\w-]+\.(png|jpe?g|gif|webp)$/
 // These reach the CLI's command line, so only known values pass; anything else means the default.
 const known = (list: string[], value?: string) => (value && list.includes(value) ? value : undefined)
+/** A catalog model (on `cli`, when given) by its id, and an effort it takes. */
+function picked(model?: string, effort?: string, cli?: Cli) {
+  const m = findModel(model)
+  const ok = m && (!cli || m.cli === cli) ? m : undefined
+  return { model: ok?.id, effort: known(ok?.efforts ?? EFFORTS, effort) }
+}
 // As many as the chat attaches (5, of up to 10 MB each); anything else is left out.
 const images = (list: unknown): Image[] =>
   Array.isArray(list)
@@ -198,15 +205,15 @@ const tokens = new Map<string, string>()
 const tokenOf = (id: string) => [...tokens].find(([, task]) => task === id)?.[0]
 
 /** Starts an agent run: an orchestrator, or a worker or verifier when it has a parent. */
-function startTask({ role, cli, ...fields }: StartFields) {
+function startTask({ role, ...fields }: StartFields) {
   const agent = agentSockets.get(fields.machineId)
   if (!agent || (fields.parentId && !tasks.has(fields.parentId))) return
   role = fields.parentId ? (role ?? 'worker') : 'orchestrator'
   const task: Task = {
     ...fields,
     role,
-    // Orchestrators and verifiers need Claude's tools and permission rules.
-    cli: role === 'worker' && cli === 'codex' ? cli : undefined,
+    // Its model's; Claude's (unset) for its default.
+    cli: findModel(fields.model)?.cli === 'codex' ? 'codex' : undefined,
     id: crypto.randomUUID().slice(0, 8),
     status: 'running',
   }
@@ -586,7 +593,7 @@ agents.on('connection', ws => {
     } else if (msg.t === 'usage') {
       if (machine) machine.usage = msg.usage
     } else if (msg.t === 'accounts') {
-      if (machine) machine.accounts = msg.accounts
+      if (machine) Object.assign(machine, { accounts: msg.accounts, runtimes: msg.runtimes })
     } else if (msg.t === 'mcp') {
       if (machine && Array.isArray(msg.mcp)) machine.mcp = msg.mcp
       if (machine && msg.error) broadcast({ t: 'notice', text: `${machine.id}: ${msg.error}` })
@@ -643,9 +650,8 @@ clients.on('connection', ws => {
     const msg = parse(data) as ClientRequest | undefined
     if (!msg) return
     if (msg.t === 'task.start') {
-      const { machineId, repo, prompt, parentId, cli } = msg
-      const [model, effort] = [known(MODELS[cli ?? 'claude'], msg.model), known(EFFORTS, msg.effort)]
-      startTask({ machineId, repo, prompt, parentId, cli, model, effort })
+      const { machineId, repo, prompt, parentId } = msg
+      startTask({ machineId, repo, prompt, parentId, ...picked(msg.model, msg.effort) })
     } else if (msg.t === 'join') {
       const addresses = Object.values(networkInterfaces())
         .flatMap(list => list ?? [])
@@ -668,8 +674,8 @@ clients.on('connection', ws => {
     else if (msg.t === 'task.model') {
       const task = tasks.get(msg.id)
       if (!task) return
-      task.model = known(MODELS[task.cli ?? 'claude'], msg.model)
-      task.effort = known(EFFORTS, msg.effort)
+      // Its session is its CLI's, so the next run stays on it.
+      Object.assign(task, picked(msg.model, msg.effort, task.cli ?? 'claude'))
       taskChanged(task)
     } else if (msg.t === 'request.answer') pending.get(msg.id)?.decide(msg.answer)
     else if (msg.t === 'task.close') {
@@ -710,7 +716,7 @@ clients.on('connection', ws => {
       const agent = agentSockets.get(msg.machineId)
       if (agent) json(agent, { t: 'term.kill', key: msg.key })
     } else if (msg.t === 'settings') {
-      const { retentionDays, claudeCleanup, network, folders, resumeClaude } = msg.settings
+      const { retentionDays, claudeCleanup, network, folders, resumeClaude, model } = msg.settings
       const days =
         typeof retentionDays === 'number' &&
         Number.isInteger(retentionDays) &&
@@ -728,6 +734,7 @@ clients.on('connection', ws => {
             ? Object.fromEntries(Object.entries(folders).filter(([, f]) => typeof f === 'string' && f))
             : undefined,
         resumeClaude: resumeClaude !== false,
+        model: findModel(model)?.id,
       }
       if (settings.network !== wasNetwork) {
         listen()

@@ -1,12 +1,15 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
-  type Cli,
+  CATALOG,
   EFFORTS,
+  findModel,
   type MachineState,
-  MODELS,
+  type Model,
+  PROVIDERS,
   type Role,
   type Task,
   type TaskState,
+  unavailable,
 } from '@machinefish/protocol'
 
 /** What the tools need from the hub. */
@@ -61,9 +64,9 @@ const str = { type: 'string' } as const
 const model = {
   model: {
     ...str,
-    description: `Claude: ${MODELS.claude.join(', ')}. Codex workers: ${MODELS.codex.join(', ')}. Unset: yours, on the same agent, else its default.`,
+    description: 'An id the models tool lists for the machine; it decides the coding agent. Unset: yours.',
   },
-  effort: { ...str, enum: EFFORTS },
+  effort: { ...str, description: 'One of the efforts the models tool lists for the model. Unset: its default.' },
 }
 const tool = (description: string, properties: Args = {}, required: string[] = []) => ({
   description,
@@ -71,18 +74,15 @@ const tool = (description: string, properties: Args = {}, required: string[] = [
 })
 const tools = {
   machines: tool('List the machines on this hub with their load and how many agents each is running.'),
+  models: tool(
+    "The models each online machine can run now, to pick a worker's: what each is best for, what it takes in, how it's paid for there (subscription, api or local), its price in USD per million input and output tokens (null: unknown or free) and the efforts it takes, then the models each local server has. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
+  ),
   start_worker: tool(
-    'Start a worker agent on a task, on Claude or on Codex (OpenAI GPT models). It runs in parallel in its own git worktree and branch, on this machine and repo unless you name others; another machine asks the user first. Returns its id.',
+    'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, on this machine and repo unless you name others; another machine asks the user first. Returns its id.',
     {
       prompt: { ...str, description: 'Everything the worker needs to know; it sees nothing else.' },
       machine: str,
       repo: str,
-      agent: {
-        type: 'string',
-        enum: ['claude', 'codex'],
-        description:
-          "The coding agent that runs it: claude (default), or OpenAI's codex, which can't commit itself, so its changes are committed for it when it finishes.",
-      },
       ...model,
     },
     ['prompt'],
@@ -109,32 +109,44 @@ const tools = {
   stop: tool('Stop a running worker.', { id: str }, ['id']),
 }
 
+/** How a model is paid for on a machine: a subscription it's signed in with, else an API key, or nothing. Claude Code
+ * bills an API key in its environment ahead of a sign-in. */
+function costBasis(m: Model, { accounts, runtimes }: MachineState) {
+  if (m.access.includes('local')) return 'local'
+  const { key } = PROVIDERS[m.provider] as { key?: string }
+  if (m.cli === 'claude' && key && runtimes?.keys.includes(key)) return 'api'
+  return m.access.includes('subscription') && accounts?.[m.cli]?.method === 'subscription' ? 'subscription' : 'api'
+}
+
 /** Starts an agent under `caller`, on its machine and repo unless `args` names others, which needs a handshake. */
 async function startChild(
   hub: Hub,
   caller: TaskState,
   args: Args,
-  fields: Pick<StartFields, 'prompt' | 'ref' | 'role' | 'cli'>,
+  fields: Pick<StartFields, 'prompt' | 'ref' | 'role'>,
 ) {
-  // Unknown values are refused, not dropped, so the caller learns the choices.
-  const cli: Cli = fields.cli ?? 'claude'
+  // Unknown values are refused, not dropped, so the caller learns the choices. Unset, an agent runs like its parent
+  // rather than on a CLI's default (often its priciest model).
   const [model, effort] = [args.model, args.effort].map(v => (v === undefined ? undefined : String(v)))
-  if (model && !MODELS[cli].includes(model))
-    throw new Error(`${cli} has no model ${model}; pick one of ${MODELS[cli].join(', ')}.`)
-  if (effort && !EFFORTS.includes(effort)) throw new Error(`No effort ${effort}; pick one of ${EFFORTS.join(', ')}.`)
+  const m = findModel(model ?? caller.model)
+  if (model && !m) throw new Error(`No model ${model}; pick one the models tool lists.`)
+  const efforts = m?.efforts ?? EFFORTS
+  if (effort && !efforts.includes(effort))
+    throw new Error(`${m?.id ?? 'The default model'} takes no effort ${effort}; pick one of ${efforts.join(', ')}.`)
   const machineId = String(args.machine ?? caller.machineId)
+  const target = hub.machines.get(machineId)
+  const why = m && target && unavailable(m, target)
+  if (why) throw new Error(`${machineId} can't run ${m.id}: ${why}.`)
   const repo = String(args.repo ?? caller.repo)
   const what = `${fields.role === 'orchestrator' ? 'an' : 'a'} ${fields.role} in ${repo}`
   await hub.permit(caller, machineId, `Start ${what}: ${fields.prompt.split('\n')[0].slice(0, 200)}`)
-  // Unset, an agent on the same CLI runs like its parent rather than on the CLI's default (often its priciest model).
-  const same = cli === (caller.cli ?? 'claude')
   const task = hub.start({
     ...fields,
     machineId,
     repo,
     parentId: caller.id,
-    model: model ?? (same ? caller.model : undefined),
-    effort: effort ?? (same ? caller.effort : undefined),
+    model: m?.id,
+    effort: effort ?? (model ? undefined : caller.effort),
   })
   if (!task) throw new Error(`Machine ${machineId} is not connected.`)
   return summary(task)
@@ -158,10 +170,24 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
       memUsedPercent: Math.round(((m.mem.at(-1) ?? 0) / m.memTotal) * 100),
       runningAgents: [...hub.tasks.values()].filter(t => t.machineId === m.id && t.status === 'running').length,
     }))
-  if (name === 'start_worker' || name === 'start_orchestrator') {
-    const cli = args.agent === 'codex' ? 'codex' : undefined
-    return startChild(hub, caller, args, { prompt: String(args.prompt), role: name.slice(6) as Role, cli })
-  }
+  if (name === 'models')
+    return [...hub.machines.values()]
+      .filter(m => m.online)
+      .map(machine => ({
+        machine: machine.id,
+        models: CATALOG.filter(m => !unavailable(m, machine)).map(m => ({
+          id: m.id,
+          label: m.label,
+          bestFor: m.bestFor,
+          input: m.modalities.in,
+          costBasis: costBasis(m, machine),
+          price: m.price,
+          efforts: m.efforts,
+        })),
+        localServers: machine.runtimes?.local,
+      }))
+  if (name === 'start_worker' || name === 'start_orchestrator')
+    return startChild(hub, caller, args, { prompt: String(args.prompt), role: name.slice(6) as Role })
   if (name === 'start_verifier') {
     const ref = String(args.ref ?? `machinefish/${caller.id}`)
     const prompt = `Verify ${ref}.${args.focus ? ` Focus: ${args.focus}` : ''}`

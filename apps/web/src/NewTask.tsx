@@ -1,4 +1,12 @@
-import { DEFAULT_FOLDER, type Folder, type MachineState, type Settings, type TaskState } from '@machinefish/protocol'
+import {
+  DEFAULT_FOLDER,
+  type Folder,
+  findModel,
+  type MachineState,
+  type Settings,
+  type TaskState,
+  unavailable,
+} from '@machinefish/protocol'
 import { FolderOpen, Plus } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -49,9 +57,14 @@ function TaskForm({
   start,
 }: Props & { onCancel?: () => void; start?: Start }) {
   const online = machines.filter(m => m.online)
-  const [choice, setChoice] = useState<{ model?: string; effort?: string }>({})
+  // The default model until one is picked.
+  const [picks, setPicks] = useState<{ model?: string; effort?: string }>()
+  const choice = picks ?? { model: settings.model }
   const [picked, setPicked] = useState(start?.machine)
   const machine = online.find(m => m.id === picked)?.id ?? online[0]?.id ?? ''
+  const state = online.find(m => m.id === machine)
+  const model = findModel(choice.model)
+  const off = model && state && unavailable(model, state)
   const recent = recentFolders(tasks, machine)
   // Until one is typed or picked: the machine's default folder, so a task can start with just a prompt.
   const [typed, setTyped] = useState(start?.folder)
@@ -112,7 +125,7 @@ function TaskForm({
         : checked?.empty
           ? 'No commits yet; machinefish will commit the files here first'
           : checked?.root && `Tasks work on the whole repository, ${checked.root}`
-  const ready = !problem && (checked !== undefined || unanswered)
+  const ready = !problem && !off && (checked !== undefined || unanswered)
 
   function submit(form: FormData) {
     hub.send({
@@ -212,9 +225,14 @@ function TaskForm({
           }}
         />
       </label>
+      {off && (
+        <p className={f.problem}>
+          {model.label} can&apos;t run on {machine}: {off}
+        </p>
+      )}
       <footer>
         <span className={s.choices}>
-          <ModelOptions {...choice} onChange={(model, effort) => setChoice({ model, effort })} />
+          <ModelOptions {...choice} machine={state} onChange={(model, effort) => setPicks({ model, effort })} />
         </span>
         {onCancel && (
           <button type="button" onClick={onCancel}>

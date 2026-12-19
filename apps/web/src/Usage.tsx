@@ -1,8 +1,11 @@
-import type { MachineState, TokenDay, ToolUsage } from '@machinefish/protocol'
+import type { MachineState, Settings, TokenDay, ToolUsage } from '@machinefish/protocol'
 import { Monitor } from 'lucide-react'
 import { AgentLogo } from './AgentLogo'
+import { hub } from './hub'
 import { AccountsList, duration, type Run } from './Machines'
 import m from './Machines.module.css'
+import { Menu } from './Menu'
+import { modelOptions } from './ModelOptions'
 import s from './Usage.module.css'
 
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
@@ -124,12 +127,22 @@ function Tokens({ days }: { days: TokenDay[] }) {
   )
 }
 
-/** Per machine, the CLIs' accounts with their sign-in, then plan limits and token use per tool as the machine's agent
- * reads them from local files. */
-export function Usage({ machines, onRun }: { machines: MachineState[]; onRun: Run }) {
+/** The model new chats start on, then per machine, the CLIs' accounts with their sign-in, then plan limits and token
+ * use per tool as the machine's agent reads them from local files. */
+export function Usage({ machines, settings, onRun }: { machines: MachineState[]; settings: Settings; onRun: Run }) {
   if (!machines.length) return <p className={m.empty}>No machines connected.</p>
   return (
     <div className={m.grid}>
+      <div className={s.default}>
+        Default model for new chats
+        <Menu
+          label="Default model"
+          value={settings.model ?? ''}
+          options={modelOptions()}
+          onChange={model => hub.send({ t: 'settings', settings: { ...settings, model: model || undefined } })}
+        />
+        <span className={m.meta}>New tasks start on it; on a machine that can&apos;t run it, the form says why.</span>
+      </div>
       {machines.map(({ id, online, usage, accounts }) => (
         <section key={id} className={cx(m.card, !online && m.offline)}>
           <h3 className={m.name}>
