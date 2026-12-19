@@ -18,10 +18,10 @@ export function useLayout() {
   function open(kind: Block['kind'], target: string) {
     // A task has one view, so reopening it focuses the existing block; terminals are independent shells.
     const existing = kind === 'task' && columns.flatMap(c => c.blocks).find(b => b.kind === kind && b.target === target)
+    setMaximized('')
     if (existing) return setFocused(existing.id)
     const block = { id: crypto.randomUUID(), kind, target }
     setFocused(block.id)
-    setMaximized('')
     setColumns(cs => {
       if (cs.length < MAX_COLUMNS) return [...cs, { id: crypto.randomUUID(), blocks: [block] }]
       const shortest = cs.reduce((a, b) => (b.blocks.length < a.blocks.length ? b : a))

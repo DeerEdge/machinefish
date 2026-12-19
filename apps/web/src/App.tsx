@@ -28,6 +28,8 @@ export function App() {
   const { machines, tasks, requests, loaded, settings } = useMachinefish()
   const layout = useLayout()
   const focused = layout.columns.flatMap(c => c.blocks).find(b => b.id === layout.focused)
+  // A maximized block takes the sidebar's room too, so maximizing even a lone block visibly does something.
+  const wide = view === 'Workspace' && !!layout.maximized
 
   // The hub names a task only when it broadcasts it, so open the first new top-level task after starting one.
   const known = useRef<Set<string>>(undefined)
@@ -55,7 +57,7 @@ export function App() {
   }, [theme])
 
   return (
-    <div className={s.app}>
+    <div className={wide ? `${s.app} ${s.wide}` : s.app}>
       <header className={s.header}>
         <span className={s.brand}>
           <Logo />
@@ -75,13 +77,15 @@ export function App() {
           <SunMoon />
         </button>
       </header>
-      <Sidebar
-        machines={machines}
-        tasks={tasks}
-        selected={focused?.kind === 'task' ? focused.target : ''}
-        onSelect={id => layout.open('task', id)}
-        onOpenTerminal={id => layout.open('terminal', id)}
-      />
+      {!wide && (
+        <Sidebar
+          machines={machines}
+          tasks={tasks}
+          selected={focused?.kind === 'task' ? focused.target : ''}
+          onSelect={id => layout.open('task', id)}
+          onOpenTerminal={id => layout.open('terminal', id)}
+        />
+      )}
       <main className={s.main}>
         {view === 'Workspace' ? (
           layout.columns.length ? (
