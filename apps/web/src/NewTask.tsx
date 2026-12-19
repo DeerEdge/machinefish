@@ -4,8 +4,10 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import s from './Dialog.module.css'
 import { hub } from './hub'
+import type { Run } from './Machines'
 import { ModelOptions } from './ModelOptions'
 import f from './NewTask.module.css'
+import { Setup } from './Setup'
 
 export type Props = { machines: MachineState[]; tasks: TaskState[]; settings: Settings; onStart: () => void }
 /** Where a machine's "Open folder…" begins: that machine, and the folder its system picker gave, if it has one. */
@@ -268,12 +270,13 @@ export function NewTask({ className, machine, ...props }: Props & { className?: 
   )
 }
 
-/** What an empty workspace shows: ready to start a task. */
-export function StartTask(props: Props) {
+/** What an empty workspace shows: ready to start a task, once the machines are set up. */
+export function StartTask({ onRun, ...props }: Props & { onRun: Run }) {
   const section = useRef<HTMLElement>(null)
   useEffect(() => section.current?.querySelector('textarea')?.focus(), [])
   return (
     <section ref={section} className={s.start}>
+      <Setup machines={props.machines} onRun={onRun} />
       <h2>What should the agents work on?</h2>
       <TaskForm {...props} />
     </section>

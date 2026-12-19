@@ -178,7 +178,15 @@ export function App() {
           layout.columns.length ? (
             <Blocks layout={layout} tasks={tasks} machines={machines} />
           ) : (
-            !network && <StartTask machines={machines} tasks={tasks} settings={settings} onStart={startingTask} />
+            !network && (
+              <StartTask
+                machines={machines}
+                tasks={tasks}
+                settings={settings}
+                onStart={startingTask}
+                onRun={(id, command) => openTerminal(id, { command })}
+              />
+            )
           )
         ) : view === 'Machines' ? (
           <Machines machines={machines} />
