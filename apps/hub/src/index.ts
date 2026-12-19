@@ -6,6 +6,7 @@ import {
   HUB_PORT,
   type HubMessage,
   type MachineState,
+  type TaskEvent,
   type TaskState,
   unframe,
 } from '@fleet/protocol'
@@ -30,6 +31,12 @@ const broadcast = (msg: ClientMessage) => {
   for (const ws of clients.clients) json(ws, msg)
 }
 const taskOnly = ({ events, ...task }: TaskState) => task
+function addEvent(task: TaskState, event: TaskEvent) {
+  task.events = [...task.events, event].slice(-MAX_EVENTS)
+  broadcast({ t: 'task.event', id: task.id, event })
+}
+// The agent's stream has only Claude's side of the conversation.
+const addPrompt = (task: TaskState, text: string) => addEvent(task, { type: 'prompt', text, uuid: crypto.randomUUID() })
 const streamOf = (data: RawData) => streams.get(unframe(data as Buffer).stream)
 
 function endStreams(match: (s: { client: WebSocket; agent: WebSocket }) => boolean, notify: 'client' | 'agent') {
@@ -57,8 +64,7 @@ agents.on('connection', ws => {
     } else if (msg.t === 'task.event') {
       const task = tasks.get(msg.id)
       if (!task || task.machineId !== machine?.id) return
-      task.events = [...task.events, msg.event].slice(-MAX_EVENTS)
-      return broadcast(msg)
+      return addEvent(task, msg.event)
     } else if (msg.t === 'task.diff') {
       const client = diffRequests.get(msg.id)
       diffRequests.delete(msg.id)
@@ -103,17 +109,28 @@ clients.on('connection', ws => {
       if (!agent) return
       const { t, ...fields } = msg
       const task = { ...fields, id: crypto.randomUUID().slice(0, 8), status: 'running' as const }
-      tasks.set(task.id, { ...task, events: [] })
+      const state = { ...task, events: [] }
+      tasks.set(task.id, state)
       json(agent, { t: 'task.start', task })
       broadcast({ t: 'task', task })
-    } else if (msg.t === 'task.diff' || msg.t === 'task.pr') {
+      addPrompt(state, task.prompt)
+    } else if (msg.t === 'task.diff' || msg.t === 'task.pr' || msg.t === 'task.send' || msg.t === 'task.stop') {
       const task = tasks.get(msg.id)
       const agent = task && agentSockets.get(task.machineId)
       if (!agent) return
       if (msg.t === 'task.diff') {
         diffRequests.set(msg.id, ws)
         json(agent, msg)
-      } else if (task.status !== 'running') json(agent, { t: 'task.pr', task: taskOnly(task) })
+      } else if (msg.t === 'task.stop') {
+        if (task.status === 'running') json(agent, msg)
+      } else if (task.status === 'running') return
+      else if (msg.t === 'task.pr') json(agent, { t: 'task.pr', task: taskOnly(task) })
+      else {
+        task.status = 'running'
+        broadcast({ t: 'task', task: taskOnly(task) })
+        addPrompt(task, msg.prompt)
+        json(agent, msg)
+      }
     } else if (msg.t === 'term.open') {
       const agent = agentSockets.get(msg.machineId)
       if (!agent) return
