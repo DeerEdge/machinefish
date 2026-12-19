@@ -6,7 +6,7 @@ import { Blocks } from './Blocks'
 import { Logo } from './Logo'
 import { Machines } from './Machines'
 import { NeedsYou } from './NeedsYou'
-import { NewTask } from './NewTask'
+import { NewTask, StartTask } from './NewTask'
 import { Plugins } from './Plugins'
 import { Sidebar } from './Sidebar'
 import { useLayout } from './useLayout'
@@ -30,6 +30,9 @@ export function App() {
 
   // The hub names a task only when it broadcasts it, so open the first new top-level task after starting one.
   const known = useRef<Set<string>>(undefined)
+  const startingTask = () => {
+    known.current = new Set(tasks.map(t => t.id))
+  }
   const started = tasks.find(t => known.current && !t.parentId && !known.current.has(t.id))
   useEffect(() => {
     if (!started) return
@@ -66,7 +69,7 @@ export function App() {
         </div>
         <span className={s.spacer} />
         <NeedsYou requests={requests} tasks={tasks} />
-        <NewTask machines={machines} onStart={() => (known.current = new Set(tasks.map(t => t.id)))} />
+        <NewTask machines={machines} onStart={startingTask} />
         <button type="button" aria-label="Toggle theme" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
           <SunMoon />
         </button>
@@ -80,7 +83,11 @@ export function App() {
       />
       <main className={s.main}>
         {view === 'Workspace' ? (
-          <Blocks layout={layout} tasks={tasks} />
+          layout.columns.length ? (
+            <Blocks layout={layout} tasks={tasks} />
+          ) : (
+            <StartTask machines={machines} onStart={startingTask} />
+          )
         ) : view === 'Machines' ? (
           <Machines machines={machines} />
         ) : view === 'Agents' ? (

@@ -7,6 +7,20 @@
   color: var(--text);
 }
 
+.start {
+  width: min(640px, 92%);
+  margin: auto;
+  padding: var(--space-5);
+  border-radius: var(--radius-lg);
+  background: var(--raised);
+}
+
+.start h2 {
+  margin: 0 0 var(--space-4);
+  font-size: var(--text-xl);
+  font-weight: 500;
+}
+
 .dialog::backdrop {
   background: color-mix(in srgb, var(--bg) 60%, transparent);
 }

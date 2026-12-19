@@ -1,11 +1,13 @@
 import type { MachineState } from '@machinefish/protocol'
 import { Plus } from 'lucide-react'
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import s from './Dialog.module.css'
 import { hub } from './hub'
 
-export function NewTask({ machines, onStart }: { machines: MachineState[]; onStart: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null)
+type Props = { machines: MachineState[]; onStart: () => void }
+
+/** Machine, repository and prompt; Enter starts the task (Shift+Enter for a new line). */
+function TaskForm({ machines, onStart, onCancel }: Props & { onCancel?: () => void }) {
   const online = machines.filter(m => m.online)
 
   function submit(form: FormData) {
@@ -13,47 +15,80 @@ export function NewTask({ machines, onStart }: { machines: MachineState[]; onSta
     localStorage.setItem('repo', repo)
     hub.send({ t: 'task.start', machineId: String(form.get('machine')), repo, prompt: String(form.get('prompt')) })
     onStart()
-    dialog.current?.close()
   }
 
+  return (
+    <form action={submit} className={s.form}>
+      <label>
+        Machine
+        <select name="machine" required>
+          {online.map(m => (
+            <option key={m.id}>{m.id}</option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Repository
+        <input name="repo" required placeholder="~/code/project" defaultValue={localStorage.getItem('repo') ?? ''} />
+      </label>
+      <label>
+        Prompt
+        <textarea
+          name="prompt"
+          required
+          rows={5}
+          placeholder="What should the agent do?"
+          onKeyDown={e => {
+            if (e.key !== 'Enter' || e.shiftKey) return
+            e.preventDefault()
+            e.currentTarget.form?.requestSubmit()
+          }}
+        />
+      </label>
+      <footer>
+        {onCancel && (
+          <button type="button" onClick={onCancel}>
+            Cancel
+          </button>
+        )}
+        <button type="submit" className={s.primary} disabled={!online.length}>
+          Start
+        </button>
+      </footer>
+    </form>
+  )
+}
+
+export function NewTask(props: Props) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const close = () => dialog.current?.close()
   return (
     <>
       <button type="button" onClick={() => dialog.current?.showModal()}>
         <Plus /> Task
       </button>
       <dialog ref={dialog} className={s.dialog} closedby="any">
-        <form action={submit} className={s.form}>
-          <label>
-            Machine
-            <select name="machine" required>
-              {online.map(m => (
-                <option key={m.id}>{m.id}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Repository
-            <input
-              name="repo"
-              required
-              placeholder="~/code/project"
-              defaultValue={localStorage.getItem('repo') ?? ''}
-            />
-          </label>
-          <label>
-            Prompt
-            <textarea name="prompt" required rows={5} />
-          </label>
-          <footer>
-            <button type="button" onClick={() => dialog.current?.close()}>
-              Cancel
-            </button>
-            <button type="submit" className={s.primary} disabled={!online.length}>
-              Start
-            </button>
-          </footer>
-        </form>
+        <TaskForm
+          {...props}
+          onStart={() => {
+            props.onStart()
+            close()
+          }}
+          onCancel={close}
+        />
       </dialog>
     </>
+  )
+}
+
+/** What an empty workspace shows: ready to start a task. */
+export function StartTask(props: Props) {
+  const section = useRef<HTMLElement>(null)
+  useEffect(() => section.current?.querySelector('textarea')?.focus(), [])
+  return (
+    <section ref={section} className={s.start}>
+      <h2>What should the agents work on?</h2>
+      <TaskForm {...props} />
+    </section>
   )
 }
