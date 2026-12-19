@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { homedir } from 'node:os'
 import path from 'node:path'
@@ -39,8 +39,48 @@ const broadcast = (msg: ClientMessage) => {
   for (const ws of clients.clients) json(ws, msg)
 }
 const taskOnly = ({ events, ...task }: TaskState) => task
+
+// Tasks live on disk so a hub restart keeps them: ~/.machinefish/tasks/<id>/ holds task.json and events.jsonl.
+// Writes go one at a time so events land in order. Tasks still running reconcile when their agent says hello.
+const TASKS = path.join(homedir(), '.machinefish', 'tasks')
+let disk = Promise.resolve()
+const persist = (write: () => Promise<unknown>) => {
+  disk = disk.then(write).then(
+    () => {},
+    e => console.error("couldn't save task:", e),
+  )
+}
+for (const id of await readdir(TASKS).catch(() => [])) {
+  const dir = path.join(TASKS, id)
+  try {
+    const task: Task = JSON.parse(await readFile(path.join(dir, 'task.json'), 'utf8'))
+    const lines = (await readFile(path.join(dir, 'events.jsonl'), 'utf8').catch(() => '')).split('\n')
+    tasks.set(task.id, {
+      ...task,
+      events: lines
+        .filter(Boolean)
+        .slice(-MAX_EVENTS)
+        .map(l => JSON.parse(l)),
+    })
+  } catch (e) {
+    console.error(`skipping task ${id}:`, e)
+  }
+}
+
+/** Saves and broadcasts a new or changed task. */
+function taskChanged(task: Task) {
+  const dir = path.join(TASKS, task.id)
+  const saved = taskOnly({ events: [], ...task })
+  persist(async () => {
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    await writeFile(path.join(dir, 'task.json.tmp'), JSON.stringify(saved))
+    await rename(path.join(dir, 'task.json.tmp'), path.join(dir, 'task.json'))
+  })
+  broadcast({ t: 'task', task: saved })
+}
 function addEvent(task: TaskState, event: TaskEvent) {
   task.events = [...task.events, event].slice(-MAX_EVENTS)
+  persist(() => appendFile(path.join(TASKS, task.id, 'events.jsonl'), `${JSON.stringify(event)}\n`))
   broadcast({ t: 'task.event', id: task.id, event })
 }
 // The agent's stream has only Claude's side of the conversation.
@@ -63,7 +103,7 @@ function startTask({ role, ...fields }: StartFields) {
   tasks.set(task.id, state)
   if (task.role === 'orchestrator') tokens.set(crypto.randomUUID(), task.id)
   json(agent, { t: 'task.start', task, token: tokenOf(task.id) })
-  broadcast({ t: 'task', task })
+  taskChanged(task)
   addPrompt(state, task.prompt)
   return task
 }
@@ -73,7 +113,7 @@ function sendPrompt(task: TaskState, prompt: string) {
   const agent = agentSockets.get(task.machineId)
   if (!agent || task.status === 'running') return false
   task.status = 'running'
-  broadcast({ t: 'task', task: taskOnly(task) })
+  taskChanged(task)
   addPrompt(task, prompt)
   json(agent, { t: 'task.send', task: taskOnly(task), prompt, token: tokenOf(task.id) })
   return true
@@ -186,7 +226,7 @@ agents.on('connection', ws => {
       for (const task of tasks.values())
         if (task.machineId === machine.id && task.status === 'running' && !msg.running.includes(task.id)) {
           task.status = 'failed'
-          broadcast({ t: 'task', task: taskOnly(task) })
+          taskChanged(task)
         }
     } else if (msg.t === 'task.event') {
       const task = tasks.get(msg.id)
@@ -201,7 +241,7 @@ agents.on('connection', ws => {
       const task = tasks.get(msg.id)
       if (!task || task.machineId !== machine?.id) return
       task.status = msg.ok ? 'done' : 'failed'
-      return broadcast({ t: 'task', task: taskOnly(task) })
+      return taskChanged(task)
     } else if (msg.t === 'term.exit') {
       const s = streams.get(msg.stream)
       streams.delete(msg.stream)
