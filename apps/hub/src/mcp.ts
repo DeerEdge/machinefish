@@ -1,11 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   CATALOG,
+  type Cli,
+  costBasis,
   EFFORTS,
   findModel,
   type MachineState,
   type Model,
   PROVIDERS,
+  type Provider,
   type Role,
   type Task,
   type TaskState,
@@ -24,6 +27,8 @@ export type Hub = {
   close: (task: TaskState) => void
   /** Resolves once the user lets `caller` act on another machine; rejects if they don't. */
   permit: (caller: TaskState, machineId: string, action: string) => Promise<void>
+  /** A provider's monthly budget and what API keys paid it this month, when it has one. */
+  budget: (provider: Provider) => { cap: number; spent: number } | undefined
 }
 type Args = Record<string, unknown>
 export type StartFields = Omit<Task, 'id' | 'status' | 'role'> & {
@@ -75,7 +80,7 @@ const tool = (description: string, properties: Args = {}, required: string[] = [
 const tools = {
   machines: tool('List the machines on this hub with their load and how many agents each is running.'),
   models: tool(
-    "The models each online machine can run now, to pick a worker's: what each is best for, what it takes in, how it's paid for there (subscription, api or local), its price in USD per million input and output tokens (null: unknown or free) and the efforts it takes, then the models each local server has. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
+    "The models each online machine can run now, to pick a worker's: what each is best for, what it takes in, how it's paid for there (subscription, api or local), how much of its subscription's plan limits are used (where the machine knows) or of its provider's monthly budget is left in USD (where it's paid by API key and has one), its price in USD per million input and output tokens (null: unknown or free) and the efforts it takes, then the models each local server has. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
   ),
   start_worker: tool(
     'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, on this machine and repo unless you name others; another machine asks the user first. Returns its id.',
@@ -88,7 +93,7 @@ const tools = {
     ['prompt'],
   ),
   start_verifier: tool(
-    'Start a read-only verifier on a committed branch (yours by default): it runs type checks, lint and tests, checks the repo rules and reviews security, and answers PASS or FAIL with findings. Commit before verifying.',
+    "Start a read-only verifier on a committed branch (yours by default): it runs type checks, lint and tests, checks the repo rules and reviews security, and answers PASS or FAIL with findings. Unless you pick its model, it's one from the other family than the branch author's (Claude or OpenAI), for a second opinion. Commit before verifying.",
     { ref: { ...str, description: 'Branch or commit to check.' }, focus: str, machine: str, repo: str, ...model },
   ),
   start_orchestrator: tool(
@@ -109,13 +114,45 @@ const tools = {
   stop: tool('Stop a running worker.', { id: str }, ['id']),
 }
 
-/** How a model is paid for on a machine: a subscription it's signed in with, else an API key, or nothing. Claude Code
- * bills an API key in its environment ahead of a sign-in. */
-function costBasis(m: Model, { accounts, runtimes }: MachineState) {
-  if (m.access.includes('local')) return 'local'
-  const { key } = PROVIDERS[m.provider] as { key?: string }
-  if (m.cli === 'claude' && key && runtimes?.keys.includes(key)) return 'api'
-  return m.access.includes('subscription') && accounts?.[m.cli]?.method === 'subscription' ? 'subscription' : 'api'
+/** How much of a subscription's plan limits are used, as the machine last read them; a window since reset counts as
+ * unused. */
+function planLimits(m: Model, machine: MachineState) {
+  if (costBasis(m, machine) !== 'subscription') return
+  return machine.usage?.[m.cli].limits?.map(l => ({
+    window: l.window,
+    usedPercent: (l.resetsAt ?? Number.POSITIVE_INFINITY) < Date.now() ? 0 : l.usedPercent,
+    resetsAt: l.resetsAt && new Date(l.resetsAt).toISOString(),
+  }))
+}
+
+/** The monthly budget of `m`'s provider, when an API key pays for `m` on `machine` and the provider has one. */
+const budgetOf = (hub: Pick<Hub, 'budget'>, m: Model, machine: MachineState) =>
+  costBasis(m, machine) === 'api' ? hub.budget(m.provider) : undefined
+
+/** What's left of that budget this month, to the cent. */
+function budgetLeft(hub: Pick<Hub, 'budget'>, m: Model, machine: MachineState) {
+  const b = budgetOf(hub, m, machine)
+  return b && Math.max(0, Math.round((b.cap - b.spent) * 100) / 100)
+}
+
+/** Why `m` (unset: Claude Code's default, an Anthropic model) can't start on `machine` for its provider's budget. */
+export function overBudget(hub: Pick<Hub, 'budget'>, m: Model = CATALOG[0], machine: MachineState) {
+  const b = budgetOf(hub, m, machine)
+  if (b && b.spent >= b.cap)
+    return `${PROVIDERS[m.provider].label}'s $${b.cap} monthly budget is used up; pick a subscription or local model, or raise it in Usage & Accounts.`
+}
+
+/** A model of the other family than `author`'s (Claude or OpenAI) that `machine` runs, on a subscription with room
+ * left if it can, for a review that doesn't share the author's blind spots; the author's own family when the machine
+ * runs no other. */
+function reviewer(author: Cli, machine?: MachineState) {
+  if (!machine) return
+  const room = (m: Model) =>
+    costBasis(m, machine) === 'subscription' && !planLimits(m, machine)?.some(l => l.usedPercent >= 80)
+  const rank = (m: Model) => (m.cli === author ? 2 : 0) + (room(m) ? 0 : 1)
+  return CATALOG.filter(m => ['anthropic', 'openai'].includes(m.provider) && !unavailable(m, machine)).toSorted(
+    (a, b) => rank(a) - rank(b),
+  )[0]?.id
 }
 
 /** Starts an agent under `caller`, on its machine and repo unless `args` names others, which needs a handshake. */
@@ -137,6 +174,8 @@ async function startChild(
   const target = hub.machines.get(machineId)
   const why = m && target && unavailable(m, target)
   if (why) throw new Error(`${machineId} can't run ${m.id}: ${why}.`)
+  const over = target && overBudget(hub, m, target)
+  if (over) throw new Error(over)
   const repo = String(args.repo ?? caller.repo)
   const what = `${fields.role === 'orchestrator' ? 'an' : 'a'} ${fields.role} in ${repo}`
   await hub.permit(caller, machineId, `Start ${what}: ${fields.prompt.split('\n')[0].slice(0, 200)}`)
@@ -181,6 +220,8 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
           bestFor: m.bestFor,
           input: m.modalities.in,
           costBasis: costBasis(m, machine),
+          planLimits: planLimits(m, machine),
+          budgetLeft: budgetLeft(hub, m, machine),
           price: m.price,
           efforts: m.efforts,
         })),
@@ -191,7 +232,10 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
   if (name === 'start_verifier') {
     const ref = String(args.ref ?? `machinefish/${caller.id}`)
     const prompt = `Verify ${ref}.${args.focus ? ` Focus: ${args.focus}` : ''}`
-    return startChild(hub, caller, args, { prompt, ref, role: 'verifier' })
+    const author = hub.tasks.get(ref.replace('machinefish/', '')) ?? caller
+    const model =
+      args.model ?? reviewer(author.cli ?? 'claude', hub.machines.get(String(args.machine ?? caller.machineId)))
+    return startChild(hub, caller, { ...args, model }, { prompt, ref, role: 'verifier' })
   }
   if (name === 'agents') return children().map(t => ({ ...summary(t), prompt: t.prompt.slice(0, 200) }))
   if (name === 'read') return report(child(args.id))
