@@ -4,13 +4,16 @@ import { readdir, readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import type { TerminalSession } from '@machinefish/protocol'
+import { type Goal, nextGoals, type TerminalSession } from '@machinefish/protocol'
 
 // Claude Code's own records of its running sessions, subagents and background commands. They're undocumented, so
-// anything unexpected is skipped. Names, descriptions and statuses only: transcript content never leaves this file.
+// anything unexpected is skipped. Names, descriptions, goals and statuses only: other transcript content never leaves
+// this file.
 const CLAUDE = process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude')
 const MAX_WORKERS = 12
 const MAX_TEXT = 120
+// How long a finished subagent or command stays listed: long enough to see it end, not to pile up.
+const LINGER = 5 * 60_000
 
 type Worker = TerminalSession['workers'][number] & { at: number }
 const text = (value: unknown) => String(value ?? '').slice(0, MAX_TEXT)
@@ -25,7 +28,7 @@ async function subagents(dir: string): Promise<Worker[]> {
     metas.map(async (name): Promise<Worker | undefined> => {
       const file = path.join(dir, name)
       const [meta, st] = await Promise.all([json(file), stat(file).catch(() => undefined)])
-      // Claude Code marks a subagent `finished` in its meta file when it ends.
+      // Claude Code marks a subagent `finished` in its meta file when it ends, so the file's time is when it ended.
       if (!meta || !st) return
       const status = meta.finished ? 'done' : 'running'
       return { id: name.slice(0, -'.meta.json'.length), description: text(meta.description), status, at: st.mtimeMs }
@@ -36,7 +39,7 @@ async function subagents(dir: string): Promise<Worker[]> {
 
 // Background commands show up only in the session's transcript, which can run to tens of megabytes, so each is read
 // once and then only from where the last read stopped.
-type Transcript = { offset: number; described: Map<string, string>; jobs: Map<string, Worker> }
+type Transcript = { offset: number; described: Map<string, string>; jobs: Map<string, Worker>; goals: Goal[] }
 const transcripts = new Map<string, Transcript>()
 
 function scan(t: Transcript, line: string) {
@@ -58,20 +61,23 @@ function scan(t: Transcript, line: string) {
           at: Date.parse(timestamp) || 0,
         })
     }
+    if (/"(TodoWrite|TaskUpdate)"|"task":\{/.test(line)) t.goals = nextGoals(t.goals, JSON.parse(line)) ?? t.goals
   } catch {} // not the shape expected
   for (const [, notified, stopped] of line.matchAll(
     /<task-id>([\w-]+)<\/task-id>|Successfully stopped task: ([\w-]+)/g,
   )) {
     const job = t.jobs.get(notified ?? stopped)
-    if (job) job.status = 'done'
+    if (!job) continue
+    job.status = 'done'
+    job.at = Date.parse(/"timestamp":"([^"]+)"/.exec(line)?.[1] ?? '') || Date.now()
   }
 }
 
-async function jobs(file: string): Promise<Worker[]> {
-  const t = transcripts.get(file) ?? { offset: 0, described: new Map(), jobs: new Map() }
+async function read(file: string) {
+  const t: Transcript = transcripts.get(file) ?? { offset: 0, described: new Map(), jobs: new Map(), goals: [] }
   transcripts.set(file, t)
   const size = (await stat(file).catch(() => undefined))?.size ?? 0
-  if (size <= t.offset) return [...t.jobs.values()]
+  if (size <= t.offset) return t
   // A line still being written is left for the next read.
   let rest = ''
   for await (const chunk of createReadStream(file, { start: t.offset, end: size - 1, encoding: 'utf8' })) {
@@ -80,7 +86,7 @@ async function jobs(file: string): Promise<Worker[]> {
     for (const line of lines) scan(t, line)
   }
   t.offset = size - Buffer.byteLength(rest)
-  return [...t.jobs.values()]
+  return t
 }
 
 /** The Claude Code sessions whose process descends from one of `shells` (terminal key → shell pid). */
@@ -109,7 +115,9 @@ export async function terminalSessions(shells: Map<string, number>): Promise<Ter
     const project = path.join(CLAUDE, 'projects', s.cwd.replace(/[^a-zA-Z0-9]/g, '-'))
     const transcript = path.join(project, `${s.sessionId}.jsonl`)
     live.add(transcript)
-    const workers = [...(await subagents(path.join(project, s.sessionId, 'subagents'))), ...(await jobs(transcript))]
+    const t = await read(transcript)
+    const workers = [...(await subagents(path.join(project, s.sessionId, 'subagents'))), ...t.jobs.values()]
+      .filter(w => w.status === 'running' || Date.now() - w.at < LINGER)
       .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running') || b.at - a.at)
       .slice(0, MAX_WORKERS)
       .map(({ at, ...w }) => w)
@@ -121,6 +129,7 @@ export async function terminalSessions(shells: Map<string, number>): Promise<Ter
       sessionId: s.sessionId,
       cwd: s.cwd,
       workers,
+      goals: t.goals.map(g => ({ ...g, text: text(g.text) })),
     })
   }
   for (const file of transcripts.keys()) if (!live.has(file)) transcripts.delete(file)

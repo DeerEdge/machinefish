@@ -8,9 +8,15 @@ import { EFFORTS, MODELS, type Task, type TaskEvent } from '@machinefish/protoco
 const ORCHESTRATOR = `You are a machinefish orchestrator. Plan the work, then delegate independent parts to worker \
 agents with the machinefish tools: start_worker runs each in parallel in its own git worktree and branch, on this \
 machine or another one, on Claude or on Codex (OpenAI's GPT models), with the model you pick; use wait, read and send \
-to follow up. Workers commit to their branches, so you can merge them (git merge machinefish/<id>) into yours. Do \
-small things yourself and review what workers return. Before you finish, commit and run start_verifier on your \
-branch; fix or delegate what it finds until it passes. End with a summary.`
+to follow up. When the user asks for subagents, workers, agents or work in parallel, that means start_worker (and \
+start_verifier for checks): they run as separate agents the user sees and can open, and they are the only agents you \
+can start. Workers commit to their branches, so you can merge them (git merge machinefish/<id>) into yours. Do small \
+things yourself and review what workers return. When a request has more than one step, however small, first \
+create a task list with TaskCreate, before any other work: one task per goal in plain words ("Fix the login \
+redirect", "Test rigorously", "Bump the release"). Then mark each in_progress with TaskUpdate as you start it and \
+completed when it's done, even when one command does several: the user follows your progress there. Before you \
+finish, commit and run start_verifier on your branch; fix or delegate what it finds until it passes. End with a \
+summary.`
 const WORKER = (commit: string) => `You are a machinefish worker: an orchestrator gave you this task and sees only \
 your final message. Work in your worktree, ${commit}, and end with a short summary of what you did and anything \
 left undone.`
@@ -127,15 +133,23 @@ export async function roleArgs(task: Task, mcpUrl: string, gitDir: string, token
   ]
   if (task.role === 'worker' || !token)
     return [...allowed, '--append-system-prompt', WORKER('commit your changes to your branch with a clear message')]
-  const servers = { machinefish: { type: 'http', url: mcpUrl, headers: { Authorization: `Bearer ${token}` } } }
+  // alwaysLoad: its tools come with the prompt rather than behind a tool search, so the agent sees them first.
+  const machinefish = { type: 'http', url: mcpUrl, headers: { Authorization: `Bearer ${token}` }, alwaysLoad: true }
   return [
     ...allowed,
     'mcp__machinefish',
     'Bash(git merge:*)',
+    // Naming them also turns Claude Code's task list on for models that leave it off.
+    ...['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'],
+    // Claude's own subagents run inside its chat, out of the user's sight: workers go through start_worker. Task is
+    // the older name the init event still reports.
+    '--disallowedTools',
+    'Agent',
+    'Task',
     '--append-system-prompt',
     ORCHESTRATOR,
     '--mcp-config',
-    JSON.stringify({ mcpServers: servers }),
+    JSON.stringify({ mcpServers: { machinefish } }),
   ]
 }
 
@@ -194,6 +208,9 @@ export function codexArgs(task: Task, prompt: string, session?: string, images: 
     'default_permissions="machinefish"',
     '-c',
     `permissions.machinefish=${codexProfile()}`,
+    // Its plan tool, whose steps the chat and the Tasks view show.
+    '-c',
+    'tools.update_plan.enabled=true',
     ...images.flatMap(file => ['-i', file]),
     '--',
   ]
@@ -211,6 +228,7 @@ type CodexItem = {
   aggregated_output?: string
   status?: string
   changes?: { path: string; kind: string }[]
+  items?: { text: string; completed: boolean }[]
 }
 
 /** The model a Codex thread's latest turn uses, which its events leave out, from the session log Codex keeps. */
@@ -246,7 +264,15 @@ export function codexEvents(onThread: (id: unknown) => void) {
       return { type: 'result', subtype: 'success', is_error: false, result: answer, usage: e.usage }
     else if (e.type === 'turn.failed') return { type: 'error', message: (e.error as { message?: string })?.message }
     else if (e.type === 'error') return e
-    else if (item?.type === 'agent_message' && e.type === 'item.completed') {
+    else if (item?.type === 'todo_list') {
+      // Its plan, as Claude's TodoWrite would send it: the first step not done is the one in progress.
+      const current = item.items?.findIndex(i => !i.completed)
+      const todos = item.items?.map((i, n) => ({
+        content: i.text,
+        status: i.completed ? 'completed' : n === current ? 'in_progress' : 'pending',
+      }))
+      return tool({ type: 'tool_use', id: crypto.randomUUID(), name: 'TodoWrite', input: { todos } })
+    } else if (item?.type === 'agent_message' && e.type === 'item.completed') {
       answer = item.text ?? ''
       return { type: 'assistant', message: { content: [{ type: 'text', text: answer }] } }
     } else if (item?.type === 'command_execution' || item?.type === 'file_change') {

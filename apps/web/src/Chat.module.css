@@ -416,3 +416,27 @@
 .error {
   color: var(--danger);
 }
+
+/* The agent's goal list, pinned above the composer. */
+.goals {
+  max-height: var(--goals-height);
+  margin: 0 max(var(--space-3), (100% - var(--chat-width)) / 2) var(--space-2);
+  overflow: auto;
+  font-size: var(--text-sm);
+}
+
+.progress {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  color: var(--muted);
+  font: var(--text-xs) var(--font-mono);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.progress span {
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+}

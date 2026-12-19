@@ -53,8 +53,48 @@ export type TerminalSession = {
   status: string
   sessionId: string
   cwd: string
-  /** Its subagents and, as `job`s, its background commands: running first, then the latest finished. */
+  /** Its subagents and, as `job`s, its background commands: running first, then the ones that just finished. */
   workers: { id: string; description: string; status: 'running' | 'done'; job?: true }[]
+  goals?: Goal[]
+}
+
+/** One step of an agent's plan, as its own todo tool calls keep it. */
+export type Goal = { id: string; text: string; status: 'pending' | 'in_progress' | 'completed' }
+const STATUSES = ['pending', 'in_progress', 'completed']
+const statusOf = (v: unknown, or: Goal['status']) => (STATUSES.includes(v as string) ? (v as Goal['status']) : or)
+type Todo = { name?: string; type?: string; input?: Record<string, unknown> }
+
+/** An agent's goal list after one more of its events (stream-json, or a line of Claude Code's transcript), or
+ * undefined when the event leaves it as it was. TodoWrite sends the whole list; TaskCreate and TaskUpdate one task
+ * at a time, the created task's id coming back with its result. Codex's plans arrive as TodoWrite. A subagent's
+ * list isn't its parent's. */
+export function nextGoals(goals: Goal[] = [], e: TaskEvent): Goal[] | undefined {
+  if (e.parent_tool_use_id) return
+  let next: Goal[] | undefined
+  const content = (e.message as { content?: unknown } | undefined)?.content
+  for (const { type, name, input = {} } of Array.isArray(content) ? (content as Todo[]) : []) {
+    if (type !== 'tool_use') continue
+    if (name === 'TodoWrite' && Array.isArray(input.todos))
+      next = input.todos.map((t, i) => ({
+        id: String(i),
+        text: String(t.content),
+        status: statusOf(t.status, 'pending'),
+      }))
+    if (name !== 'TaskUpdate') continue
+    const id = String(input.taskId)
+    next = (next ?? goals)
+      .filter(g => g.id !== id || input.status !== 'deleted')
+      .map(g =>
+        g.id === id ? { ...g, text: String(input.subject ?? g.text), status: statusOf(input.status, g.status) } : g,
+      )
+  }
+  // TaskGet's result names a task too, so this updates one already there rather than adding it twice.
+  const task = ((e.tool_use_result ?? e.toolUseResult) as { task?: Record<string, unknown> } | undefined)?.task
+  if (task?.id === undefined || typeof task.subject !== 'string') return next
+  const id = String(task.id)
+  const old = (next ?? goals).find(g => g.id === id)
+  const goal = { id, text: task.subject, status: statusOf(task.status, old?.status ?? 'pending') }
+  return old ? (next ?? goals).map(g => (g === old ? goal : g)) : [...(next ?? goals), goal]
 }
 
 /** A plan limit window (`5h`, `7d`, …) as the tool last reported it; `resetsAt` in ms since the epoch. */
@@ -120,6 +160,8 @@ export type Task = {
   closed?: boolean
   /** The last of its agent's reports (TaskReport) the hub stored, so one resent after a reconnect is dropped. */
   seq?: number
+  /** Its latest goal list, which the hub keeps from its events. */
+  goals?: Goal[]
 }
 /** One line of Claude Code's `--output-format stream-json`, passed through untouched but for `at` (Codex's events
  * are translated into the same shape), or the hub's `{ type: 'prompt', text, images? }` for each message the user sent

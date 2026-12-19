@@ -10,6 +10,7 @@ import { StartTask } from './NewTask'
 import { Plugins } from './Plugins'
 import { Settings } from './Settings'
 import { Sidebar } from './Sidebar'
+import { Tasks } from './Tasks'
 import { Timeline } from './Timeline'
 import { UpdateNotice } from './UpdateNotice'
 import u from './UpdateNotice.module.css'
@@ -27,12 +28,12 @@ function initialTheme(): Theme {
 }
 
 export function App() {
-  // Usage opens from the sidebar rather than the header.
-  type View = (typeof views)[number] | 'Usage'
+  // Usage and Tasks open from the sidebar rather than the header.
+  type View = (typeof views)[number] | 'Usage' | 'Tasks'
   // Restored after a reload or restart, like the layout.
   const [view, setView] = useState<View>(() => {
     const saved = localStorage.getItem('view')
-    return [...views, 'Usage' as const].find(v => v === saved) ?? 'Workspace'
+    return [...views, 'Usage' as const, 'Tasks' as const].find(v => v === saved) ?? 'Workspace'
   })
   useEffect(() => localStorage.setItem('view', view), [view])
   const [timeline, setTimeline] = useState(() => localStorage.getItem('timeline') === 'open')
@@ -131,7 +132,7 @@ export function App() {
             setView('Workspace')
           }}
           onOpenTerminal={(id, key) => openTerminal(id, { id: key })}
-          onShowTasks={() => setView('Agents')}
+          onShowTasks={() => setView('Tasks')}
           onStartTask={startingTask}
           onUsage={() => setView('Usage')}
         />
@@ -157,6 +158,16 @@ export function App() {
           <Plugins machines={machines} />
         ) : view === 'Settings' ? (
           <Settings settings={settings} machines={machines} />
+        ) : view === 'Tasks' ? (
+          <Tasks
+            tasks={listed}
+            machines={machines}
+            onOpen={id => {
+              layout.open('task', id)
+              setView('Workspace')
+            }}
+            onOpenTerminal={(id, key) => openTerminal(id, { id: key })}
+          />
         ) : (
           <Usage machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
         )}
