@@ -12,7 +12,9 @@ export type Hub = {
   permit: (caller: TaskState, machineId: string, action: string) => Promise<void>
 }
 type Args = Record<string, unknown>
-export type StartFields = Pick<Task, 'machineId' | 'repo' | 'prompt' | 'parentId' | 'ref' | 'cli'> & { role?: Role }
+export type StartFields = Pick<Task, 'machineId' | 'repo' | 'prompt' | 'parentId' | 'ref' | 'cli' | 'model'> & {
+  role?: Role
+}
 
 const summary = (t: Task) => ({
   id: t.id,

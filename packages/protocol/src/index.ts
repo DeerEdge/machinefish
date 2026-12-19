@@ -96,6 +96,8 @@ export type Task = {
   ref?: string
   /** Claude when unset. */
   cli?: Cli
+  /** The Claude model its next run uses (one of MODELS); Claude Code's default when unset. */
+  model?: string
 }
 /** One line of Claude Code's `--output-format stream-json`, passed through untouched (Codex's events are translated
  * into the same shape), or the hub's `{ type: 'prompt', text }` for each message the user sent. */
@@ -161,12 +163,14 @@ export type ClientRequest =
   | ({ t: 'term.resize'; stream: number } & Size)
   | { t: 'term.close'; stream: number }
   | { t: 'term.kill'; machineId: string; key: string }
-  | { t: 'task.start'; machineId: string; repo: string; prompt: string; parentId?: string; cli?: Cli }
+  | { t: 'task.start'; machineId: string; repo: string; prompt: string; parentId?: string; cli?: Cli; model?: string }
   | { t: 'request.answer'; id: string; answer: Answer }
   | { t: 'task.diff'; id: string }
   | { t: 'task.pr'; id: string }
   | { t: 'task.send'; id: string; prompt: string }
   | { t: 'task.stop'; id: string }
+  /** Picks the model for the task's next run; unset goes back to the default. */
+  | { t: 'task.model'; id: string; model?: string }
   /** On `machineId`, or on every online machine when unset; `repo` needs a machine. */
   | ({ t: 'plugin.install'; machineId?: string } & PluginInstall)
   | { t: 'settings'; settings: Settings }
@@ -188,6 +192,9 @@ export type ClientMessage =
   | { t: 'task.diff'; id: string; diff: string; error?: string }
   /** One machine finished (or couldn't start) an install. */
   | ({ t: 'plugin.result'; machineId: string } & PluginInstall & { error?: string })
+
+/** Claude Code's model aliases (`claude --model`), each naming the latest model of its family. */
+export const MODELS = ['fable', 'opus', 'sonnet', 'haiku']
 
 /** `name@marketplace`: letters, digits, `.`, `_`, `-`, starting with a letter or digit, so it can't pass as a flag. */
 export const PLUGIN_ID = /^\w[\w.-]*@\w[\w.-]*$/

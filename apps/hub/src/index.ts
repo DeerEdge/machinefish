@@ -13,6 +13,7 @@ import {
   HUB_PORT,
   type HubMessage,
   type MachineState,
+  MODELS,
   PLUGIN_ID,
   type Settings,
   type Task,
@@ -114,6 +115,8 @@ function addEvent(task: TaskState, event: TaskEvent) {
 }
 // The agent's stream has only Claude's side of the conversation.
 const addPrompt = (task: TaskState, text: string) => addEvent(task, { type: 'prompt', text, uuid: crypto.randomUUID() })
+// The model reaches claude's command line, so only a known alias passes; anything else means the default.
+const knownModel = (model?: string) => (model && MODELS.includes(model) ? model : undefined)
 // An orchestrator's key to the hub's MCP tools, naming it; it goes only to its agent, never to browsers.
 const tokens = new Map<string, string>()
 const tokenOf = (id: string) => [...tokens].find(([, task]) => task === id)?.[0]
@@ -352,13 +355,18 @@ clients.on('connection', ws => {
     const msg = JSON.parse(String(data)) as ClientRequest
     if (msg.t === 'task.start') {
       const { machineId, repo, prompt, parentId, cli } = msg
-      startTask({ machineId, repo, prompt, parentId, cli })
+      startTask({ machineId, repo, prompt, parentId, cli, model: knownModel(msg.model) })
     } else if (msg.t === 'join') {
       const addresses = Object.values(networkInterfaces())
         .flatMap(list => list ?? [])
         .filter(i => i.family === 'IPv4' && !i.internal)
         .map(i => i.address)
       json(ws, { t: 'join', token: joinToken, port: HUB_PORT, addresses })
+    } else if (msg.t === 'task.model') {
+      const task = tasks.get(msg.id)
+      if (!task) return
+      task.model = knownModel(msg.model)
+      taskChanged(task)
     } else if (msg.t === 'request.answer') pending.get(msg.id)?.decide(msg.answer)
     else if (msg.t === 'task.diff' || msg.t === 'task.pr' || msg.t === 'task.send' || msg.t === 'task.stop') {
       const task = tasks.get(msg.id)

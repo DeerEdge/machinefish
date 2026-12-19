@@ -16,6 +16,7 @@ import {
   HUB_PORT,
   type HubMessage,
   type MachineInfo,
+  MODELS,
   type OS,
   PLUGIN_ID,
   type Proc,
@@ -381,6 +382,9 @@ async function roleArgs(task: Task, token?: string) {
   ]
 }
 
+// The hub checks the model too, but this is where it reaches a command line.
+const modelArgs = ({ model }: Task) => (model && MODELS.includes(model) ? ['--model', model] : [])
+
 const fail = (id: string, message: string) => {
   report(id, { type: 'error', message })
   send({ t: 'task.exit', id, ok: false })
@@ -515,14 +519,14 @@ async function runTask(task: Task, token?: string) {
     return fail(task.id, errorText(e))
   }
   if (task.cli === 'codex') codex(task, task.prompt)
-  else claude(task.id, ['-p', task.prompt, ...(await roleArgs(task, token))])
+  else claude(task.id, ['-p', task.prompt, ...modelArgs(task), ...(await roleArgs(task, token))])
 }
 
 async function continueTask(task: Task, prompt: string, token?: string) {
   try {
     const session = await run('git', ['config', sessionKey(task.id)], path.join(WORKTREES, task.id))
     if (task.cli === 'codex') return codex(task, prompt, session)
-    claude(task.id, ['-p', prompt, '--resume', session, ...(await roleArgs(task, token))])
+    claude(task.id, ['-p', prompt, '--resume', session, ...modelArgs(task), ...(await roleArgs(task, token))])
   } catch (e) {
     fail(task.id, errorText(e))
   }
