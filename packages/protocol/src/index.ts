@@ -10,6 +10,8 @@ export type MachineInfo = {
   cpuModel: string
   cores: number
   memTotal: number
+  /** The agent's home folder, which task folders may name as `~`. */
+  home?: string
 }
 
 /** A process on the machine. `cpu` is percent of one core (can exceed 100); `mem` is resident bytes. */

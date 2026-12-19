@@ -106,7 +106,8 @@ function TaskForm({
     hub.send({
       t: 'task.start',
       machineId: machine,
-      repo,
+      // As the agent resolved it (home as `~`), so a folder typed in full and one picked group as one.
+      repo: checked?.path ?? repo,
       prompt: String(form.get('prompt')),
       ...choice,
     })

@@ -143,6 +143,13 @@ function SessionRow({
   )
 }
 
+/** A task's folder as one key: tasks started before the form used its agent's answer may name it in full or with a
+ * trailing slash. */
+function folderKey(repo: string, home?: string) {
+  const p = repo.replace(/(.)\/+$/, '$1')
+  return home && (p === home || p.startsWith(`${home}/`)) ? `~${p.slice(home.length)}` : p
+}
+
 function MachineTree({
   m,
   all,
@@ -154,7 +161,7 @@ function MachineTree({
   const tasks = all.filter(t => t.machineId === m.id)
   const repos = Map.groupBy(
     tasks.filter(t => !t.parentId),
-    t => t.repo,
+    t => folderKey(t.repo, m.home),
   )
   return (
     <>

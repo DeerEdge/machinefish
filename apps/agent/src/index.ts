@@ -163,6 +163,7 @@ const info: MachineInfo = {
   cpuModel: os.cpus()[0]?.model ?? 'unknown',
   cores: os.availableParallelism(),
   memTotal: os.totalmem(),
+  home: os.homedir(),
 }
 
 // CPU % is busy time over total time since the previous sample, per core and across all of them.
