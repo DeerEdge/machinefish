@@ -83,6 +83,19 @@
   opacity: 1;
 }
 
+/* An attached file that isn't an image, by its name. */
+.attached {
+  display: flex;
+  align-items: center;
+  width: var(--thumb);
+  height: var(--thumb);
+  padding: var(--space-1);
+  overflow: hidden;
+  color: var(--muted);
+  font: var(--text-xs) var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
 .composer textarea {
   max-height: 200px;
   padding: 0;
@@ -114,9 +127,12 @@
 }
 
 .mentions [role="option"] {
+  overflow: hidden;
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-sm);
   cursor: pointer;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mentions [aria-selected="true"] {
@@ -190,6 +206,57 @@
 
 .prompt:first-child {
   margin-top: var(--space-4);
+}
+
+/* Edit and Fork, under the user's message as it's pointed at. */
+.actions {
+  display: flex;
+  align-self: flex-end;
+  margin-top: calc(-1 * var(--space-2));
+  opacity: 0;
+}
+
+.actions:hover,
+.actions:focus-within,
+.prompt:hover + .actions {
+  opacity: 1;
+}
+
+.actions button {
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  background: none;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.actions button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 85%;
+}
+
+.edit textarea {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  line-height: 1.5;
+  resize: none;
+  field-sizing: content;
+}
+
+.edit span {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
 }
 
 /* The agent's prose, rendered from markdown. */

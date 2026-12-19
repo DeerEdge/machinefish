@@ -7,11 +7,22 @@ import {
   type TaskState,
   unavailable,
 } from '@machinefish/protocol'
-import { ArrowUp, Mic, Square, X } from 'lucide-react'
+import { ArrowUp, GitFork, Mic, Pencil, Square, X } from 'lucide-react'
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { type Content, contentOf, count, describe, MCP, modelOf, SUBAGENTS, textOf } from './activity'
+import {
+  type Content,
+  contentOf,
+  count,
+  describe,
+  firstLine,
+  MCP,
+  modelOf,
+  SUBAGENTS,
+  textOf,
+  titleOf,
+} from './activity'
 import s from './Chat.module.css'
 import { atPath, ChatTask, mentioned, type Picture, Pictures, picturesOf, Thumb } from './ChatImage'
 import { DictationOff } from './DictationOff'
@@ -176,12 +187,17 @@ function transcript(events: TaskEvent[]) {
       const key = String(e.uuid)
       if (e.type === 'prompt') {
         if (e.text) out.push({ kind: 'prompt', key, text: String(e.text) })
-        const sent = Array.isArray(e.images) ? e.images : []
-        const images = sent.map(i => ({ name: String(i?.name), path: String(i?.file), sent: true }))
+        const sent: { name?: unknown; file?: unknown }[] = Array.isArray(e.images) ? e.images : []
+        // The hub keeps attached images to show; other files only by name.
+        const images = sent.filter(i => i?.file).map(i => ({ name: String(i.name), path: String(i.file), sent: true }))
         if (images.length) out.push({ kind: 'images', key: `${key}images`, images, mine: true })
+        const files = sent.filter(i => !i?.file).map(i => String(i?.name))
+        if (files.length) out.push({ kind: 'note', key: `${key}files`, text: `Attached ${files.join(', ')}` })
       } else if (e.type === 'error') out.push({ kind: 'error', key, text: String(e.message) })
       else if (e.type === 'pr') out.push({ kind: 'note', key, text: `Opened ${e.url}` })
-      else if (e.type === 'closed') out.push({ kind: 'note', key, text: String(e.text) })
+      // The agent's `note`: what /clear did.
+      else if (e.type === 'closed' || e.type === 'note') out.push({ kind: 'note', key, text: String(e.text) })
+      else if (e.subtype === 'compact_boundary') out.push({ kind: 'note', key, text: 'Compacted the conversation' })
       // One key for all of a reply's partials, so each just updates the row.
       else if (e.type === 'partial' && e.text) out.push({ kind: 'text', key: 'partial', text: String(e.text) })
       // The hub's: the reply so far when its run ended.
@@ -271,9 +287,86 @@ function ToolStep({ tool, running }: { tool: Tool; running: boolean }) {
   )
 }
 
-function Rows({ rows, running }: { rows: Row[]; running: boolean }) {
+/** A message the user sent, which they may edit or fork. An edit goes as the next message, saying what it replaces,
+ * since neither CLI can rewind a session headless. A fork is a new chat on this one's machine, folder and model that
+ * starts from its branch, with the message as its prompt and, as `@chat:`, this chat's last answer. */
+function Prompt({ task, text }: { task: TaskState; text: string }) {
+  const [draft, setDraft] = useState<string>()
+  const field = useRef<HTMLTextAreaElement>(null)
+  const editing = draft !== undefined
+  useEffect(() => {
+    if (editing) field.current?.focus()
+  }, [editing])
+  const idle = task.status !== 'running'
+  const { onStart } = useContext(Workspace)
+  const fork = () =>
+    hub.send({
+      t: 'task.start',
+      machineId: task.machineId,
+      repo: task.repo,
+      prompt: `${text}\n\n(Forked from @chat:${task.id}; this worktree starts from its branch.)`,
+      model: task.model,
+      effort: task.effort,
+      ref: `machinefish/${task.id}`,
+    }) && onStart?.()
+  if (!editing)
+    return (
+      <>
+        <p className={s.prompt}>{text}</p>
+        <span className={s.actions}>
+          <button
+            type="button"
+            disabled={!idle}
+            title="Send an edited copy as the next message"
+            onClick={() => setDraft(text)}
+          >
+            <Pencil /> Edit
+          </button>
+          <button type="button" title="Start a new chat with this message, from this chat's branch" onClick={fork}>
+            <GitFork /> Fork
+          </button>
+        </span>
+      </>
+    )
+  return (
+    <form
+      className={`${s.prompt} ${s.edit}`}
+      onSubmit={e => {
+        e.preventDefault()
+        const prompt = `Instead of my earlier message "${firstLine(text).slice(0, 200)}":\n\n${draft}`
+        if (idle && draft.trim() && hub.send({ t: 'task.send', id: task.id, prompt })) setDraft(undefined)
+      }}
+    >
+      <textarea
+        ref={field}
+        aria-label="Edit message"
+        value={draft}
+        onChange={e => setDraft(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === 'Escape') setDraft(undefined)
+          if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return
+          e.preventDefault()
+          e.currentTarget.form?.requestSubmit()
+        }}
+      />
+      <span>
+        <button type="button" onClick={() => setDraft(undefined)}>
+          Cancel
+        </button>
+        <button type="submit" disabled={!idle || !draft.trim()}>
+          Send
+        </button>
+      </span>
+    </form>
+  )
+}
+
+/** `task`: the chat's, when its messages may be edited and forked. */
+function Rows({ rows, running, task }: { rows: Row[]; running: boolean; task?: TaskState }) {
   return rows.map(r =>
-    r.kind === 'text' ? (
+    r.kind === 'prompt' && task ? (
+      <Prompt key={r.key} task={task} text={r.text} />
+    ) : r.kind === 'text' ? (
       <div key={r.key} className={s.text}>
         <Markdown remarkPlugins={GFM} components={MARKDOWN}>
           {r.text}
@@ -345,19 +438,72 @@ function ContextMeter({ task }: { task: TaskState }) {
   )
 }
 
-// What the hub passes on: 5 images of up to 10 MB each.
-const MAX_IMAGES = 5
+// What the hub passes on: 5 files of up to 10 MB each.
+const MAX_FILES = 5
 const MAX_BYTES = 10e6
 
-/** What an `@` just before the caret may name in an orchestrator's chat: the models its machine runs and the online
- * machines. A mention stays plain text, which the orchestrator reads as where to run that work. */
-function mentions(text: string, caret: number, machines: MachineState[], machine?: MachineState) {
-  const q = /(?:^|\s)@([^\s@]*)$/.exec(text.slice(0, caret))?.[1].toLowerCase()
+// What `/` offers. Each but /model runs as it's picked; the chat runs /model, /stop and /merge itself, and turns
+// /verify into a message; the rest go as typed (Claude Code runs /compact, the agent /clear), like any other `/…`.
+const COMMANDS = [
+  ['compact', 'summarize the chat so far, to free up context'],
+  ['clear', 'start a new session in this worktree'],
+  ['model', 'pick the model for the next message'],
+  ['stop', 'stop the agent'],
+  ['merge', "merge this chat's branch into the checked-out one"],
+  ['verify', 'have a verifier check this branch'],
+]
+const VERIFY =
+  'Commit your work, then check your branch with start_verifier, wait for its verdict and tell me what it found.'
+
+type Offer = { label: string; hint: string; insert: string; run?: boolean }
+type Context = { task: TaskState; tasks: TaskState[]; files: string[]; machines: MachineState[]; orchestrator: boolean }
+
+// In order, not necessarily together: `chtsx` finds Chat.tsx.
+function fuzzy(q: string, path: string) {
+  let i = 0
+  for (const c of path.toLowerCase()) if (c === q[i]) i++
+  return i === q.length
+}
+
+/** What the text before the caret may go on with: a command at its start, or a model after /model; after an `@`, a
+ * file in the worktree or another chat, whose last answer the hub adds to the message, and in an orchestrator's chat
+ * the models its machine runs and the online machines, which it reads as where to run that work. */
+function suggest(before: string, { task, tasks, files, machines, orchestrator }: Context): Offer[] {
+  const machine = machines.find(m => m.id === task.machineId)
+  const runs = CATALOG.filter(m => !machine || !unavailable(m, machine))
+  const model = /^\/model (\S*)$/.exec(before)?.[1]
+  if (model !== undefined)
+    return runs
+      .filter(m => m.cli === (task.cli ?? 'claude') && m.id.includes(model))
+      .map(m => ({ label: `/model ${m.id}`, hint: m.label, insert: `/model ${m.id}`, run: true }))
+  const command = /^\/(\w*)$/.exec(before)?.[1]
+  // Only an orchestrator has start_verifier; Codex compacts on its own, and its exec mode has no /compact.
+  const offered = (name: string) => (name !== 'verify' || orchestrator) && (name !== 'compact' || task.cli !== 'codex')
+  if (command !== undefined)
+    return COMMANDS.filter(([name]) => name.startsWith(command) && offered(name)).map(([name, hint]) => ({
+      label: `/${name}`,
+      hint,
+      insert: name === 'model' ? '/model ' : `/${name}`,
+      run: name !== 'model',
+    }))
+  const q = /(?:^|\s)@([^\s@]*)$/.exec(before)?.[1].toLowerCase()
   if (q === undefined) return []
-  return [
-    ...CATALOG.filter(m => !machine || !unavailable(m, machine)).map(m => ({ id: m.id, hint: m.label })),
-    ...machines.filter(m => m.online).map(m => ({ id: m.id, hint: 'machine' })),
-  ].filter(o => `${o.id} ${o.hint}`.toLowerCase().includes(q))
+  const has = (o: { id: string; hint: string }) => `${o.id} ${o.hint}`.toLowerCase().includes(q)
+  const targets = orchestrator
+    ? [
+        ...runs.map(m => ({ id: m.id, hint: m.label })),
+        ...machines.filter(m => m.online).map(m => ({ id: m.id, hint: 'machine' })),
+      ].filter(has)
+    : []
+  // Paths that have it all together first; files before chats, whose prompts mention files too.
+  const paths = files
+    .filter(f => fuzzy(q, f))
+    .sort((a, b) => Number(!a.toLowerCase().includes(q)) - Number(!b.toLowerCase().includes(q)))
+    .map(f => ({ id: f, hint: '' }))
+  const chats = tasks.filter(t => t.id !== task.id).map(t => ({ id: `chat:${t.id}`, hint: firstLine(titleOf(t)) }))
+  return [...targets, ...paths, ...chats.filter(has)]
+    .slice(0, 100)
+    .map(o => ({ label: `@${o.id}`, hint: o.hint, insert: `@${o.id} ` }))
 }
 
 // Scrolls the option into view in its list only: scrollIntoView would scroll the chat and block around it too.
@@ -385,25 +531,59 @@ function Composer({ task, focus, onSend }: ComposerProps) {
     if (focusOnOpen.current) field.current?.focus()
   }, [])
   const mic = useDictation(setText)
-  const { machines } = useContext(Workspace)
+  const { machines, tasks } = useContext(Workspace)
   const machine = machines.find(m => m.id === task.machineId)
+  const branch = machine?.branches?.find(b => b.id === task.id)
   // A terminal session takes the next message while it works.
   const running = task.status === 'running' && !onSend
-  // Where the caret is while it may be after an `@`; unset once a mention is picked or dismissed.
+  // Where the caret is while it may be after an `@` or a `/`; unset once a suggestion is picked or dismissed.
   const [caret, setCaret] = useState<number>()
   const [active, setActive] = useState(0)
   const orchestrator = task.role === 'orchestrator' && !onSend
-  const offers = orchestrator && caret !== undefined ? mentions(text, caret, machines, machine) : []
-  const pick = (id: string) => {
-    const before = text.slice(0, caret).replace(/@[^\s@]*$/, `@${id} `)
-    setText(before + text.slice(caret))
-    setCaret(undefined)
-    requestAnimationFrame(() => field.current?.setSelectionRange(before.length, before.length))
+  const before = onSend || caret === undefined ? undefined : text.slice(0, caret)
+  // Asked for each time the @ menu opens, as the agent adds files.
+  const [files, setFiles] = useState<string[]>([])
+  const mentioning = before !== undefined && /(?:^|\s)@[^\s@]*$/.test(before)
+  useEffect(() => {
+    if (!mentioning) return
+    const off = hub.on(msg => {
+      if (msg.t === 'files' && msg.id === task.id) setFiles(msg.files)
+    })
+    hub.send({ t: 'files', id: task.id })
+    return off
+  }, [mentioning, task.id])
+  const offers = before === undefined ? [] : suggest(before, { task, tasks, files, machines, orchestrator })
+  const pick = (o: Offer) => {
+    if (o.run) return send(o.insert)
+    const head = o.insert.startsWith('/') ? o.insert : (before ?? '').replace(/@[^\s@]*$/, o.insert)
+    setText(head + text.slice(caret))
+    setCaret(head.length)
+    setActive(0)
+    requestAnimationFrame(() => field.current?.setSelectionRange(head.length, head.length))
   }
-  const attach = (files: FileList) => {
+  /** Runs a command the chat handles itself, returning what to tell the user; undefined for any other text. The chat
+   * shows a stop, and the hub's notice how a merge went. */
+  const perform = (name: string, arg: string) => {
+    if (name === 'stop') {
+      hub.send({ t: 'task.stop', id: task.id })
+      return running ? '' : 'Not running'
+    }
+    if (name === 'model') {
+      const m = findModel(arg)
+      if (m?.cli !== (task.cli ?? 'claude'))
+        return `Not a ${task.cli === 'codex' ? 'Codex' : 'Claude Code'} model: ${arg}`
+      hub.send({ t: 'task.model', id: task.id, model: m.id, effort: task.effort })
+      return `From the next message: ${m.label}`
+    }
+    if (name === 'merge') {
+      if (running || !branch) return running ? 'Merge once it finishes' : 'No branch to merge'
+      hub.send({ t: 'branch.merge', machineId: task.machineId, repo: branch.repo, id: task.id })
+      return ''
+    }
+  }
+  const attach = (picked: FileList) => {
     if (onSend) return setNote('Paste images into the terminal')
-    const picked = [...files].filter(f => f.type.startsWith('image/'))
-    setNote(picked.length < files.length ? 'Only images can be attached' : '')
+    setNote('')
     for (const file of picked) {
       if (file.size > MAX_BYTES) {
         setNote(`${file.name} is over 10 MB`)
@@ -413,16 +593,24 @@ function Composer({ task, focus, onSend }: ComposerProps) {
       reader.onload = () => {
         const url = String(reader.result)
         setImages(list =>
-          [...list, { name: file.name, data: url.slice(url.indexOf(',') + 1), url }].slice(0, MAX_IMAGES),
+          [...list, { name: file.name, data: url.slice(url.indexOf(',') + 1), url }].slice(0, MAX_FILES),
         )
       }
       reader.readAsDataURL(file)
     }
   }
-  const send = () => {
+  const send = (typed = text) => {
+    const [, name = '', arg = ''] = /^\/(\w+)\s*(.*)$/s.exec(typed.trim()) ?? []
+    const said = onSend ? undefined : perform(name, arg.trim())
+    if (said !== undefined) {
+      mic.cancel()
+      setText('')
+      return setNote(said)
+    }
+    const prompt = name === 'verify' && orchestrator ? VERIFY : typed
     const sent = images.map(({ name, data }) => ({ name, data }))
-    if (!text.trim() && !sent.length) return
-    if (!(onSend ? onSend(text) : hub.send({ t: 'task.send', id: task.id, prompt: text, images: sent }))) return
+    if (running || (!prompt.trim() && !sent.length)) return
+    if (!(onSend ? onSend(prompt) : hub.send({ t: 'task.send', id: task.id, prompt, images: sent }))) return
     mic.cancel()
     setText('')
     setImages([])
@@ -461,27 +649,31 @@ function Composer({ task, focus, onSend }: ComposerProps) {
               title={`Remove ${image.name}`}
               onClick={() => setImages(list => list.filter((_, j) => j !== i))}
             >
-              <img src={image.url} alt={image.name} />
+              {image.url.startsWith('data:image/') ? (
+                <img src={image.url} alt={image.name} />
+              ) : (
+                <span className={s.attached}>{image.name}</span>
+              )}
               <X />
             </button>
           ))}
         </div>
       )}
       {offers.length > 0 && (
-        <div className={s.mentions} role="listbox" aria-label="Models and machines">
+        <div className={s.mentions} role="listbox" aria-label="Suggestions">
           {offers.map((o, i) => (
             <div
-              key={o.id}
+              key={o.label}
               ref={i === active ? reveal : undefined}
               role="option"
               tabIndex={-1}
               aria-selected={i === active}
               onMouseDown={e => {
                 e.preventDefault()
-                pick(o.id)
+                pick(o)
               }}
             >
-              @{o.id} <small>{o.hint}</small>
+              {o.label} <small>{o.hint}</small>
             </div>
           ))}
         </div>
@@ -495,7 +687,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
             ? 'Listening…'
             : running
               ? 'Working… you can type the next message'
-              : `Ask for changes${orchestrator ? ', @ for a model' : ''}`
+              : `Ask for changes${onSend ? '' : ', @ to mention, / for commands'}`
         }
         onChange={e => {
           setText(e.target.value)
@@ -516,12 +708,12 @@ function Composer({ task, focus, onSend }: ComposerProps) {
             e.preventDefault()
             if (move) setActive((active + move) % offers.length)
             else if (e.key === 'Escape') setCaret(undefined)
-            else pick((offers[active] ?? offers[0]).id)
+            else pick(offers[active] ?? offers[0])
             return
           }
           if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return
           e.preventDefault()
-          if (!running) send()
+          send()
         }}
       />
       <div className={s.bar}>
@@ -588,7 +780,11 @@ export function Chat({ readOnly, ...props }: ComposerProps & { readOnly?: boolea
         }}
       >
         <ChatTask value={task.id}>
-          <Rows rows={rows} running={task.status === 'running'} />
+          <Rows
+            rows={rows}
+            running={task.status === 'running'}
+            task={readOnly || props.onSend || network || task.closed ? undefined : task}
+          />
         </ChatTask>
         {task.status === 'running' && !live?.text && (
           <p className={s.working} aria-live="polite">

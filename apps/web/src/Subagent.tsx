@@ -4,8 +4,14 @@ import { AgentLogo } from './AgentLogo'
 import { type Content, firstLine, MCP, modelOf } from './activity'
 import s from './Subagent.module.css'
 
-/** The workspace's tasks and how to open one, so a chat can link the agents it starts, and its machines. */
-export const Workspace = createContext<{ tasks: TaskState[]; machines: MachineState[]; open: (id: string) => void }>({
+/** The workspace's tasks and how to open one, so a chat can link the agents it starts, and its machines; `onStart`:
+ * the next chat the hub starts opens, as a fork does. */
+export const Workspace = createContext<{
+  tasks: TaskState[]
+  machines: MachineState[]
+  open: (id: string) => void
+  onStart?: () => void
+}>({
   tasks: [],
   machines: [],
   open: () => {},

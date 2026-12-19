@@ -12,9 +12,9 @@ import type { Block, useLayout } from './useLayout'
 
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
 
-type Props = { layout: ReturnType<typeof useLayout>; tasks: TaskState[]; machines: MachineState[] }
+type Props = { layout: ReturnType<typeof useLayout>; tasks: TaskState[]; machines: MachineState[]; onStart: () => void }
 
-function BlockView({ block, layout, tasks, machines }: Props & { block: Block }) {
+function BlockView({ block, layout, tasks, machines, onStart }: Props & { block: Block }) {
   const task = block.kind === 'task' ? tasks.find(t => t.id === block.target) : undefined
   const machine = machines.find(m => m.id === block.target)
   const session = block.kind === 'session' ? machine?.sessions?.find(t => t.key === block.session) : undefined
@@ -73,7 +73,7 @@ function BlockView({ block, layout, tasks, machines }: Props & { block: Block })
             focus={layout.focused === block.id}
           />
         ) : task ? (
-          <Workspace value={{ tasks, machines, open: id => layout.open('task', id) }}>
+          <Workspace value={{ tasks, machines, open: id => layout.open('task', id), onStart }}>
             <TaskView
               task={task}
               branch={machines.find(m => m.id === task.machineId && m.online)?.branches?.find(b => b.id === task.id)}

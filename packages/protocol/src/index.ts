@@ -197,7 +197,7 @@ export type Task = {
 export type Spend = { usd: number; tokens: number; last?: { cost?: number; usage?: Record<string, number> } }
 /** One line of Claude Code's `--output-format stream-json`, passed through untouched but for `at` (Codex's events
  * are translated into the same shape), or the hub's `{ type: 'prompt', text, images? }` for each message the user sent
- * (`images`: each attached image's `name` and the `file` the hub keeps it in), or the
+ * (`images`: each attached file's `name`, and the `file` the hub keeps it in if it's an image), or the
  * agent's `{ type: 'partial', text, thinking }`: the reply being written, which browsers get but the hub keeps only
  * when its run ends first, as an `assistant` event marked `interrupted: true`. */
 export type TaskEvent = {
@@ -292,6 +292,8 @@ export type AgentMessage =
   | { t: 'folder'; id: number; folder?: Folder }
   /** The image file asked for, base64-encoded; absent `data`: it isn't one the chat may show. */
   | { t: 'image'; id: number; data?: string }
+  /** The files in the task's worktree, tracked or not ignored; absent: there's no worktree. */
+  | { t: 'files'; id: number; files?: string[] }
   /** More of what a `session.watch` follows, as chat events; a background command's output comes whole each time, as
    * one `{ type: 'output', text }`. */
   | { t: 'session.events'; id: number; events: TaskEvent[] }
@@ -339,6 +341,8 @@ export type HubMessage =
   | { t: 'folder'; id: number; path: string }
   /** An image file in the task's worktree or images folder that its chat shows; `id` is the hub's, as for `folder`. */
   | { t: 'image'; id: number; task: string; path: string }
+  /** The files in the task's worktree, for its chat's @ menu; `id` is the hub's, as for `folder`. */
+  | { t: 'files'; id: number; task: string }
   /** Follows a terminal session's transcript, or one of its `workers`' (a subagent's transcript, a job's output), until
    * `session.unwatch`; `id` is the hub's, as for `folder`. */
   | { t: 'session.watch'; id: number; key: string; worker?: string }
@@ -347,7 +351,7 @@ export type HubMessage =
   | { t: 'session.send'; key: string; text: string }
 
 /** Browser → hub. */
-/** An image pasted or dropped into a chat, base64-encoded. */
+/** A file pasted or dropped into a chat (an image or any other), base64-encoded. */
 export type Image = { name: string; data: string }
 
 export type ClientRequest =
@@ -365,6 +369,8 @@ export type ClientRequest =
       model?: string
       effort?: string
       title?: string
+      /** What its worktree starts from: a fork starts from its chat's branch. */
+      ref?: string
     }
   | { t: 'request.answer'; id: string; answer: Answer }
   | { t: 'task.diff'; id: string }
@@ -403,6 +409,8 @@ export type ClientRequest =
   /** An image a task's chat shows: a file in its worktree or images folder, or (`sent`) one the hub kept from a
    * prompt, as its event's `images` name it. Answered with `image` to this browser only. */
   | { t: 'image'; id: string; path: string; sent?: boolean }
+  /** The files in a task's worktree, for its chat's @ menu; answered with `files` to this browser only. */
+  | { t: 'files'; id: string }
   /** Shows a terminal session (`key`) or one of its workers as a chat, answered with `session.events` to this browser
    * only; watching the same `ref` again starts over. Nothing of it is kept on the hub. */
   | { t: 'session.watch'; ref: string; machineId: string; key: string; worker?: string }
@@ -442,6 +450,7 @@ export type ClientMessage =
   | { t: 'folder'; machineId: string; path: string; folder?: Folder }
   /** As asked, with the image base64-encoded; no `data` when there's none to show. */
   | { t: 'image'; id: string; path: string; sent?: boolean; data?: string }
+  | { t: 'files'; id: string; files: string[] }
   | { t: 'session.events'; ref: string; events: TaskEvent[] }
   /** The task chats that mention `q`, most recently active first, with a bit of the latest message that does. */
   | { t: 'search'; q: string; hits: { id: string; snippet: string }[] }

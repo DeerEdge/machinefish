@@ -53,7 +53,8 @@ function sharedInstructions(cli: Cli, { id }: Task) {
 }
 
 /** What no agent command may read, beyond what each CLI's sandbox hides by itself: credentials, and all the hub keeps
- * next to the worktrees (its join token, task logs, hub-<port> folders), listed since Codex ignores globs there. */
+ * next to the worktrees (its join token, task logs, hub-<port> folders), listed since Codex ignores globs there. The
+ * files sent with chat messages stay readable, as runs read them by path. */
 const secrets = () => [
   '~/.ssh',
   '~/.aws',
@@ -62,7 +63,7 @@ const secrets = () => [
   '~/.codex/auth.json',
   '~/.git-credentials',
   ...readdirSync(MACHINEFISH)
-    .filter(f => f !== 'worktrees')
+    .filter(f => f !== 'worktrees' && f !== 'images')
     .map(f => path.join(MACHINEFISH, f)),
 ]
 // Package stores are shared outside the worktree, so installs need them writable; pnpm also locks them in /tmp itself.

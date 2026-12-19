@@ -251,6 +251,9 @@ function TaskForm({
         </p>
       )}
       {same && <p className={f.problem}>Pick a different model to compare with</p>}
+      <span className={s.choices}>
+        <ModelOptions {...choice} machine={state} onChange={(model, effort) => setPicks({ model, effort })} />
+      </span>
       <div className={f.compare}>
         <label className={s.check}>
           <input type="checkbox" checked={!!rival} onChange={e => setRival(e.target.checked ? {} : undefined)} />
@@ -259,9 +262,6 @@ function TaskForm({
         {rival && <ModelOptions {...rival} machine={state} onChange={(model, effort) => setRival({ model, effort })} />}
       </div>
       <footer>
-        <span className={s.choices}>
-          <ModelOptions {...choice} machine={state} onChange={(model, effort) => setPicks({ model, effort })} />
-        </span>
         {onCancel && (
           <button type="button" onClick={onCancel}>
             Cancel

@@ -33,7 +33,7 @@ import {
   unframe,
 } from '@machinefish/protocol'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
-import { type Hub, overBudget, type StartFields, serveMcp } from './mcp.ts'
+import { type Hub, output, overBudget, type StartFields, serveMcp } from './mcp.ts'
 import { claim, createCode, join, leave, lists, may, named, openP2p, peerKey, setPeer, view } from './p2p.ts'
 
 const HISTORY = 60
@@ -51,7 +51,7 @@ const directoryRequests = new Set<WebSocket>()
 // Folder lookups for the start form, by the hub's id: who asked, about which machine and path.
 const folderRequests = new Map<number, { client: WebSocket; machineId: string; path: string }>()
 let nextFolder = 1
-// Images a chat asked a machine for, by the hub's id likewise.
+// Images and file lists a chat asked its task's machine for, by the hub's id likewise.
 const imageRequests = new Map<number, { client: WebSocket; id: string; path: string }>()
 let nextImage = 1
 // Terminal sessions browsers watch as chats, by the hub's id likewise; their events only pass through.
@@ -227,10 +227,22 @@ function runEnded(task: TaskState, ok: boolean) {
   taskChanged(task)
 }
 // The agent's stream has only Claude's side of the conversation.
-const addPrompt = (task: TaskState, text: string, images?: { name: string; file: string }[]) =>
+const addPrompt = (task: TaskState, text: string, images?: { name: string; file?: string }[]) =>
   addEvent(task, { type: 'prompt', text, images, uuid: crypto.randomUUID() })
 // The images the hub keeps from prompts, by names of its own making, so a chat can ask for nothing else.
 const KEPT_IMAGE = /^[\w-]+\.(png|jpe?g|gif|webp)$/
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i
+/** A prompt with the last answer of each chat it names as `@chat:<id>` added, which its run has no other way to read. */
+function withChats(prompt: string) {
+  const named = new Set(Array.from(prompt.matchAll(/@chat:([0-9a-f]{8})\b/g), m => m[1]))
+  const answers = [...named].flatMap(id => {
+    const t = tasks.get(id)
+    return t
+      ? [`Chat ${id} (${(t.title ?? t.prompt).split('\n')[0].slice(0, 100)}) last said:\n${output(t).slice(-20_000)}`]
+      : []
+  })
+  return answers.length ? `${prompt}\n\n${answers.join('\n\n')}` : prompt
+}
 // These reach the CLI's command line, so only known values pass; anything else means the default.
 const known = (list: string[], value?: string) => (value && list.includes(value) ? value : undefined)
 /** A catalog model (on `cli`, when given) by its id, and an effort it takes. */
@@ -240,7 +252,7 @@ function picked(model?: string, effort?: string, cli?: Cli) {
   return { model: ok?.id, effort: known(ok?.efforts ?? EFFORTS, effort) }
 }
 const cap = (v: unknown) => (typeof v === 'number' && v > 0 && v < 1e6 ? v : undefined)
-// As many as the chat attaches (5, of up to 10 MB each); anything else is left out.
+// As many files as the chat attaches (5, of up to 10 MB each); anything else is left out.
 const images = (list: unknown): Image[] =>
   Array.isArray(list)
     ? list
@@ -274,7 +286,7 @@ function startTask({ role, ...fields }: StartFields) {
   }
   const state = { ...task, events: [] }
   tasks.set(task.id, state)
-  json(agent, { t: 'task.start', task, token: tokenFor(task) })
+  json(agent, { t: 'task.start', task: { ...task, prompt: withChats(task.prompt) }, token: tokenFor(task) })
   taskChanged(task)
   addPrompt(state, task.prompt)
   return task
@@ -286,20 +298,21 @@ function sendPrompt(task: TaskState, prompt: string, images: Image[] = []) {
   if (!agent || task.status === 'running') return false
   task.status = 'running'
   taskChanged(task)
-  // Kept in the task's folder, so its chat can show them after a reload and they go with the task.
+  // Images are kept in the task's folder, so its chat can show them after a reload and they go with the task; other
+  // files only by name.
   const kept = images.map(({ name }) => {
-    const ext = /\.(png|jpe?g|gif|webp)$/i.exec(name)?.[0].toLowerCase() ?? '.png'
-    return { name, file: `${crypto.randomUUID()}${ext}` }
+    const ext = IMAGE_EXT.exec(name)?.[0].toLowerCase()
+    return { name, file: ext && `${crypto.randomUUID()}${ext}` }
   })
-  if (images.length)
+  if (kept.some(k => k.file))
     persist(async () => {
       const dir = path.join(TASKS, task.id, 'images')
       await mkdir(dir, { recursive: true })
       for (const [i, { file }] of kept.entries())
-        await writeFile(path.join(dir, file), Buffer.from(images[i].data, 'base64'))
+        if (file) await writeFile(path.join(dir, file), Buffer.from(images[i].data, 'base64'))
     })
   addPrompt(task, prompt, kept.length ? kept : undefined)
-  json(agent, { t: 'task.send', task: taskOnly(task), prompt, images, token: tokenFor(task) })
+  json(agent, { t: 'task.send', task: taskOnly(task), prompt: withChats(prompt), images, token: tokenFor(task) })
   return true
 }
 
@@ -627,6 +640,12 @@ agents.on('connection', ws => {
       imageRequests.delete(msg.id)
       const data = typeof msg.data === 'string' ? msg.data : undefined
       return json(asked.client, { t: 'image', id: asked.id, path: asked.path, data })
+    } else if (msg.t === 'files') {
+      const asked = imageRequests.get(msg.id)
+      if (!asked || tasks.get(asked.id)?.machineId !== machine?.id) return
+      imageRequests.delete(msg.id)
+      const files = Array.isArray(msg.files) ? msg.files.filter(f => typeof f === 'string') : []
+      return json(asked.client, { t: 'files', id: asked.id, files })
     } else if (msg.t === 'session.events') {
       const w = watches.get(msg.id)
       if (w?.agent === ws && Array.isArray(msg.events))
@@ -711,11 +730,12 @@ clients.on('connection', ws => {
     if (msg.t === 'task.start') {
       const { machineId, repo, prompt, parentId } = msg
       const title = typeof msg.title === 'string' ? msg.title.slice(0, 100) : undefined
+      const ref = typeof msg.ref === 'string' && msg.ref ? msg.ref.slice(0, 200) : undefined
       const pick = picked(msg.model, msg.effort)
       const machine = machines.get(machineId)
       const over = machine && overBudget(hub, findModel(pick.model), machine)
       if (over) return json(ws, { t: 'notice', text: over })
-      startTask({ machineId, repo, prompt, parentId, title, ...pick })
+      startTask({ machineId, repo, prompt, parentId, title, ref, ...pick })
     } else if (msg.t === 'join') {
       const addresses = Object.values(networkInterfaces())
         .flatMap(list => list ?? [])
@@ -855,6 +875,13 @@ clients.on('connection', ws => {
       const n = nextImage++
       imageRequests.set(n, { client: ws, id, path: asked })
       json(agent, { t: 'image', id: n, task: id, path: asked })
+    } else if (msg.t === 'files') {
+      const task = tasks.get(msg.id)
+      const agent = task && !task.closed && agentSockets.get(task.machineId)
+      if (!agent) return json(ws, { t: 'files', id: msg.id, files: [] })
+      const n = nextImage++
+      imageRequests.set(n, { client: ws, id: task.id, path: '' })
+      json(agent, { t: 'files', id: n, task: task.id })
     } else if (msg.t === 'mcp.list') {
       for (const agent of agentSockets.values()) json(agent, msg)
     } else if (msg.t === 'mcp.add' || msg.t === 'mcp.remove') {
