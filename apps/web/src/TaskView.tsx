@@ -1,37 +1,9 @@
-import type { TaskEvent, TaskState } from '@fleet/protocol'
+import type { TaskState } from '@fleet/protocol'
 import { GitBranch, GitPullRequest } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { Chat } from './Chat'
 import { hub } from './hub'
 import s from './TaskView.module.css'
-
-type Line = { kind: 'text' | 'tool' | 'note' | 'error'; text: string }
-type Block = { type: string; text?: string; name?: string; input?: Record<string, unknown> }
-
-// Show the one argument that identifies a tool call (the command, the file…), not the whole input.
-const summarize = (input: Record<string, unknown> = {}) =>
-  String(input.command ?? input.file_path ?? input.pattern ?? input.url ?? JSON.stringify(input)).slice(0, 200)
-
-/** Turns Claude Code stream-json events into readable lines; tool results and bookkeeping are skipped. */
-function lines(e: TaskEvent): Line[] {
-  if (e.type === 'assistant') {
-    const content = (e.message as { content: Block[] }).content
-    return content.flatMap((b): Line[] =>
-      b.type === 'text' && b.text
-        ? [{ kind: 'text', text: b.text }]
-        : b.type === 'tool_use'
-          ? [{ kind: 'tool', text: `${b.name} ${summarize(b.input)}` }]
-          : [],
-    )
-  }
-  if (e.type === 'system' && e.subtype === 'init') return [{ kind: 'note', text: `Started in ${e.cwd}` }]
-  if (e.type === 'result') {
-    const cost = typeof e.total_cost_usd === 'number' ? ` · $${e.total_cost_usd.toFixed(2)}` : ''
-    return [{ kind: e.is_error ? 'error' : 'note', text: `${e.subtype}${cost}` }]
-  }
-  if (e.type === 'error') return [{ kind: 'error', text: String(e.message) }]
-  if (e.type === 'pr') return [{ kind: 'note', text: `Opened ${e.url}` }]
-  return []
-}
 
 // Colour diff lines by their first character; numbering them gives each a stable key.
 const diffRows = (diff: string) =>
@@ -71,7 +43,7 @@ function Diff({ task, onCreatePr }: { task: TaskState; onCreatePr: () => void })
 }
 
 export function TaskView({ task }: { task: TaskState }) {
-  const [tab, setTab] = useState<'Activity' | 'Diff'>('Activity')
+  const [tab, setTab] = useState<'Chat' | 'Diff'>('Chat')
   return (
     <article className={s.task}>
       <header className={s.header}>
@@ -79,30 +51,26 @@ export function TaskView({ task }: { task: TaskState }) {
           <GitBranch /> fleet/{task.id} · {task.machineId} · {task.status}
         </span>
         <nav className={s.actions}>
-          {(['Activity', 'Diff'] as const).map(t => (
+          {(['Chat', 'Diff'] as const).map(t => (
             <button type="button" key={t} aria-pressed={t === tab} onClick={() => setTab(t)}>
               {t}
             </button>
           ))}
         </nav>
       </header>
-      {tab === 'Diff' && (
-        <Diff
-          task={task}
-          onCreatePr={() => {
-            hub.send({ t: 'task.pr', id: task.id })
-            setTab('Activity')
-          }}
-        />
+      {tab === 'Diff' ? (
+        <div className={s.scroll}>
+          <Diff
+            task={task}
+            onCreatePr={() => {
+              hub.send({ t: 'task.pr', id: task.id })
+              setTab('Chat')
+            }}
+          />
+        </div>
+      ) : (
+        <Chat task={task} />
       )}
-      {tab === 'Activity' &&
-        task.events.flatMap(e =>
-          lines(e).map(l => (
-            <p key={`${e.uuid}${l.text}`} className={s[l.kind]}>
-              {l.text}
-            </p>
-          )),
-        )}
     </article>
   )
 }

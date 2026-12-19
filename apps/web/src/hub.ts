@@ -24,6 +24,12 @@ function connect() {
 }
 connect()
 
+function write(data: string | Uint8Array<ArrayBuffer>) {
+  const open = ws.readyState === WebSocket.OPEN
+  if (open) ws.send(data)
+  return open
+}
+
 const subscribe = <T>(set: Set<T>, l: T) => {
   set.add(l)
   return () => {
@@ -32,8 +38,9 @@ const subscribe = <T>(set: Set<T>, l: T) => {
 }
 
 export const hub = {
-  send: (msg: ClientRequest) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(msg)),
-  sendBytes: (stream: number, data: Uint8Array) => ws.readyState === WebSocket.OPEN && ws.send(frame(stream, data)),
+  /** Returns whether the message was sent (false while reconnecting). */
+  send: (msg: ClientRequest) => write(JSON.stringify(msg)),
+  sendBytes: (stream: number, data: Uint8Array) => write(frame(stream, data)),
   on: (l: Listener) => subscribe(listeners, l),
   onBytes: (l: ByteListener) => subscribe(byteListeners, l),
 }
