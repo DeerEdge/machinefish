@@ -60,7 +60,7 @@ const str = { type: 'string' } as const
 const model = {
   model: {
     ...str,
-    description: `Claude: ${MODELS.claude.join(', ')}. Codex workers: ${MODELS.codex.join(', ')}. Its default when unset.`,
+    description: `Claude: ${MODELS.claude.join(', ')}. Codex workers: ${MODELS.codex.join(', ')}. Unset: yours, on the same agent, else its default.`,
   },
   effort: { ...str, enum: EFFORTS },
 }
@@ -125,7 +125,16 @@ async function startChild(
   const repo = String(args.repo ?? caller.repo)
   const what = `${fields.role === 'orchestrator' ? 'an' : 'a'} ${fields.role} in ${repo}`
   await hub.permit(caller, machineId, `Start ${what}: ${fields.prompt.split('\n')[0].slice(0, 200)}`)
-  const task = hub.start({ ...fields, machineId, repo, parentId: caller.id, model, effort })
+  // Unset, an agent on the same CLI runs like its parent rather than on the CLI's default (often its priciest model).
+  const same = cli === (caller.cli ?? 'claude')
+  const task = hub.start({
+    ...fields,
+    machineId,
+    repo,
+    parentId: caller.id,
+    model: model ?? (same ? caller.model : undefined),
+    effort: effort ?? (same ? caller.effort : undefined),
+  })
   if (!task) throw new Error(`Machine ${machineId} is not connected.`)
   return summary(task)
 }
