@@ -1,0 +1,147 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { MachineState, Task, TaskState } from '@machinefish/protocol'
+
+/** What the tools need from the hub. */
+export type Hub = {
+  machines: Map<string, MachineState>
+  tasks: Map<string, TaskState>
+  start: (fields: Pick<Task, 'machineId' | 'repo' | 'prompt' | 'parentId'>) => Task | undefined
+  send: (task: TaskState, prompt: string) => boolean
+  stop: (task: TaskState) => void
+}
+type Args = Record<string, unknown>
+
+const summary = (t: Task) => ({
+  id: t.id,
+  role: t.role,
+  machine: t.machineId,
+  repo: t.repo,
+  branch: `machinefish/${t.id}`,
+  status: t.status,
+})
+
+/** The run's final answer, or while it runs, the latest thing it said. */
+function output(t: TaskState) {
+  for (const e of t.events.toReversed()) {
+    if (e.type === 'result') return String(e.result ?? '')
+    const content = e.type === 'assistant' ? (e.message as { content?: { type: string; text?: string }[] }).content : []
+    const text = content?.flatMap(c => (c.type === 'text' ? [c.text] : [])).join('\n')
+    if (text) return text
+  }
+  return ''
+}
+
+const str = { type: 'string' } as const
+const tool = (description: string, properties: Args = {}, required: string[] = []) => ({
+  description,
+  inputSchema: { type: 'object', properties, required },
+})
+const tools = {
+  machines: tool('List the machines on this hub with their load and how many agents each is running.'),
+  start_worker: tool(
+    'Start a worker agent on a task. It runs in parallel in its own git worktree and branch, on this machine and repo unless you name others. Returns its id.',
+    {
+      prompt: { ...str, description: 'Everything the worker needs to know; it sees nothing else.' },
+      machine: str,
+      repo: str,
+    },
+    ['prompt'],
+  ),
+  agents: tool('List the workers you started, with their status.'),
+  read: tool("A worker's final answer, or what it last said while it is still running.", { id: str }, ['id']),
+  wait: tool(
+    'Wait until workers finish (all of yours by default), up to a timeout; returns their status and answers.',
+    { ids: { type: 'array', items: str }, timeout_seconds: { type: 'number', description: 'Default 300, max 600.' } },
+  ),
+  send: tool('Send a finished worker a follow-up message; it resumes its conversation.', { id: str, prompt: str }, [
+    'id',
+    'prompt',
+  ]),
+  stop: tool('Stop a running worker.', { id: str }, ['id']),
+}
+
+async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
+  const children = () => [...hub.tasks.values()].filter(t => t.parentId === caller.id)
+  const child = (id: unknown) => {
+    const t = hub.tasks.get(String(id))
+    if (t?.parentId !== caller.id) throw new Error(`No worker ${id} of yours.`)
+    return t
+  }
+  if (name === 'machines')
+    return [...hub.machines.values()].map(m => ({
+      id: m.id,
+      os: m.os,
+      online: m.online,
+      cores: m.cores,
+      cpuPercent: m.cpu.at(-1),
+      memUsedPercent: Math.round(((m.mem.at(-1) ?? 0) / m.memTotal) * 100),
+      runningAgents: [...hub.tasks.values()].filter(t => t.machineId === m.id && t.status === 'running').length,
+    }))
+  if (name === 'start_worker') {
+    const machineId = String(args.machine ?? caller.machineId)
+    const task = hub.start({
+      machineId,
+      repo: String(args.repo ?? caller.repo),
+      prompt: String(args.prompt),
+      parentId: caller.id,
+    })
+    if (!task) throw new Error(`Machine ${machineId} is not connected.`)
+    return summary(task)
+  }
+  if (name === 'agents') return children().map(t => ({ ...summary(t), prompt: t.prompt.slice(0, 200) }))
+  if (name === 'read') {
+    const t = child(args.id)
+    return { ...summary(t), output: output(t) }
+  }
+  if (name === 'wait') {
+    const waitFor = Array.isArray(args.ids) ? args.ids.map(child) : children()
+    const deadline = Date.now() + Math.min(Number(args.timeout_seconds) || 300, 600) * 1000
+    while (waitFor.some(t => t.status === 'running') && Date.now() < deadline)
+      await new Promise(r => setTimeout(r, 1000))
+    return waitFor.map(t => ({ ...summary(t), output: t.status === 'running' ? undefined : output(t) }))
+  }
+  if (name === 'send') {
+    const t = child(args.id)
+    if (!hub.send(t, String(args.prompt))) throw new Error(`Worker ${t.id} is still running or its machine is offline.`)
+    return summary(t)
+  }
+  if (name === 'stop') {
+    hub.stop(child(args.id))
+    return 'Stopping.'
+  }
+  throw new Error(`Unknown tool ${name}.`)
+}
+
+type Request = { id?: number | string; method: string; params?: Args }
+
+async function respond(hub: Hub, caller: TaskState, { method, params = {} }: Request) {
+  if (method === 'initialize')
+    return {
+      protocolVersion: params.protocolVersion,
+      capabilities: { tools: {} },
+      serverInfo: { name: 'machinefish', version: '0.1.0' },
+    }
+  if (method === 'ping') return {}
+  if (method === 'tools/list') return { tools: Object.entries(tools).map(([name, t]) => ({ name, ...t })) }
+  if (method === 'tools/call')
+    try {
+      const result = await call(hub, caller, String(params.name), (params.arguments ?? {}) as Args)
+      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
+    } catch (e) {
+      return { content: [{ type: 'text', text: (e as Error).message }], isError: true }
+    }
+}
+
+/** MCP over plain HTTP (JSON responses, no sessions or streaming), for orchestrators only. */
+export async function serveMcp(hub: Hub, caller: TaskState, req: IncomingMessage, res: ServerResponse) {
+  let body = ''
+  for await (const chunk of req) body += chunk
+  const msg = JSON.parse(body) as Request
+  // Notifications (no id) need no answer.
+  if (msg.id === undefined) return res.writeHead(202).end()
+  const result = await respond(hub, caller, msg)
+  const reply = result ? { result } : { error: { code: -32601, message: `Unknown method ${msg.method}` } }
+  res
+    .writeHead(200, { 'content-type': 'application/json' })
+    .end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, ...reply }))
+}
