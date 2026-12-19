@@ -1,3 +1,4 @@
+import type { AccountCommand } from '@machinefish/protocol'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal as XTerm } from '@xterm/xterm'
@@ -16,8 +17,11 @@ const themeFromTokens = () => ({
   selectionBackground: token('--hover'),
 })
 
-/** A shell on `machineId`, named by `shellKey`: it survives reloads and hub restarts until killed with that key. */
-export function Terminal({ machineId, shellKey, cwd }: { machineId: string; shellKey: string; cwd?: string }) {
+type Props = { machineId: string; shellKey: string; cwd?: string; command?: AccountCommand }
+
+/** A shell on `machineId` (or `command` in place of one), named by `shellKey`: it survives reloads and hub restarts
+ * until killed with that key. */
+export function Terminal({ machineId, shellKey, cwd, command }: Props) {
   const el = useRef<HTMLDivElement>(null)
   const [link, setLink] = useState<string>()
 
@@ -39,9 +43,12 @@ export function Terminal({ machineId, shellKey, cwd }: { machineId: string; shel
     let stream = 0
     // Lost: the hub or the machine went away, so reattach (the agent replays the scrollback) once it's back.
     let lost = false
+    // The command starts once; reattaching must not start it again if it ended while the connection was gone.
+    let run = command
     const open = () => {
       stream = 0
-      hub.send({ t: 'term.open', ref, machineId, key: shellKey, cwd, cols: xterm.cols, rows: xterm.rows })
+      hub.send({ t: 'term.open', ref, machineId, key: shellKey, cwd, command: run, cols: xterm.cols, rows: xterm.rows })
+      run = undefined
     }
     const reattach = () => {
       lost = false
@@ -84,7 +91,7 @@ export function Terminal({ machineId, shellKey, cwd }: { machineId: string; shel
       offMsg()
       xterm.dispose()
     }
-  }, [machineId, shellKey, cwd])
+  }, [machineId, shellKey, cwd, command])
 
   return (
     <>

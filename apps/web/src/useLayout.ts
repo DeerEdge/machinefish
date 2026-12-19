@@ -1,10 +1,14 @@
+import type { AccountCommand } from '@machinefish/protocol'
 import { useEffect, useState } from 'react'
 
-export type Block = { id: string; kind: 'terminal' | 'task'; target: string }
+/** `command`: a terminal that runs a sign-in or sign-out instead of a shell. */
+export type Block = { id: string; kind: 'terminal' | 'task'; target: string; command?: AccountCommand }
 type Column = { id: string; blocks: Block[] }
 
 const MAX_COLUMNS = 3
 
+// A reloaded block reattaches to its shell by key, so it mustn't carry a command to run again.
+const withoutCommands = (key: string, value: unknown) => (key === 'command' ? undefined : value)
 const load = (): Column[] => JSON.parse(localStorage.getItem('layout') ?? '[]')
 
 /** Blocks tiled into columns, Wave-style: new blocks fill columns left to right, then stack in the shortest. */
@@ -13,14 +17,14 @@ export function useLayout() {
   const [focused, setFocused] = useState('')
   const [maximized, setMaximized] = useState('')
 
-  useEffect(() => localStorage.setItem('layout', JSON.stringify(columns)), [columns])
+  useEffect(() => localStorage.setItem('layout', JSON.stringify(columns, withoutCommands)), [columns])
 
-  function open(kind: Block['kind'], target: string) {
+  function open(kind: Block['kind'], target: string, command?: AccountCommand) {
     // A task has one view, so reopening it focuses the existing block; terminals are independent shells.
     const existing = kind === 'task' && columns.flatMap(c => c.blocks).find(b => b.kind === kind && b.target === target)
     setMaximized('')
     if (existing) return setFocused(existing.id)
-    const block = { id: crypto.randomUUID(), kind, target }
+    const block = { id: crypto.randomUUID(), kind, target, command }
     setFocused(block.id)
     setColumns(cs => {
       if (cs.length < MAX_COLUMNS) return [...cs, { id: crypto.randomUUID(), blocks: [block] }]

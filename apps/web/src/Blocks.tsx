@@ -21,7 +21,9 @@ function BlockView({ block, layout, tasks }: Props & { block: Block }) {
     >
       <header className={s.header}>
         {block.kind === 'terminal' ? <SquareTerminal /> : <AgentLogo agent={task?.cli ?? 'claude'} />}
-        <span className={s.title}>{block.kind === 'terminal' ? 'Terminal' : (task?.prompt ?? 'Task')}</span>
+        <span className={s.title}>
+          {block.kind === 'terminal' ? (block.command ?? 'Terminal') : (task?.prompt ?? 'Task')}
+        </span>
         <span className={s.host}>{task?.machineId ?? block.target}</span>
         <button
           type="button"
@@ -45,7 +47,7 @@ function BlockView({ block, layout, tasks }: Props & { block: Block }) {
       </header>
       <div className={s.body}>
         {block.kind === 'terminal' ? (
-          <Terminal machineId={block.target} shellKey={block.id} />
+          <Terminal machineId={block.target} shellKey={block.id} command={block.command} />
         ) : task ? (
           <TaskView task={task} />
         ) : (
