@@ -10,7 +10,8 @@ const SKIPPED = 'machinefish.skippedUpdate'
 export function UpdateNotice() {
   const [update, setUpdate] = useState<Update>()
   const [skipped, setSkipped] = useState(() => localStorage.getItem(SKIPPED))
-  const [state, setState] = useState<'idle' | 'installing' | { error: string }>('idle')
+  // A number is the download's percent; at 100 the app installs and restarts.
+  const [state, setState] = useState<'idle' | number | { error: string }>('idle')
   useEffect(() => {
     const check = () => window.machinefish?.checkUpdate().then(setUpdate, () => {})
     check()
@@ -24,9 +25,13 @@ export function UpdateNotice() {
     setSkipped(update.version)
   }
   const install = () => {
-    setState('installing')
+    setState(0)
+    const off = window.machinefish?.onUpdateProgress(setState)
     // On success the app restarts, so only a failure comes back.
-    window.machinefish?.installUpdate().catch((e: Error) => setState({ error: e.message }))
+    window.machinefish?.installUpdate().catch((e: Error) => {
+      off?.()
+      setState({ error: e.message })
+    })
   }
   return (
     <aside className={s.notice} aria-live="polite">
@@ -37,13 +42,19 @@ export function UpdateNotice() {
           What's new
         </button>
       </p>
+      {typeof state === 'number' && (
+        <>
+          <progress className={s.progress} max={100} value={state} aria-label="Update download" />
+          <p>{state < 100 ? `Downloading… ${state}%` : 'Installing and restarting…'}</p>
+        </>
+      )}
       {typeof state === 'object' && <p className={s.error}>{state.error}</p>}
       <footer>
-        <button type="button" onClick={later}>
+        <button type="button" disabled={typeof state === 'number'} onClick={later}>
           Later
         </button>
-        <button type="button" className={d.primary} disabled={state === 'installing'} onClick={install}>
-          {state === 'installing' ? 'Updating…' : 'Update'}
+        <button type="button" className={d.primary} disabled={typeof state === 'number'} onClick={install}>
+          {typeof state === 'number' ? 'Updating…' : 'Update'}
         </button>
       </footer>
     </aside>

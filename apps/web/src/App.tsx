@@ -26,7 +26,13 @@ function initialTheme(): Theme {
 
 export function App() {
   // Usage opens from the sidebar rather than the header.
-  const [view, setView] = useState<(typeof views)[number] | 'Usage'>('Workspace')
+  type View = (typeof views)[number] | 'Usage'
+  // Restored after a reload or restart, like the layout.
+  const [view, setView] = useState<View>(() => {
+    const saved = localStorage.getItem('view')
+    return [...views, 'Usage' as const].find(v => v === saved) ?? 'Workspace'
+  })
+  useEffect(() => localStorage.setItem('view', view), [view])
   const [theme, setTheme] = useState(initialTheme)
   const { machines, tasks, requests, loaded, settings } = useMachinefish()
   const layout = useLayout()
