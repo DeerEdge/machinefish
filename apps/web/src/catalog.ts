@@ -23,6 +23,13 @@ export const catalog: CatalogItem[] = [
   official('skill-creator', 'Skill Creator', 'Creates, tests and improves your own skills.'),
   official('code-simplifier', 'Code Simplifier', 'Simplifies recently changed code without changing behavior.'),
   official('playwright', 'Playwright', 'Drives a real browser to test and inspect web pages (MCP).'),
+  {
+    id: 'parallel',
+    name: 'Parallel',
+    description: 'Web search, research and page extraction; no account needed for search (MCP).',
+    plugin: 'parallel@anthropic-plugin-directory',
+    needs: 'Parallel sign-in for deep research',
+  },
   official('github', 'GitHub', 'Issues, pull requests and repositories from Claude (MCP).', 'GitHub token'),
   official('security-guidance', 'Security Guidance', 'Warns about risky patterns while Claude edits files.'),
   official('feature-dev', 'Feature Dev', 'Guided feature work: explore, design an architecture, build, review.'),
