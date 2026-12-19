@@ -14,15 +14,18 @@ const baseName = (file: string) => file.split('/').at(-1) ?? file
 /** The task whose chat is showing: the one its images belong to. */
 export const ChatTask = createContext('')
 
-/** The images a tool's result carries, such as a screenshot or an image it read, named after its file if any. */
+/** The images a tool's result carries, such as a screenshot or an image it read, named after its file if any; else a
+ * screenshot it saved and links to, as a browser's tool does when given a file name, if that's in the worktree. */
 export function picturesOf(content: unknown, file: unknown): Picture[] {
   if (!Array.isArray(content)) return []
   const named = typeof file === 'string' && IMAGE_FILE.test(file) && baseName(file)
-  return content.flatMap(part => {
+  const carried = content.flatMap(part => {
     const ext = /^image\/(png|jpeg|gif|webp)$/.exec(part?.source?.media_type)?.[1]
     const ok = ext && part.type === 'image' && part.source.type === 'base64' && typeof part.source.data === 'string'
     return ok ? [{ name: named || `image.${ext}`, data: part.source.data }] : []
   })
+  const saved = content.flatMap(part => [...String(part?.text).matchAll(/\[Screenshot[^\]]*\]\(([^)\s]+)\)/g)])
+  return carried.length ? carried : saved.map(m => atPath(m[1])).filter(p => IMAGE_FILE.test(p.name))
 }
 
 /** An image file in the task's worktree or images folder, named for downloading. */

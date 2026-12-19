@@ -10,13 +10,13 @@ agents with the machinefish tools: start_worker runs each in parallel in its own
 machine or another one, on Claude or on Codex (OpenAI's GPT models), with the model you pick; use wait, read and send \
 to follow up. When the user asks for subagents, workers, agents or work in parallel, that means start_worker (and \
 start_verifier for checks): they run as separate agents the user sees and can open, and they are the only agents you \
-can start. Workers commit to their branches, so you can merge them (git merge machinefish/<id>) into yours. Do small \
-things yourself and review what workers return. When a request has more than one step, however small, first \
-create a task list with TaskCreate, before any other work: one task per goal in plain words ("Fix the login \
-redirect", "Test rigorously", "Bump the release"). Then mark each in_progress with TaskUpdate as you start it and \
-completed when it's done, even when one command does several: the user follows your progress there. Before you \
-finish, commit and run start_verifier on your branch; fix or delegate what it finds until it passes. End with a \
-summary.`
+can start besides your web-fetch agent, which reads web pages. Workers commit to their branches, so you can merge \
+them (git merge machinefish/<id>) into yours. Do small things yourself and review what workers return. When a request \
+has more than one step, however small, first create a task list with TaskCreate, before any other work: one task per \
+goal in plain words ("Fix the login redirect", "Test rigorously", "Bump the release"). Then mark each in_progress \
+with TaskUpdate as you start it and completed when it's done, even when one command does several: the user follows \
+your progress there. Before you finish, commit and run start_verifier on your branch; fix or delegate what it finds \
+until it passes. End with a summary.`
 const WORKER = (commit: string) => `You are a machinefish worker: an orchestrator gave you this task and sees only \
 your final message. Work in your worktree, ${commit}, and end with a short summary of what you did and anything \
 left undone.`
@@ -54,12 +54,13 @@ const STORES = [
  * contains a run's commands, so they run unprompted. They may write the worktree, the repository's git data (to
  * commit) and package stores, not read secrets, and reach any host but this machine's own services (the hub's local
  * UI hands out terminals). */
-const settings = (denyWrite: string[] = []) => [
+const settings = (denyWrite: string[] = [], hooks?: object) => [
   '--setting-sources',
   'project,local',
   '--settings',
   JSON.stringify({
     disableClaudeAiConnectors: true,
+    hooks,
     sandbox: {
       enabled: true,
       autoAllowBashIfSandboxed: true,
@@ -85,6 +86,26 @@ const CHECKS = [
   'Bash(git log:*)',
   'Bash(git show:*)',
 ]
+
+// Reading the web can't change anything here, and commands reach any host anyway, so every role may: verifiers check
+// dependencies and APIs against their docs and advisories. Claude reads a page through its web-fetch agent.
+const WEB = ['WebSearch', 'WebFetch']
+// Claude's own subagents run inside its chat, out of the user's sight: an orchestrator's workers go through
+// start_worker. Only the web-fetch agent, which reads a page for it, may run (Task is the older name of Agent).
+const WEB_FETCH_ONLY = {
+  PreToolUse: [
+    {
+      matcher: 'Agent|Task',
+      hooks: [
+        {
+          type: 'command',
+          command: `grep -Eq '"subagent_type": ?"web-fetch"' || { echo 'Only the web-fetch agent runs here: start \
+workers with start_worker.' >&2; exit 2; }`,
+        },
+      ],
+    },
+  ],
+}
 
 // Headless runs can't approve tools, so orchestrators and workers may use the MCP servers of the plugins the project
 // enables: they were installed for its agents to use. Verifiers keep to their checks.
@@ -118,20 +139,23 @@ export async function roleArgs(task: Task, mcpUrl: string, gitDir: string, token
       '--append-system-prompt',
       VERIFIER,
       '--allowedTools',
+      ...WEB,
       ...CHECKS,
     ]
+  const worker = task.role === 'worker' || !token
   // acceptEdits: file edits in the worktree run unprompted; edits elsewhere need an approval nobody can give.
   const allowed = [
     '--permission-mode',
     'acceptEdits',
-    ...settings(),
+    ...settings([], worker ? undefined : WEB_FETCH_ONLY),
     '--allowedTools',
     'Bash(git add:*)',
     'Bash(git commit:*)',
+    ...WEB,
     ...CHECKS,
     ...(await pluginTools()),
   ]
-  if (task.role === 'worker' || !token)
+  if (worker)
     return [...allowed, '--append-system-prompt', WORKER('commit your changes to your branch with a clear message')]
   // alwaysLoad: its tools come with the prompt rather than behind a tool search, so the agent sees them first.
   const machinefish = { type: 'http', url: mcpUrl, headers: { Authorization: `Bearer ${token}` }, alwaysLoad: true }
@@ -141,11 +165,6 @@ export async function roleArgs(task: Task, mcpUrl: string, gitDir: string, token
     'Bash(git merge:*)',
     // Naming them also turns Claude Code's task list on for models that leave it off.
     ...['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'],
-    // Claude's own subagents run inside its chat, out of the user's sight: workers go through start_worker. Task is
-    // the older name the init event still reports.
-    '--disallowedTools',
-    'Agent',
-    'Task',
     '--append-system-prompt',
     ORCHESTRATOR,
     '--mcp-config',
@@ -211,6 +230,11 @@ export function codexArgs(task: Task, prompt: string, session?: string, images: 
     // Its plan tool, whose steps the chat and the Tasks view show.
     '-c',
     'tools.update_plan.enabled=true',
+    // Off: they take over this computer's screen or the user's own browser, which nobody watching a chat agreed to.
+    '-c',
+    'features.computer_use=false',
+    '-c',
+    'features.browser_use_external=false',
     ...images.flatMap(file => ['-i', file]),
     '--',
   ]
@@ -229,6 +253,9 @@ type CodexItem = {
   status?: string
   changes?: { path: string; kind: string }[]
   items?: { text: string; completed: boolean }[]
+  query?: string
+  action?: { url?: string }
+  results?: { title?: string; url?: string }[]
 }
 
 /** The model a Codex thread's latest turn uses, which its events leave out, from the session log Codex keeps. */
@@ -254,7 +281,7 @@ export function codexEvents(onThread: (id: unknown) => void) {
     type: content.type === 'tool_use' ? 'assistant' : 'user',
     message: { content: [content] },
   })
-  const translate = (e: TaskEvent): TaskEvent | undefined => {
+  const translate = (e: TaskEvent): TaskEvent | TaskEvent[] | undefined => {
     const item = e.item as CodexItem | undefined
     if (e.type === 'thread.started') {
       thread = String(e.thread_id)
@@ -286,11 +313,19 @@ export function codexEvents(onThread: (id: unknown) => void) {
       if (e.type !== 'item.completed') return
       const content = item.aggregated_output ?? item.changes?.map(c => `${c.kind} ${c.path}`).join('\n')
       return tool({ type: 'tool_result', tool_use_id: id, is_error: item.status !== 'completed', content })
+    } else if (item?.type === 'web_search' && e.type === 'item.completed' && (item.query || item.action?.url)) {
+      // A search or a page it opened, as Claude's WebSearch or WebFetch, with the links found as Claude lists them.
+      const id = `${runId}-${item.id}`
+      const url = item.action?.url
+      const call = url ? { name: 'WebFetch', input: { url } } : { name: 'WebSearch', input: { query: item.query } }
+      const links = (item.results ?? []).filter(r => r?.url).map(({ title, url }) => ({ title, url }))
+      const content = links.length ? `Links: ${JSON.stringify(links)}` : `Opened ${url ?? item.query}`
+      return [tool({ type: 'tool_use', id, ...call }), tool({ type: 'tool_result', tool_use_id: id, content })]
     }
   }
   // By a turn's first item, Codex has logged the model it uses; it's named like Claude's, in an init event.
   return (e: TaskEvent) => {
-    const events = [translate(e)]
+    const events = [translate(e)].flat()
     if (turn && e.type.startsWith('item.')) {
       turn = false
       const model = turnModel(thread)

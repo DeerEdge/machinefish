@@ -3,7 +3,7 @@ import { ArrowUp, Mic, Square, X } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { type Content, contentOf, count, describe, MCP, textOf } from './activity'
+import { type Content, contentOf, count, describe, MCP, SUBAGENTS, textOf } from './activity'
 import s from './Chat.module.css'
 import { atPath, ChatTask, mentioned, type Picture, Pictures, picturesOf, Thumb } from './ChatImage'
 import { DictationOff } from './DictationOff'
@@ -28,11 +28,9 @@ const READ_ONLY = new Map<string, Phrase>([
   ['Grep', SEARCH],
   ['Glob', SEARCH],
   ['LS', ['listed', 'folder', 'folders']],
-  ['WebFetch', ['fetched', 'URL', 'URLs']],
-  ['WebSearch', ['ran', 'web search', 'web searches']],
 ])
 const isReadOnly = (t: Tool) => READ_ONLY.has(t.block.name ?? '')
-const SUBAGENTS = new Set(['Task', 'Agent'])
+const WEB = new Set(['WebSearch', 'WebFetch'])
 // The goal list above the composer shows what these calls amount to.
 const TODOS = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'])
 const OUTPUT_LINES = 20
@@ -85,6 +83,30 @@ function workers(text: string) {
   }
 }
 
+// A web search lists what it found as `Links: [{title, url}…]` ahead of its summary (Codex's too, as the agent
+// translates them); as markdown, they're links to open.
+const LINKS = /^Links: (\[.*\])$/m
+function linksOf(text: string): { title?: unknown; url: string }[] | undefined {
+  try {
+    const links = JSON.parse(LINKS.exec(text)?.[1] ?? '')
+    return Array.isArray(links) ? links.filter(l => typeof l?.url === 'string') : undefined
+  } catch {
+    return undefined
+  }
+}
+// A page's title stays one plain link: on one line, its punctuation escaped so none of it reads as markdown.
+const markdownLinks = (text: string) =>
+  text.replace(LINKS, () =>
+    (linksOf(text) ?? [])
+      .map(l => {
+        const title = String(l.title || l.url)
+          .replace(/\s+/g, ' ')
+          .replace(/[!-/:-@[-`{-~]/g, '\\$&')
+        return `- [${title}](<${l.url.replace(/[<>\s]/g, encodeURIComponent)}>)`
+      })
+      .join('\n'),
+  )
+
 const toolCount = (rows: Row[]): number => rows.reduce((n, r) => n + (r.kind === 'group' ? r.tools.length : 0), 0)
 
 // What a finished call amounted to, in a few characters.
@@ -92,7 +114,11 @@ function outcome({ block, result, steps }: Tool) {
   if (SUBAGENTS.has(block.name ?? '')) return count(toolCount(steps), 'tool use')
   if (!result) return ''
   const { text, error } = result
+  // Not allowed: by the run's permissions, which nobody can grant mid-run, or by its hook.
+  if (error && /requested permissions to use|^PreToolUse:\S+ hook error/.test(text)) return 'not allowed'
   if (error) return /Exit code (\d+)/.exec(text)?.[0].replace('Exit code', 'exit') ?? text.split('\n')[0]
+  const links = WEB.has(block.name ?? '') && linksOf(text)
+  if (links) return count(links.length, 'result')
   const ids = block.name?.startsWith(MCP) && workers(text)
   if (ids) return ids
   const input = block.input ?? {}
@@ -102,7 +128,11 @@ function outcome({ block, result, steps }: Tool) {
     return `+${sum('new_string')} −${sum('old_string')}`
   }
   if (/^No (matches|files) found/.test(text)) return 'no matches'
-  return /^Found (\d+ \w+)/.exec(text)?.[1] ?? count(lineCount(text), block.name === 'Glob' ? 'file' : 'line')
+  return (
+    /^Fetched \S+ .*?\(HTTP (\d+[^,)]*)/.exec(text)?.[1] ??
+    /^Found (\d+ \w+)/.exec(text)?.[1] ??
+    count(lineCount(text), block.name === 'Glob' ? 'file' : 'line')
+  )
 }
 
 const statusOf = (tools: Tool[], running: boolean) =>
@@ -219,7 +249,16 @@ function ToolStep({ tool, running }: { tool: Tool; running: boolean }) {
       ) : (
         <pre>{JSON.stringify(block.input, null, 2)}</pre>
       )}
-      {result && <pre className={result.error ? s.failed : undefined}>{truncate(result.text)}</pre>}
+      {result &&
+        (WEB.has(block.name ?? '') && !result.error ? (
+          <div className={s.text}>
+            <Markdown remarkPlugins={GFM} components={MARKDOWN}>
+              {markdownLinks(result.text)}
+            </Markdown>
+          </div>
+        ) : (
+          <pre className={result.error ? s.failed : undefined}>{truncate(result.text)}</pre>
+        ))}
     </Step>
   )
 }

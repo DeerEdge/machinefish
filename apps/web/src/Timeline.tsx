@@ -7,13 +7,15 @@ import {
   GitMerge,
   GitPullRequest,
   MessageSquare,
+  Monitor,
+  MonitorX,
   Play,
   ShieldCheck,
   ShieldX,
   X,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { type Content, contentOf, firstLine, textOf } from './activity'
+import { COMPUTER, type Content, contentOf, describe, firstLine, textOf } from './activity'
 import s from './Timeline.module.css'
 
 const KINDS = {
@@ -26,6 +28,8 @@ const KINDS = {
   pr: [GitPullRequest, 'Opened'],
   pass: [ShieldCheck, 'Verifier passed'],
   fail: [ShieldX, 'Verifier failed'],
+  computer: [Monitor, 'Used the computer'],
+  denied: [MonitorX, 'Computer use not allowed'],
 } as const
 type Item = { key: string; kind: keyof typeof KINDS; detail: string; at: number; task: TaskState; url?: string }
 
@@ -47,16 +51,20 @@ const mergedRef = (command: string) =>
     .split(/\s+/)
     .find(arg => /^[\w./-]+$/.test(arg) && !arg.startsWith('-'))
 
-/** The milestones in one task's events: runs starting and ending, commits, merges, pull requests and verdicts. */
+/** The milestones in one task's events: runs starting and ending, commits, merges, pull requests, verdicts, and each
+ * run's first use of the user's screen (or attempt at it). */
 function milestones(task: TaskState) {
   const items: Item[] = []
   const calls = new Map<string, Content>()
   let prompts = 0
+  let screen = false
   for (const e of task.events) {
     const add = (kind: Item['kind'], detail: string, key = '', url?: string) =>
       items.push({ key: `${task.id}${e.uuid}${key}`, kind, detail, at: timeOf(e), task, url })
-    if (e.type === 'prompt') add(prompts++ ? 'followUp' : 'started', firstLine(e.text))
-    else if (e.type === 'error') add('failed', firstLine(e.message))
+    if (e.type === 'prompt') {
+      add(prompts++ ? 'followUp' : 'started', firstLine(e.text))
+      screen = false
+    } else if (e.type === 'error') add('failed', firstLine(e.message))
     else if (e.type === 'pr') add('pr', String(e.url).replace(/^.*\/pull\//, 'PR #'), '', String(e.url))
     else if (e.type === 'result') {
       const verdict = task.role === 'verifier' ? VERDICT.exec(String(e.result))?.[1] : undefined
@@ -65,8 +73,13 @@ function milestones(task: TaskState) {
     }
     for (const c of contentOf(e)) {
       if (c.type === 'tool_use' && c.id) calls.set(c.id, c)
-      const call = c.type === 'tool_result' && !c.is_error ? calls.get(c.tool_use_id ?? '') : undefined
-      const command = call?.name === 'Bash' ? String(call.input?.command ?? '') : ''
+      const used = c.type === 'tool_result' ? calls.get(c.tool_use_id ?? '') : undefined
+      if (used && COMPUTER.test(used.name ?? '') && !screen) {
+        screen = true
+        const { name, arg } = describe(used)
+        add(c.is_error ? 'denied' : 'computer', `${name} ${arg}`.trim(), `${c.tool_use_id}c`)
+      }
+      const command = used?.name === 'Bash' && !c.is_error ? String(used.input?.command ?? '') : ''
       if (/\bgit\s+commit\b/.test(command)) {
         const commits = [...textOf(c.content).matchAll(COMMITTED)].map(([, sha, subject]) => `${sha} ${subject}`)
         if (!commits.length) commits.push(MESSAGE.exec(command)?.[2] ?? '')

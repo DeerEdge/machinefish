@@ -97,8 +97,12 @@
   color: var(--success);
 }
 
-.item :is(.failed, .fail) {
+.item :is(.failed, .fail, .denied) {
   color: var(--danger);
+}
+
+.item .computer {
+  color: var(--warning);
 }
 
 .item :is(.commit, .merge, .pr) {
