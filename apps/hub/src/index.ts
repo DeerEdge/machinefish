@@ -275,7 +275,8 @@ agents.on('connection', ws => {
       if (s) json(s.client, msg)
       return
     } else if (msg.t === 'config') {
-      if (machine) {
+      // Agents are trusted but not their messages: a malformed one mustn't throw out of the handler and stop the hub.
+      if (machine && Array.isArray(msg.config?.plugins) && msg.config.plugins.every(p => typeof p === 'string')) {
         configs.set(machine.id, msg.config)
         machine.plugins = msg.config.plugins
       }
@@ -364,8 +365,9 @@ clients.on('connection', ws => {
       const fail = (error: string) => broadcast({ t: 'plugin.result', machineId: machineId ?? '', plugin, repo, error })
       // test() coerces its argument, so a crafted non-string could pass without the type check.
       if (typeof plugin !== 'string' || !PLUGIN_ID.test(plugin)) return fail('not a plugin id (name@marketplace)')
+      if (repo !== undefined && (typeof repo !== 'string' || !repo)) return fail('repo must be a non-empty path')
       // A repo path only means something on one machine.
-      if (repo !== undefined && (typeof repo !== 'string' || !repo || !machineId)) return fail('a repo needs a machine')
+      if (repo !== undefined && !machineId) return fail('a repo needs a machine')
       const agent = machineId && agentSockets.get(machineId)
       if (machineId && !agent) return fail('machine is offline')
       for (const target of agent ? [agent] : agentSockets.values()) json(target, { t: 'plugin.install', plugin, repo })

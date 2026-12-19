@@ -214,7 +214,9 @@ function shellDir(dir = '') {
 }
 
 const run = (cmd: string, args: string[], cwd?: string, timeout?: number) =>
-  promisify(execFile)(cmd, args, { cwd, timeout, maxBuffer: 64 << 20 }).then(r => r.stdout.trim())
+  promisify(execFile)(cmd, args, { cwd, timeout, killSignal: 'SIGKILL', maxBuffer: 64 << 20 }).then(r =>
+    r.stdout.trim(),
+  )
 const errorText = (e: unknown) => String((e as { stderr?: string }).stderr || e).trim()
 const MAX_DIFF = 2 << 20
 const opening = new Set<string>()
@@ -420,7 +422,7 @@ async function readConfig(): Promise<Config> {
   const plugins = (await list(['plugin', 'list']))
     .filter(p => !p.scope || p.scope === 'user')
     .map(p => p.id)
-    .filter(id => id.split('@')[1] in marketplaces)
+    .filter(id => Object.hasOwn(marketplaces, id.split('@')[1]))
   const skills: Record<string, string> = {}
   for (const f of await readdir(SKILLS, { recursive: true, withFileTypes: true }).catch(() => [])) {
     const file = path.join(f.parentPath, f.name)
@@ -452,7 +454,7 @@ async function applyConfig(shared: Config) {
   }
   // Other machines' configs reach the command line, so nothing in them may pass as a flag.
   for (const [name, source] of Object.entries(shared.marketplaces))
-    if (!(name in mine.marketplaces) && !String(source).startsWith('-'))
+    if (!Object.hasOwn(mine.marketplaces, name) && !String(source).startsWith('-'))
       await step(`marketplace ${name}`, ['plugin', 'marketplace', 'add', source])
   // User scope: synced plugins are there for every project, as skills should be. Plugins whose marketplace declares a
   // command to run need it accepted, which is left to the user (the install fails and is logged).
