@@ -39,6 +39,20 @@ export type MachineState = MachineInfo & {
   plugins?: string[]
   usage?: Usage
   accounts?: Accounts
+  sessions?: TerminalSession[]
+}
+
+/** A Claude Code session running in one of the machine's terminals (`key`), as its own session files describe it. */
+export type TerminalSession = {
+  key: string
+  cli: Cli
+  name: string
+  /** As Claude Code reports it: `busy`, `idle`, … */
+  status: string
+  sessionId: string
+  cwd: string
+  /** Its subagents and, as `job`s, its background commands: running first, then the latest finished. */
+  workers: { id: string; description: string; status: 'running' | 'done'; job?: true }[]
 }
 
 /** A plan limit window (`5h`, `7d`, …) as the tool last reported it; `resetsAt` in ms since the epoch. */
@@ -143,6 +157,8 @@ export type AgentMessage =
   | { t: 'usage'; usage: Usage }
   | { t: 'accounts'; accounts: Accounts }
   | { t: 'plugins.directory'; plugins: DirectoryEntry[] }
+  /** Sent when they change and on connecting. */
+  | { t: 'terminal.sessions'; sessions: TerminalSession[] }
 
 /** A plugin the machine's marketplaces offer: `name@marketplace`, a short description, installs where known, and
  * whether it provides MCP servers or skills, where known. */
