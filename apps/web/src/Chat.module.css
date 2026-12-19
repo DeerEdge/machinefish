@@ -9,7 +9,7 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-1);
   padding: 0 var(--space-5) var(--space-4);
   overflow: auto;
 }
@@ -44,64 +44,110 @@
   color: var(--raised);
 }
 
-.chat p {
+.messages p {
   margin: 0;
   white-space: pre-wrap;
 }
 
-.user {
-  align-self: flex-end;
-  max-width: 80%;
+.prompt {
+  margin-top: var(--space-3);
   padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   background: var(--hover);
+  font-family: var(--font-mono);
+}
+
+.prompt::before {
+  content: "> ";
+  color: var(--muted);
 }
 
 .text {
+  padding: var(--space-2) 0;
   line-height: 1.55;
 }
 
-.tool {
-  border-radius: var(--radius-md);
+.step {
   color: var(--muted);
-  font-size: var(--text-sm);
+  font: var(--text-sm) var(--font-mono);
 }
 
-.tool summary {
+.step summary {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   cursor: pointer;
   list-style: none;
 }
 
-.tool summary:hover,
-.tool[open] summary {
+.step summary:hover,
+.step[open] > summary {
   background: var(--hover);
 }
 
-.tool b {
+.step b {
+  flex: none;
   color: var(--text);
   font-weight: 500;
 }
 
 .arg {
   overflow: hidden;
-  font-family: var(--font-mono);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.tool summary svg:last-child {
+.outcome {
   flex: none;
+  max-width: 40%;
   margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.tool pre {
+.dot {
+  flex: none;
+  width: var(--swatch);
+  height: var(--swatch);
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.dot[data-status="ok"] {
+  background: var(--success);
+}
+
+.dot[data-status="error"] {
+  background: var(--danger);
+}
+
+.dot[data-status="running"] {
+  background: var(--info);
+  animation: pulse 1s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+/* Indented under its row, like a subagent's own transcript. */
+.detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-1) 0 var(--space-2) var(--space-3);
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--hover);
+}
+
+.detail pre {
   max-height: 320px;
-  margin: var(--space-2) 0 0 var(--space-5);
+  margin: 0;
   overflow: auto;
   font: var(--text-xs) / 1.5 var(--font-mono);
   white-space: pre-wrap;
@@ -109,16 +155,6 @@
 
 .failed {
   color: var(--danger);
-}
-
-.spin {
-  animation: spin 1s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(1turn);
-  }
 }
 
 .note {
