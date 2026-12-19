@@ -1,0 +1,104 @@
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: var(--space-2) 0;
+}
+
+.row:empty {
+  display: none;
+}
+
+.mine {
+  justify-content: flex-end;
+}
+
+.thumb {
+  position: relative;
+  display: inline-flex;
+  vertical-align: top;
+}
+
+.thumb > button {
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--hover);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+
+/* Bounded both ways, keeping its shape. */
+.thumb img {
+  display: block;
+  max-width: var(--image-preview);
+  max-height: var(--image-preview);
+}
+
+.save {
+  display: inline-flex;
+  padding: var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  color: var(--text);
+}
+
+.save:hover {
+  background: var(--hover);
+}
+
+.thumb .save {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+}
+
+.viewer {
+  max-width: calc(100vw - 2 * var(--space-6));
+  max-height: calc(100vh - 2 * var(--space-6));
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-lg);
+  background: var(--raised);
+  color: var(--text);
+}
+
+/* Fit to the window, keeping its shape. */
+.viewer[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.viewer::backdrop {
+  background: color-mix(in srgb, var(--bg) 80%, transparent);
+}
+
+.viewer header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--raised);
+  font: var(--text-sm) var(--font-mono);
+}
+
+.viewer header span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewer header button {
+  padding: var(--space-1);
+}
+
+.viewer header button:hover {
+  background: var(--hover);
+}
+
+.viewer img {
+  min-height: 0;
+  max-width: 100%;
+  object-fit: contain;
+}

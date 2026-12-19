@@ -166,6 +166,7 @@ function detach(stream: number) {
 const WORKTREES = path.join(os.homedir(), '.machinefish', 'worktrees')
 // Images sent with a chat message, per task; outside the worktree so they aren't committed.
 const IMAGES = path.join(os.homedir(), '.machinefish', 'images')
+const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i
 let hub: WebSocket | undefined
 // Tasks outlive a hub connection, so they report through whichever socket is current.
 const send = (msg: AgentMessage) => hub?.readyState === WebSocket.OPEN && hub.send(JSON.stringify(msg))
@@ -568,7 +569,7 @@ async function saveImages(id: string, images: Image[] = []) {
   await mkdir(dir, { recursive: true })
   return Promise.all(
     images.slice(0, 5).map(async ({ name, data }, i) => {
-      const file = path.join(dir, `${Date.now()}-${i}${/\.(png|jpe?g|gif|webp)$/i.exec(name)?.[0] ?? '.png'}`)
+      const file = path.join(dir, `${Date.now()}-${i}${IMAGE_FILE.exec(name)?.[0] ?? '.png'}`)
       await writeFile(file, Buffer.from(data, 'base64'))
       return file
     }),
@@ -591,6 +592,19 @@ async function continueTask(task: Task, prompt: string, token?: string, images?:
 
 // The hub's ids name folders and branches here, so only its own shape passes.
 const TASK_ID = /^[0-9a-f]{8}$/
+
+const MAX_IMAGE = 10e6
+/** An image file its chat may show: one in the task's worktree or images folder, after resolving links so none leads
+ * elsewhere; relative paths are the worktree's. */
+async function readImage(id: string, asked: string) {
+  if (!TASK_ID.test(id) || !IMAGE_FILE.test(asked)) return
+  const dir = path.join(WORKTREES, id)
+  const file = await realpath(path.resolve(dir, expandHome(asked)))
+  const roots = await Promise.all([dir, path.join(IMAGES, id)].map(d => realpath(d).catch(() => '')))
+  if (!IMAGE_FILE.test(file) || !roots.some(root => root && file.startsWith(root + path.sep))) return
+  const info = await stat(file)
+  if (info.isFile() && info.size <= MAX_IMAGE) return (await readFile(file)).toString('base64')
+}
 
 /** Removes a finished task's worktree, committing what it left uncommitted, then its branch if that is merged into
  * the repo's HEAD or its parent's branch; returns whether the branch was kept, so no work is lost. */
@@ -898,7 +912,11 @@ function connect(attempt = 0) {
     else if (msg.t === 'folder') {
       if (typeof msg.path !== 'string') return send({ t: 'folder', id: msg.id })
       readFolder(msg.path).then(folder => send({ t: 'folder', id: msg.id, folder }))
-    } else if (msg.t === 'task.start') runTask(msg.task, msg.token)
+    } else if (msg.t === 'image')
+      readImage(msg.task, String(msg.path))
+        .catch(() => undefined)
+        .then(data => send({ t: 'image', id: msg.id, data }))
+    else if (msg.t === 'task.start') runTask(msg.task, msg.token)
     else if (msg.t === 'task.send') continueTask(msg.task, msg.prompt, msg.token, msg.images)
     else if (msg.t === 'task.stop') children.get(msg.id)?.kill()
     else if (msg.t === 'task.pr') openPr(msg.task)

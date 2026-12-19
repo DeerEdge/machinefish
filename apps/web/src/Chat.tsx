@@ -5,16 +5,18 @@ import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { type Content, contentOf, count, describe, MCP, textOf } from './activity'
 import s from './Chat.module.css'
+import { atPath, ChatTask, mentioned, type Picture, Pictures, picturesOf, Thumb } from './ChatImage'
 import { useDictation } from './dictation'
 import { hub } from './hub'
 import { ModelOptions } from './ModelOptions'
 import { STARTS, Subagent } from './Subagent'
 
-type Result = { text: string; error: boolean }
+type Result = { text: string; error: boolean; content: Content['content'] }
 type Tool = { block: Content; result?: Result; steps: Row[] }
 type Row =
   | { kind: 'prompt' | 'text' | 'note' | 'error'; key: string; text: string }
   | { kind: 'group'; key: string; tools: Tool[] }
+  | { kind: 'images'; key: string; images: Picture[]; mine?: boolean }
 
 // Runs of these collapse into one row, since each on its own says little.
 type Phrase = [verb: string, one: string, many: string]
@@ -31,16 +33,19 @@ const isReadOnly = (t: Tool) => READ_ONLY.has(t.block.name ?? '')
 const SUBAGENTS = new Set(['Task', 'Agent'])
 const OUTPUT_LINES = 20
 
-// Agent output is untrusted: react-markdown never renders raw HTML, links open outside the app, and images become
-// links so a reply can't make the app fetch a URL on its own.
+// Agent output is untrusted: react-markdown never renders raw HTML, links open outside the app, and images of a URL
+// become links so a reply can't make the app fetch one on its own; an image's path is asked of the task's machine.
 const GFM = [remarkGfm]
 const MARKDOWN: Components = {
   a: ({ node: _, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
-  img: ({ src, alt }) => (
-    <a href={String(src)} target="_blank" rel="noreferrer">
-      {alt || String(src)}
-    </a>
-  ),
+  img: ({ src, alt }) =>
+    /^([a-z][\w+.-]*:|\/\/)/i.test(String(src)) ? (
+      <a href={String(src)} target="_blank" rel="noreferrer">
+        {alt || String(src)}
+      </a>
+    ) : (
+      <Thumb picture={atPath(String(src))} />
+    ),
   code: ({ node: _, className, children, ...props }) => {
     const lang = /language-(\S+)/.exec(className ?? '')?.[1]
     return (
@@ -117,7 +122,7 @@ function transcript(events: TaskEvent[]) {
   for (const e of events) {
     for (const c of contentOf(e))
       if (c.type === 'tool_result' && c.tool_use_id)
-        results.set(c.tool_use_id, { text: textOf(c.content), error: !!c.is_error })
+        results.set(c.tool_use_id, { text: textOf(c.content), error: !!c.is_error, content: c.content })
     const parent = e.parent_tool_use_id ?? null
     if (!byParent.has(parent)) byParent.set(parent, [])
     byParent.get(parent)?.push(e)
@@ -127,8 +132,12 @@ function transcript(events: TaskEvent[]) {
     const out: Row[] = []
     for (const e of list) {
       const key = String(e.uuid)
-      if (e.type === 'prompt') out.push({ kind: 'prompt', key, text: String(e.text) })
-      else if (e.type === 'error') out.push({ kind: 'error', key, text: String(e.message) })
+      if (e.type === 'prompt') {
+        if (e.text) out.push({ kind: 'prompt', key, text: String(e.text) })
+        const sent = Array.isArray(e.images) ? e.images : []
+        const images = sent.map(i => ({ name: String(i?.name), path: String(i?.file), sent: true }))
+        if (images.length) out.push({ kind: 'images', key: `${key}images`, images, mine: true })
+      } else if (e.type === 'error') out.push({ kind: 'error', key, text: String(e.message) })
       else if (e.type === 'pr') out.push({ kind: 'note', key, text: `Opened ${e.url}` })
       else if (e.type === 'closed') out.push({ kind: 'note', key, text: String(e.text) })
       // One key for all of a reply's partials, so each just updates the row.
@@ -147,7 +156,11 @@ function transcript(events: TaskEvent[]) {
         out.push({ kind: e.is_error ? 'error' : 'note', key, text })
       } else if (e.type === 'assistant')
         for (const [i, c] of contentOf(e).entries()) {
-          if (c.type === 'text' && c.text) out.push({ kind: 'text', key: `${key}${i}`, text: c.text })
+          if (c.type === 'text' && c.text) {
+            out.push({ kind: 'text', key: `${key}${i}`, text: c.text })
+            const named = mentioned(c.text)
+            if (named.length) out.push({ kind: 'images', key: `${key}${i}images`, images: named })
+          }
           if (c.type !== 'tool_use') continue
           const id = c.id ?? ''
           const tool = {
@@ -158,6 +171,9 @@ function transcript(events: TaskEvent[]) {
           const last = out.at(-1)
           if (last?.kind === 'group' && isReadOnly(tool) && last.tools.every(isReadOnly)) last.tools.push(tool)
           else out.push({ kind: 'group', key: id, tools: [tool] })
+          // Shown, not tucked into the call's details: a screenshot is usually what the call was for.
+          const images = picturesOf(tool.result?.content, c.input?.file_path)
+          if (images.length) out.push({ kind: 'images', key: `${id}images`, images })
         }
     }
     return out
@@ -212,6 +228,8 @@ function Rows({ rows, running }: { rows: Row[]; running: boolean }) {
           {r.text}
         </Markdown>
       </div>
+    ) : r.kind === 'images' ? (
+      <Pictures key={r.key} list={r.images} mine={r.mine} />
     ) : r.kind !== 'group' ? (
       <p key={r.key} className={s[r.kind]}>
         {r.text}
@@ -354,7 +372,7 @@ function Composer({ task, focus }: { task: TaskState; focus: boolean }) {
           className={s.send}
           aria-label={running ? 'Stop' : 'Send'}
           title={running ? 'Stop the agent' : 'Send (Enter)'}
-          disabled={!running && !text.trim()}
+          disabled={!running && !text.trim() && !images.length}
         >
           {running ? <Square /> : <ArrowUp />}
         </button>
@@ -385,7 +403,9 @@ export function Chat({ task, focus }: { task: TaskState; focus: boolean }) {
           follow.current = list.scrollHeight - list.scrollTop - list.clientHeight < 120
         }}
       >
-        <Rows rows={rows} running={task.status === 'running'} />
+        <ChatTask value={task.id}>
+          <Rows rows={rows} running={task.status === 'running'} />
+        </ChatTask>
         {task.status === 'running' && !live?.text && (
           <p className={s.working} aria-live="polite">
             <i className={s.dot} data-status="running" /> {live?.thinking ? 'Thinking…' : 'Working…'}

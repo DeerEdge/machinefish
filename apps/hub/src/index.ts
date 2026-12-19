@@ -42,6 +42,9 @@ const directoryRequests = new Set<WebSocket>()
 // Folder lookups for the start form, by the hub's id: who asked, about which machine and path.
 const folderRequests = new Map<number, { client: WebSocket; machineId: string; path: string }>()
 let nextFolder = 1
+// Images a chat asked a machine for, by the hub's id likewise.
+const imageRequests = new Map<number, { client: WebSocket; id: string; path: string }>()
+let nextImage = 1
 
 const agents = new WebSocketServer({ noServer: true })
 const clients = new WebSocketServer({ noServer: true })
@@ -143,7 +146,10 @@ function runEnded(task: TaskState, ok: boolean) {
   taskChanged(task)
 }
 // The agent's stream has only Claude's side of the conversation.
-const addPrompt = (task: TaskState, text: string) => addEvent(task, { type: 'prompt', text, uuid: crypto.randomUUID() })
+const addPrompt = (task: TaskState, text: string, images?: { name: string; file: string }[]) =>
+  addEvent(task, { type: 'prompt', text, images, uuid: crypto.randomUUID() })
+// The images the hub keeps from prompts, by names of its own making, so a chat can ask for nothing else.
+const KEPT_IMAGE = /^[\w-]+\.(png|jpe?g|gif|webp)$/
 // These reach the CLI's command line, so only known values pass; anything else means the default.
 const known = (list: string[], value?: string) => (value && list.includes(value) ? value : undefined)
 // As many as the chat attaches (5, of up to 10 MB each); anything else is left out.
@@ -186,7 +192,19 @@ function sendPrompt(task: TaskState, prompt: string, images: Image[] = []) {
   if (!agent || task.status === 'running') return false
   task.status = 'running'
   taskChanged(task)
-  addPrompt(task, [prompt, ...images.map(i => `🖼 ${i.name}`)].filter(Boolean).join('\n'))
+  // Kept in the task's folder, so its chat can show them after a reload and they go with the task.
+  const kept = images.map(({ name }) => {
+    const ext = /\.(png|jpe?g|gif|webp)$/i.exec(name)?.[0].toLowerCase() ?? '.png'
+    return { name, file: `${crypto.randomUUID()}${ext}` }
+  })
+  if (images.length)
+    persist(async () => {
+      const dir = path.join(TASKS, task.id, 'images')
+      await mkdir(dir, { recursive: true })
+      for (const [i, { file }] of kept.entries())
+        await writeFile(path.join(dir, file), Buffer.from(images[i].data, 'base64'))
+    })
+  addPrompt(task, prompt, kept.length ? kept : undefined)
   json(agent, { t: 'task.send', task: taskOnly(task), prompt, images, token: tokenOf(task.id) })
   return true
 }
@@ -420,6 +438,12 @@ agents.on('connection', ws => {
         path: asked.path,
         folder: valid ? folder : undefined,
       })
+    } else if (msg.t === 'image') {
+      const asked = imageRequests.get(msg.id)
+      if (!asked || tasks.get(asked.id)?.machineId !== machine?.id) return
+      imageRequests.delete(msg.id)
+      const data = typeof msg.data === 'string' ? msg.data : undefined
+      return json(asked.client, { t: 'image', id: asked.id, path: asked.path, data })
     } else if (msg.t === 'term.exit') {
       const s = streams.get(msg.stream)
       streams.delete(msg.stream)
@@ -573,6 +597,26 @@ clients.on('connection', ws => {
       const id = nextFolder++
       folderRequests.set(id, { client: ws, machineId, path: asked })
       json(agent, { t: 'folder', id, path: asked })
+    } else if (msg.t === 'image') {
+      const { id, path: asked, sent } = msg
+      const task = tasks.get(id)
+      const answer = (data?: string) => json(ws, { t: 'image', id, path: asked, sent, data })
+      if (!task || typeof asked !== 'string') return answer()
+      // After any save still queued, such as the prompt's that just named it.
+      if (sent)
+        return KEPT_IMAGE.test(asked)
+          ? disk
+              .then(() => readFile(path.join(TASKS, id, 'images', asked)))
+              .then(
+                b => answer(b.toString('base64')),
+                () => answer(),
+              )
+          : answer()
+      const agent = agentSockets.get(task.machineId)
+      if (!agent || asked.length > 4096) return answer()
+      const n = nextImage++
+      imageRequests.set(n, { client: ws, id, path: asked })
+      json(agent, { t: 'image', id: n, task: id, path: asked })
     } else if (msg.t === 'plugins.directory') {
       if (directory) return json(ws, { t: 'plugins.directory', plugins: directory })
       directoryRequests.add(ws)
@@ -589,6 +633,7 @@ clients.on('connection', ws => {
     endStreams(s => s.client === ws, 'agent')
     directoryRequests.delete(ws)
     for (const [id, r] of folderRequests) if (r.client === ws) folderRequests.delete(id)
+    for (const [id, r] of imageRequests) if (r.client === ws) imageRequests.delete(id)
   })
 })
 
