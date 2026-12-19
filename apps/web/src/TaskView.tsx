@@ -49,7 +49,7 @@ const RAW_EVENTS = 500
 function TaskTerminal({ task }: { task: TaskState }) {
   return (
     <div className={s.split}>
-      <Terminal machineId={task.machineId} cwd={`~/.machinefish/worktrees/${task.id}`} />
+      <Terminal machineId={task.machineId} shellKey={task.id} cwd={`~/.machinefish/worktrees/${task.id}`} />
       {/* column-reverse starts scrolled to the bottom and stays there as lines arrive */}
       <div className={s.events}>
         <pre>

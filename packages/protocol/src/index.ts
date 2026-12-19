@@ -82,9 +82,12 @@ export type AgentMessage =
 
 /** Hub → agent. Stream ids are assigned by the hub and unique across machines. */
 export type HubMessage =
-  | ({ t: 'term.open'; stream: number; cwd?: string } & Size)
+  /** `key` names the shell: opening an existing key reattaches to it (replaying its scrollback). */
+  | ({ t: 'term.open'; stream: number; key: string; cwd?: string } & Size)
   | ({ t: 'term.resize'; stream: number } & Size)
+  /** Detaches the stream; the shell keeps running until `term.kill`. */
   | { t: 'term.close'; stream: number }
+  | { t: 'term.kill'; key: string }
   /** `token` lets an orchestrator call the hub's MCP tools as itself. */
   | { t: 'task.start'; task: Task; token?: string }
   | { t: 'task.diff'; id: string }
@@ -97,9 +100,10 @@ export type HubMessage =
 /** Browser → hub. */
 export type ClientRequest =
   /** `cwd` may be a task's worktree; the agent opens anything else in the home folder. */
-  | ({ t: 'term.open'; ref: string; machineId: string; cwd?: string } & Size)
+  | ({ t: 'term.open'; ref: string; machineId: string; key: string; cwd?: string } & Size)
   | ({ t: 'term.resize'; stream: number } & Size)
   | { t: 'term.close'; stream: number }
+  | { t: 'term.kill'; machineId: string; key: string }
   | { t: 'task.start'; machineId: string; repo: string; prompt: string; parentId?: string }
   | { t: 'request.answer'; id: string; answer: Answer }
   | { t: 'task.diff'; id: string }
@@ -113,12 +117,14 @@ export type ClientMessage =
   | { t: 'requests'; requests: Handshake[] }
   | { t: 'machine'; machine: MachineState }
   | { t: 'term.opened'; ref: string; stream: number }
-  | { t: 'term.exit'; stream: number }
+  /** `lost`: the machine went away, but the shell may still be there to reattach to. */
+  | { t: 'term.exit'; stream: number; lost?: boolean }
   | { t: 'task'; task: Task }
   | { t: 'task.event'; id: string; event: TaskEvent }
   | { t: 'task.diff'; id: string; diff: string; error?: string }
 
-export const HUB_PORT = 7070
+// MACHINEFISH_PORT lets a second instance (a dev build next to the app) run beside the first.
+export const HUB_PORT = Number(globalThis.process?.env.MACHINEFISH_PORT) || 7070
 
 // Terminal bytes travel as binary frames: a 4-byte big-endian stream id, then the payload.
 // The hub routes on the id alone and never decodes the payload.
