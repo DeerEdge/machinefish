@@ -1,0 +1,8 @@
+.output {
+  min-height: 0;
+  margin: 0;
+  padding: 0 var(--space-3) var(--space-3);
+  overflow: auto;
+  font: var(--text-xs) / 1.5 var(--font-mono);
+  white-space: pre-wrap;
+}

@@ -256,6 +256,9 @@ export type AgentMessage =
   | { t: 'folder'; id: number; folder?: Folder }
   /** The image file asked for, base64-encoded; absent `data`: it isn't one the chat may show. */
   | { t: 'image'; id: number; data?: string }
+  /** More of what a `session.watch` follows, as chat events; a background command's output comes whole each time, as
+   * one `{ type: 'output', text }`. */
+  | { t: 'session.events'; id: number; events: TaskEvent[] }
 
 /** A plugin the machine's marketplaces offer: `name@marketplace`, a short description, installs where known, and
  * whether it provides MCP servers or skills, where known. */
@@ -294,6 +297,12 @@ export type HubMessage =
   | { t: 'folder'; id: number; path: string }
   /** An image file in the task's worktree or images folder that its chat shows; `id` is the hub's, as for `folder`. */
   | { t: 'image'; id: number; task: string; path: string }
+  /** Follows a terminal session's transcript, or one of its `workers`' (a subagent's transcript, a job's output), until
+   * `session.unwatch`; `id` is the hub's, as for `folder`. */
+  | { t: 'session.watch'; id: number; key: string; worker?: string }
+  | { t: 'session.unwatch'; id: number }
+  /** Types `text` into the session's terminal and presses Enter. */
+  | { t: 'session.send'; key: string; text: string }
 
 /** Browser → hub. */
 /** An image pasted or dropped into a chat, base64-encoded. */
@@ -338,6 +347,11 @@ export type ClientRequest =
   /** An image a task's chat shows: a file in its worktree or images folder, or (`sent`) one the hub kept from a
    * prompt, as its event's `images` name it. Answered with `image` to this browser only. */
   | { t: 'image'; id: string; path: string; sent?: boolean }
+  /** Shows a terminal session (`key`) or one of its workers as a chat, answered with `session.events` to this browser
+   * only; watching the same `ref` again starts over. Nothing of it is kept on the hub. */
+  | { t: 'session.watch'; ref: string; machineId: string; key: string; worker?: string }
+  | { t: 'session.unwatch'; ref: string }
+  | { t: 'session.send'; machineId: string; key: string; text: string }
 
 /** Hub → browser. */
 export type ClientMessage =
@@ -362,6 +376,7 @@ export type ClientMessage =
   | { t: 'folder'; machineId: string; path: string; folder?: Folder }
   /** As asked, with the image base64-encoded; no `data` when there's none to show. */
   | { t: 'image'; id: string; path: string; sent?: boolean; data?: string }
+  | { t: 'session.events'; ref: string; events: TaskEvent[] }
 
 /** What each CLI's `--model` takes: Claude Code's aliases, each naming the latest model of its family, and the models
  * Codex's own picker lists. */

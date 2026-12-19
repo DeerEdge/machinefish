@@ -45,11 +45,11 @@ type Props = {
   tasks: TaskState[]
   machines: MachineState[]
   onOpen: (id: string) => void
-  onOpenTerminal: (machineId: string, key: string) => void
+  onOpenSession: (machineId: string, key: string) => void
 }
 
 /** Every orchestrator, task chats and terminal Claude sessions alike, with the goals it set itself, newest first. */
-export function Tasks({ tasks, machines, onOpen, onOpenTerminal }: Props) {
+export function Tasks({ tasks, machines, onOpen, onOpenSession }: Props) {
   const list: Orchestrator[] = [
     // A terminal session is live, so it comes first.
     ...machines
@@ -63,7 +63,7 @@ export function Tasks({ tasks, machines, onOpen, onOpenTerminal }: Props) {
           machine: m.id,
           goals: t.goals ?? [],
           at: Number.POSITIVE_INFINITY,
-          open: () => onOpenTerminal(m.id, t.key),
+          open: () => onOpenSession(m.id, t.key),
         })),
       ),
     ...tasks

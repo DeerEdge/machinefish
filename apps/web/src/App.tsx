@@ -15,7 +15,7 @@ import { Timeline } from './Timeline'
 import { UpdateNotice } from './UpdateNotice'
 import u from './UpdateNotice.module.css'
 import { Usage } from './Usage'
-import { useLayout } from './useLayout'
+import { sessionBlock, useLayout } from './useLayout'
 import { useMachinefish } from './useMachinefish'
 
 const views = ['Workspace', 'Machines', 'Agents', 'Plugins', 'Settings'] as const
@@ -50,6 +50,12 @@ export function App() {
   const terminalOn = machines.find(m => m.online && m.id === near) ?? machines.find(m => m.online)
   const openTerminal = (id: string, options?: Parameters<typeof layout.open>[2]) => {
     layout.open('terminal', id, options)
+    setView('Workspace')
+  }
+  const openSession = (machineId: string, key: string, worker?: string) => {
+    const session = machines.find(m => m.id === machineId)?.sessions?.find(t => t.key === key)
+    const title = worker ? session?.workers.find(w => w.id === worker)?.description : session?.name
+    layout.open('session', machineId, { id: sessionBlock(key, worker), session: key, worker, title })
     setView('Workspace')
   }
   // A maximized block takes the sidebar's room too, so maximizing even a lone block visibly does something.
@@ -131,7 +137,8 @@ export function App() {
             layout.open('task', id)
             setView('Workspace')
           }}
-          onOpenTerminal={(id, key) => openTerminal(id, { id: key })}
+          onOpenTerminal={openTerminal}
+          onOpenSession={openSession}
           onShowTasks={() => setView('Tasks')}
           onStartTask={startingTask}
           onUsage={() => setView('Usage')}
@@ -140,7 +147,7 @@ export function App() {
       <main className={s.main}>
         {view === 'Workspace' ? (
           layout.columns.length ? (
-            <Blocks layout={layout} tasks={tasks} />
+            <Blocks layout={layout} tasks={tasks} machines={machines} />
           ) : (
             <StartTask machines={machines} tasks={tasks} settings={settings} onStart={startingTask} />
           )
@@ -166,7 +173,7 @@ export function App() {
               layout.open('task', id)
               setView('Workspace')
             }}
-            onOpenTerminal={(id, key) => openTerminal(id, { id: key })}
+            onOpenSession={openSession}
           />
         ) : (
           <Usage machines={machines} onRun={(id, command) => openTerminal(id, { command })} />

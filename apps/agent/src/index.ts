@@ -45,7 +45,7 @@ import {
 import { type IPty, spawn } from 'node-pty'
 import { WebSocket } from 'ws'
 import { codexArgs, codexEvents, modelArgs, roleArgs, UNSANDBOXED } from './harness.ts'
-import { terminalSessions } from './sessions.ts'
+import { follow, sessionFile, terminalSessions } from './sessions.ts'
 import { claudeRateLimit, readUsage } from './usage.ts'
 
 const HUB_URL = process.env.MACHINEFISH_HUB ?? `ws://127.0.0.1:${HUB_PORT}/agent`
@@ -1011,10 +1011,27 @@ async function changeMcp(change: McpChange) {
 // Claude sessions in the terminals, sent when they change; each poll finishes before the next is scheduled.
 let sessions: TerminalSession[] = []
 let settings: Settings = {}
+// The hub's session.watch requests by its id, which end with its connection, and the file each follows: from when its
+// session is listed (a restored terminal's shows up a moment later) and anew when the terminal starts another session.
+type Watch = { key: string; worker?: string; file?: string; stop?: () => void }
+const watches = new Map<number, Watch>()
+function follows() {
+  for (const [id, w] of watches) {
+    const session = sessions.find(t => t.key === w.key)
+    const found = session && sessionFile(session, w.worker)
+    if (!found || found.file === w.file) continue
+    w.stop?.()
+    w.file = found.file
+    w.stop = follow(found, events => watches.get(id) === w && send({ t: 'session.events', id, events }))
+  }
+}
+// Enter goes a moment after the text, as a keypress of its own, so it is not taken as part of a paste.
+const ENTER_MS = 100
 async function pollSessions() {
   const next = await terminalSessions(new Map([...shells].map(([key, s]) => [key, s.pty.pid]))).catch(() => [])
   if (JSON.stringify(next) !== JSON.stringify(sessions)) send({ t: 'terminal.sessions', sessions: next })
   sessions = next
+  follows()
   setTimeout(pollSessions, 3000)
 }
 
@@ -1163,6 +1180,20 @@ function connect(attempt = 0) {
       }
       shell.stream = msg.stream
       streamShells.set(msg.stream, shell)
+    } else if (msg.t === 'session.watch') {
+      watches.get(msg.id)?.stop?.()
+      watches.set(msg.id, { key: msg.key, worker: msg.worker })
+      follows()
+    } else if (msg.t === 'session.unwatch') {
+      watches.get(msg.id)?.stop?.()
+      watches.delete(msg.id)
+    } else if (msg.t === 'session.send') {
+      // Only into a terminal running a Claude session, as the user could type it there; one whose Claude has just
+      // exited, back at its shell, would run the text as a command.
+      const pty = sessions.some(t => t.key === msg.key) && shells.get(msg.key)?.pty
+      if (!pty || pty.process === path.basename(SHELL) || typeof msg.text !== 'string') return
+      pty.write(msg.text)
+      setTimeout(() => pty.write('\r'), ENTER_MS)
     } else if (msg.t === 'term.resize') streamShells.get(msg.stream)?.pty.resize(msg.cols, msg.rows)
     else if (msg.t === 'term.kill') {
       // Closing the block forgets the shell, saved state included.
@@ -1176,6 +1207,8 @@ function connect(attempt = 0) {
   })
   ws.on('close', () => {
     for (const stream of [...streamShells.keys()]) detach(stream)
+    for (const w of watches.values()) w.stop?.()
+    watches.clear()
     // Exponential backoff with jitter so many agents don't reconnect in lockstep after a hub restart.
     const delay = Math.min(10_000, 1000 * 2 ** attempt) * (0.8 + Math.random() * 0.4)
     setTimeout(() => connect(attempt + 1), delay)

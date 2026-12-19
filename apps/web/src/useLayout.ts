@@ -1,9 +1,24 @@
 import type { AccountCommand } from '@machinefish/protocol'
 import { useEffect, useState } from 'react'
 
-/** `command`: a terminal that runs a sign-in or sign-out instead of a shell. `cwd`: where a terminal's shell starts. */
-export type Block = { id: string; kind: 'terminal' | 'task'; target: string; command?: AccountCommand; cwd?: string }
+/** `target`: a task's id, or the machine's id for the rest. `command`: a terminal that runs a sign-in or sign-out
+ * instead of a shell. `cwd`: where a terminal's shell starts. `session`: the terminal key of the Claude session a
+ * session block shows as a chat, or, with `worker`, one of its subagents or background commands, titled `title` once
+ * that's no longer listed. */
+export type Block = {
+  id: string
+  kind: 'terminal' | 'task' | 'session'
+  target: string
+  command?: AccountCommand
+  cwd?: string
+  session?: string
+  worker?: string
+  title?: string
+}
 type Column = { id: string; blocks: Block[] }
+
+/** The block showing a terminal session's chat, or a worker's. */
+export const sessionBlock = (key: string, worker?: string) => `${key}/${worker ?? 'chat'}`
 
 const MAX_COLUMNS = 3
 
@@ -21,11 +36,11 @@ export function useLayout() {
   useEffect(() => localStorage.setItem('focused', focused), [focused])
   useEffect(() => localStorage.setItem('maximized', maximized), [maximized])
 
-  /** `id` reopens a terminal's shell by its key, focusing its block if there is one. */
+  /** `id` reopens a terminal's shell by its key, or a session's chat, focusing its block if there is one. */
   function open(
     kind: Block['kind'],
     target: string,
-    { id, command, cwd }: Partial<Pick<Block, 'id' | 'command' | 'cwd'>> = {},
+    { id, command, cwd, session, worker, title }: Partial<Omit<Block, 'kind' | 'target'>> = {},
   ) {
     // A task has one view, so reopening it focuses the existing block; other terminals are independent shells.
     const existing = columns
@@ -33,7 +48,7 @@ export function useLayout() {
       .find(b => (id ? b.id === id : kind === 'task' && b.kind === kind && b.target === target))
     setMaximized('')
     if (existing) return setFocused(existing.id)
-    const block = { id: id ?? crypto.randomUUID(), kind, target, command, cwd }
+    const block = { id: id ?? crypto.randomUUID(), kind, target, command, cwd, session, worker, title }
     setFocused(block.id)
     setColumns(cs => {
       if (cs.length < MAX_COLUMNS) return [...cs, { id: crypto.randomUUID(), blocks: [block] }]

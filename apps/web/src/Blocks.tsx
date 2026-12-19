@@ -1,8 +1,9 @@
-import type { TaskState } from '@machinefish/protocol'
+import type { MachineState, TaskState } from '@machinefish/protocol'
 import { Maximize2, Minimize2, SquareTerminal, X } from 'lucide-react'
 import { AgentLogo } from './AgentLogo'
 import s from './Blocks.module.css'
 import { hub } from './hub'
+import { SessionChat } from './SessionChat'
 import { Workspace } from './Subagent'
 import { TaskView } from './TaskView'
 import { Terminal } from './Terminal'
@@ -10,10 +11,13 @@ import type { Block, useLayout } from './useLayout'
 
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
 
-type Props = { layout: ReturnType<typeof useLayout>; tasks: TaskState[] }
+type Props = { layout: ReturnType<typeof useLayout>; tasks: TaskState[]; machines: MachineState[] }
 
-function BlockView({ block, layout, tasks }: Props & { block: Block }) {
+function BlockView({ block, layout, tasks, machines }: Props & { block: Block }) {
   const task = block.kind === 'task' ? tasks.find(t => t.id === block.target) : undefined
+  const machine = machines.find(m => m.id === block.target)
+  const session = block.kind === 'session' ? machine?.sessions?.find(t => t.key === block.session) : undefined
+  const worker = session?.workers.find(w => w.id === block.worker)
   const isMax = layout.maximized === block.id
   return (
     <section
@@ -21,9 +25,13 @@ function BlockView({ block, layout, tasks }: Props & { block: Block }) {
       onPointerDown={() => layout.setFocused(block.id)}
     >
       <header className={s.header}>
-        {block.kind === 'terminal' ? <SquareTerminal /> : <AgentLogo agent={task?.cli ?? 'claude'} />}
+        {block.kind === 'terminal' || worker?.job ? <SquareTerminal /> : <AgentLogo agent={task?.cli ?? 'claude'} />}
         <span className={s.title}>
-          {block.kind === 'terminal' ? (block.command ?? 'Terminal') : (task?.prompt ?? 'Task')}
+          {block.kind === 'terminal'
+            ? (block.command ?? 'Terminal')
+            : block.kind === 'session'
+              ? ((block.worker ? worker?.description : session?.name) ?? block.title ?? 'Session')
+              : (task?.prompt ?? 'Task')}
         </span>
         <span className={s.host}>{task?.machineId ?? block.target}</span>
         <button
@@ -53,6 +61,14 @@ function BlockView({ block, layout, tasks }: Props & { block: Block }) {
             shellKey={block.id}
             command={block.command}
             cwd={block.cwd}
+            focus={layout.focused === block.id}
+          />
+        ) : block.kind === 'session' ? (
+          <SessionChat
+            machineId={block.target}
+            machine={machine}
+            shellKey={block.session ?? ''}
+            worker={block.worker}
             focus={layout.focused === block.id}
           />
         ) : task ? (
