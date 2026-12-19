@@ -341,6 +341,15 @@
   animation: pulse 1s ease-in-out infinite;
 }
 
+/* Shown under the transcript while a run is going, since a reply arrives only once it's complete. */
+.working {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--muted);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
 @keyframes pulse {
   50% {
     opacity: 0.3;
