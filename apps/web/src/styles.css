@@ -1,0 +1,70 @@
+:root {
+  --bg: #f5f5f4; --side: #ececea; --card: #fff; --hover: #e3e3e0; --text: #1c1c1a; --dim: #73736e;
+  --blue: #3b6fe0; --red: #d4502f; --amber: #c98a12; --green: #2e9a57; --px: rgb(40 40 70 / 0.16);
+  --mono: ui-monospace, 'SF Mono', Menlo, monospace;
+  color-scheme: light;
+}
+[data-theme='dark'] {
+  --bg: #141414; --side: #1a1a1a; --card: #1e1e1e; --hover: #262626; --text: #ececec; --dim: #8d8d8d;
+  --blue: #6b9bff; --red: #f0714f; --amber: #f0b44a; --green: #4fcf7e; --px: rgb(150 170 255 / 0.22);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, system-ui, sans-serif; }
+
+/* Faint, sparse pixel field behind the app, fading toward the edges. */
+body::before {
+  content: ''; position: fixed; inset: 0; pointer-events: none; background: var(--px);
+  mask: url('./pixels.svg') intersect, radial-gradient(ellipse at 65% 35%, #000 20%, transparent 95%);
+}
+
+svg { width: 15px; height: 15px; flex: none; }
+button {
+  font: inherit; color: var(--text); background: var(--card); border: 0; border-radius: 8px;
+  padding: 5px 12px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center;
+}
+button.ghost { background: none; color: var(--dim); padding: 0; }
+
+.app { position: relative; height: 100vh; display: grid; grid-template: 46px 1fr / 280px 1fr; }
+header {
+  grid-column: 1 / 3; display: flex; align-items: center; gap: 14px; padding: 0 14px;
+  background: color-mix(in srgb, var(--side) 88%, transparent);
+}
+header b { font-size: 15px; }
+.spacer { flex: 1; }
+.segmented { display: flex; background: var(--hover); border-radius: 8px; padding: 2px; }
+.segmented button { background: none; color: var(--dim); padding: 3px 12px; border-radius: 6px; }
+.segmented button[aria-pressed='true'] { background: var(--card); color: var(--text); }
+
+nav { background: color-mix(in srgb, var(--side) 88%, transparent); overflow: auto; padding: 10px 8px; }
+.row { display: flex; align-items: center; gap: 9px; padding: 6px 10px; border-radius: 7px; cursor: pointer; white-space: nowrap; }
+.row:hover, .row.sel { background: var(--hover); }
+.meta { margin-left: auto; color: var(--dim); font: 12px var(--mono); }
+.section { display: flex; justify-content: space-between; color: var(--dim); font-size: 12.5px; padding: 16px 10px 6px; }
+.machine { background: var(--hover); border-radius: 9px; margin-top: 8px; font-weight: 600; }
+.machine small { font: 12px var(--mono); color: var(--dim); font-weight: 400; }
+.machine.off { opacity: 0.45; }
+.project { padding-left: 14px; font-weight: 500; }
+.worktree { padding-left: 24px; font: 12px var(--mono); color: var(--dim); }
+.session { padding-left: 34px; font-size: 13px; }
+.session .title { overflow: hidden; text-overflow: ellipsis; }
+.logo { width: 16px; height: 16px; }
+
+.spark { width: 44px; height: 16px; margin-left: auto; }
+.spark polyline { fill: none; stroke: var(--blue); stroke-width: 1.4; vector-effect: non-scaling-stroke; }
+.spark polyline[data-hot='true'] { stroke: var(--amber); }
+
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--dim); }
+.dot.running { background: none; border: 2px solid var(--amber); border-right-color: transparent; animation: spin 1s linear infinite; }
+.dot.needs-you { background: var(--red); }
+.dot.done { background: var(--green); }
+@keyframes spin { to { transform: rotate(1turn); } }
+
+main { min-width: 0; overflow: auto; display: grid; place-items: center; }
+.empty { color: var(--dim); }
+
+@media (max-width: 860px) {
+  .app { grid-template: 46px 1fr / 1fr; }
+  nav { display: none; }
+}

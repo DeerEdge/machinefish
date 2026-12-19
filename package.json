@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "packageManager": "pnpm@12.30.1",
+  "scripts": {
+    "dev": "pnpm -C apps/web dev",
+    "build": "pnpm -C apps/web build",
+    "typecheck": "pnpm -C apps/web typecheck"
+  }
+}
