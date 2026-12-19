@@ -122,6 +122,14 @@ function addEvent(task: TaskState, received: TaskEvent) {
   persist(() => appendFile(path.join(TASKS, task.id, 'events.jsonl'), `${JSON.stringify(event)}\n`))
   broadcast({ t: 'task.event', id: task.id, event })
 }
+/** A peer's message, or undefined if it isn't JSON: one bad message mustn't stop the hub. */
+function parse(data: unknown) {
+  try {
+    return JSON.parse(String(data))
+  } catch {
+    console.warn('hub: ignored a message that is not JSON')
+  }
+}
 // The reply each run is writing, until the complete message arrives: a run ending first keeps it as far as it got.
 const partials = new Map<string, string>()
 function runEnded(task: TaskState, ok: boolean) {
@@ -345,7 +353,8 @@ agents.on('connection', ws => {
       if (s?.agent === ws) s.client.send(data)
       return
     }
-    const msg = JSON.parse(String(data)) as AgentMessage
+    const msg = parse(data) as AgentMessage | undefined
+    if (!msg) return
     if (msg.t === 'hello') {
       const prev = machines.get(msg.machine.id)
       // History and the last sample outlive a reconnect, so charts don't restart from empty.
@@ -471,7 +480,8 @@ clients.on('connection', ws => {
       if (s?.client === ws) s.agent.send(data)
       return
     }
-    const msg = JSON.parse(String(data)) as ClientRequest
+    const msg = parse(data) as ClientRequest | undefined
+    if (!msg) return
     if (msg.t === 'task.start') {
       const { machineId, repo, prompt, parentId, cli } = msg
       const [model, effort] = [known(MODELS[cli ?? 'claude'], msg.model), known(EFFORTS, msg.effort)]
