@@ -69,7 +69,7 @@ export function UpdateNotice() {
         <p>
           {what
             ? `${what}. The app restarts into the update once everything has finished; Restart now stops it all.`
-            : 'Nothing is running, so the app restarts into the update shortly.'}
+            : 'Nothing is running, so the app restarts into the update shortly. Terminals come back.'}
         </p>
         <footer>
           <button

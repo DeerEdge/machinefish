@@ -1,5 +1,5 @@
 import { type ChildProcess, execFile, execFileSync, spawn as spawnProcess } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -45,8 +45,9 @@ for (const key of Object.keys(process.env))
     delete process.env[key]
 Object.assign(process.env, { TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'machinefish' })
 // Shells outlive the hub connection and the page, so a reload or hub restart reattaches to them by key; each keeps
-// its recent output to replay. Detached shells beyond MAX_DETACHED are closed, oldest first.
-type Shell = { pty: IPty; stream?: number; scrollback: string }
+// its recent output to replay. Detached shells beyond MAX_DETACHED are closed, oldest first. `command`: a sign-in or
+// sign-out run in place of a shell, which isn't restored.
+type Shell = { pty: IPty; stream?: number; scrollback: string; cwd?: string; command?: AccountCommand }
 const shells = new Map<string, Shell>()
 const streamShells = new Map<number, Shell>()
 const SCROLLBACK = 256 * 1024
@@ -58,11 +59,75 @@ const QUERIES = new RegExp(
   `${ESC}\\](?:1\\d|4;\\d+);\\?(?:${BEL}|${ESC}\\\\)|${ESC}\\[[>=?]?[\\d;]*[cn]|${ESC}\\[\\?[\\d;]*\\$p|${ESC}\\[>\\d*q|${ESC}\\[\\?u`,
   'g',
 )
+// Shells end with the agent (an app update restarts it), so each one's folder, recent output and Claude session are
+// saved, and a terminal block asking for its key afterwards gets a shell there with that output and session back. It's
+// the user's own terminal output: private to them, and only ever replayed into that block. A hub on another port (a
+// dev build next to the app) keeps its own, as the hub does its data.
+const TERMINALS = path.join(os.homedir(), '.machinefish', HUB_PORT === 7070 ? '' : `hub-${HUB_PORT}`, 'terminals.json')
+type Saved = { cwd?: string; scrollback: string; sessionId?: string }
+// Saved shells not yet reopened.
+const saved = new Map<string, Saved>()
+try {
+  for (const [key, s] of Object.entries(JSON.parse(readFileSync(TERMINALS, 'utf8')))) saved.set(key, s as Saved)
+} catch {} // none saved yet
+const SAVE_MS = 5000
+const RESUME_QUIET_MS = 500
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+// The saved output may end inside a program (claude, vim) that had the alternate screen, mouse reporting or a hidden
+// cursor on; that program is gone, so they're turned off before the restored shell starts. Leaving an alternate screen
+// that isn't on would move the cursor to the top, so that's only done when it is. Focus reporting is taken out of the
+// output instead: turning it on makes the terminal report focus at once, which would type into the shell.
+const [ALT_ON, ALT_OFF, FOCUS] = [`${ESC}[?1049h`, `${ESC}[?1049l`, `${ESC}[?1004h`]
+const restoredOutput = (out: string) =>
+  `${out.replaceAll(FOCUS, '')}${out.lastIndexOf(ALT_ON) > out.lastIndexOf(ALT_OFF) ? ALT_OFF : ''}${ESC}[0m` +
+  `${ESC}[?1000;1002;1003;1006l${ESC}[?25h\r\n${ESC}[2m— restored after restart —${ESC}[0m\r\n`
+let dirty = false
+
+/** Writes every shell's state now; the desktop app calls it as it quits. */
+export function saveTerminals() {
+  // Ones not reopened since are kept, as many as there may be detached shells.
+  const state = Object.fromEntries([...saved].slice(-MAX_DETACHED))
+  for (const [key, { cwd, scrollback, command }] of shells)
+    if (!command) state[key] = { cwd, scrollback, sessionId: sessions.find(s => s.key === key)?.sessionId }
+  try {
+    mkdirSync(path.dirname(TERMINALS), { recursive: true })
+    writeFileSync(TERMINALS, JSON.stringify(state), { mode: 0o600 })
+  } catch (e) {
+    console.error("couldn't save terminals:", e)
+  }
+}
+
+/** A shell's working folder: shells don't report it unless their rc files emit OSC 7, so ask the system. */
+async function shellCwd(pid: number) {
+  if (process.platform === 'linux') return realpath(`/proc/${pid}/cwd`).catch(() => undefined)
+  if (process.platform !== 'darwin') return
+  const out = await run('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn']).catch(() => '')
+  return out
+    .split('\n')
+    .find(l => l.startsWith('n'))
+    ?.slice(1)
+}
+
+// Saved every few seconds while there's new output, so a crash loses little; each save finishes before the next.
+async function persist() {
+  if (dirty) {
+    dirty = false
+    for (const s of shells.values()) if (!s.command) s.cwd = (await shellCwd(s.pty.pid)) ?? s.cwd
+    saveTerminals()
+  }
+  setTimeout(persist, SAVE_MS)
+}
+
 /** What restarting would interrupt: runs in progress, and the terminals whose foreground process isn't their shell
- * (`claude`, `vim`, …; Windows reports the shell). The desktop app asks this before it restarts for an update. */
+ * (`vim`, a dev server, a working `claude`; Windows reports the shell). Terminals come back, and an idle Claude
+ * session resumes, so those don't count. The desktop app asks this before it restarts for an update. */
 export const busy = () => ({
   runs: children.size,
-  terminals: [...shells.values()].map(s => s.pty.process).filter(name => name !== path.basename(SHELL)),
+  terminals: [...shells]
+    .filter(
+      ([key, s]) => s.pty.process !== path.basename(SHELL) && sessions.find(t => t.key === key)?.status !== 'idle',
+    )
+    .map(([, s]) => s.pty.process),
 })
 function detach(stream: number) {
   const shell = streamShells.get(stream)
@@ -282,6 +347,7 @@ const sessionKey = (id: string) => `branch.machinefish/${id}.machinefishsession`
 const children = new Map<string, ChildProcess>()
 // A run outliving its agent can't report anything, so stop runs with it (node --watch restarts send SIGTERM).
 process.once('SIGTERM', () => {
+  saveTerminals()
   for (const child of children.values()) child.kill()
   process.exit()
 })
@@ -729,6 +795,7 @@ const reportAccounts = () => readAccounts().then(accounts => send({ t: 'accounts
 
 // Claude sessions in the terminals, sent when they change; each poll finishes before the next is scheduled.
 let sessions: TerminalSession[] = []
+let settings: Settings = {}
 async function pollSessions() {
   const next = await terminalSessions(new Map([...shells].map(([key, s]) => [key, s.pty.pid]))).catch(() => [])
   if (JSON.stringify(next) !== JSON.stringify(sessions)) send({ t: 'terminal.sessions', sessions: next })
@@ -760,8 +827,10 @@ function connect(attempt = 0) {
       return streamShells.get(stream)?.pty.write(Buffer.from(bytes))
     }
     const msg = JSON.parse(String(data)) as HubMessage
-    if (msg.t === 'settings') claudeRetention(msg.settings).catch(e => console.error('settings:', errorText(e)))
-    else if (msg.t === 'config') applying = applying.then(() => applyConfig(msg.config)).catch(console.error)
+    if (msg.t === 'settings') {
+      settings = msg.settings
+      claudeRetention(settings).catch(e => console.error('settings:', errorText(e)))
+    } else if (msg.t === 'config') applying = applying.then(() => applyConfig(msg.config)).catch(console.error)
     else if (msg.t === 'plugin.install') {
       const { plugin, repo } = msg
       // Queued behind applyConfig: both write Claude's plugin files.
@@ -804,34 +873,60 @@ function connect(attempt = 0) {
       if (shell) {
         if (shell.stream !== undefined) detach(shell.stream)
         shell.pty.resize(msg.cols, msg.rows)
-        if (shell.scrollback) ws.send(frame(msg.stream, Buffer.from(shell.scrollback.replace(QUERIES, ''))))
       } else {
         const allowed = typeof msg.command === 'string' && Object.hasOwn(ACCOUNT_COMMANDS, msg.command)
         if (msg.command !== undefined && !allowed) return send({ t: 'term.exit', stream: msg.stream })
         const detached = [...shells.entries()].filter(([, s]) => s.stream === undefined)
         if (detached.length >= MAX_DETACHED) detached[0][1].pty.kill()
         const [file, ...args] = msg.command ? ACCOUNT_COMMANDS[msg.command] : [SHELL]
-        const pty = spawn(file, args, { cols: msg.cols, rows: msg.rows, cwd: shellDir(msg.cwd), env: process.env })
-        const s: Shell = { pty, scrollback: '' }
+        const restored = msg.command ? undefined : saved.get(msg.key)
+        saved.delete(msg.key)
+        // The saved folder is the agent's own record, so unlike one the browser names it needn't be a worktree.
+        const cwd = restored?.cwd && existsSync(restored.cwd) ? restored.cwd : shellDir(msg.cwd)
+        const pty = spawn(file, args, { cols: msg.cols, rows: msg.rows, cwd, env: process.env })
+        const s: Shell = {
+          pty,
+          scrollback: restored ? restoredOutput(restored.scrollback) : '',
+          cwd,
+          command: msg.command,
+        }
         shell = s
         shells.set(msg.key, s)
+        // Typed once the shell has started and gone quiet (its prompt drawn); typed sooner, the terminal would echo it
+        // ahead of the prompt. The id comes from the saved file, so only a UUID is typed.
+        const id = restored?.sessionId
+        let resume = id && UUID.test(id) && settings.resumeClaude !== false ? `claude --resume ${id}\r` : ''
+        let typing: NodeJS.Timeout | undefined
         pty.onData(d => {
           s.scrollback = (s.scrollback + d).slice(-SCROLLBACK)
+          dirty = true
           if (s.stream !== undefined && hub?.readyState === WebSocket.OPEN) hub.send(frame(s.stream, Buffer.from(d)))
+          if (!resume) return
+          clearTimeout(typing)
+          typing = setTimeout(() => {
+            pty.write(resume)
+            resume = ''
+          }, RESUME_QUIET_MS)
         })
         pty.onExit(() => {
           shells.delete(msg.key)
+          dirty = true
+          clearTimeout(typing)
           if (msg.command) reportAccounts()
           if (s.stream === undefined) return
           streamShells.delete(s.stream)
           send({ t: 'term.exit', stream: s.stream })
         })
       }
+      if (shell.scrollback) ws.send(frame(msg.stream, Buffer.from(shell.scrollback.replace(QUERIES, ''))))
       shell.stream = msg.stream
       streamShells.set(msg.stream, shell)
     } else if (msg.t === 'term.resize') streamShells.get(msg.stream)?.pty.resize(msg.cols, msg.rows)
-    else if (msg.t === 'term.kill') shells.get(msg.key)?.pty.kill()
-    else detach(msg.stream)
+    else if (msg.t === 'term.kill') {
+      // Closing the block forgets the shell, saved state included.
+      shells.get(msg.key)?.pty.kill()
+      dirty = saved.delete(msg.key) || dirty
+    } else detach(msg.stream)
   })
   // Logged once per outage; retries follow via 'close'.
   ws.on('error', e => {
@@ -848,5 +943,6 @@ function connect(attempt = 0) {
 connect()
 sample(0)
 pollSessions()
+persist()
 setInterval(reportUsage, 60_000)
 setInterval(reportAccounts, 5 * 60_000)

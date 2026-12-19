@@ -137,12 +137,14 @@ export type Config = { plugins: string[]; marketplaces: Record<string, string>; 
 
 /** `retentionDays`: delete finished chats idle that long; `claudeCleanup`: also set Claude Code's own on every machine;
  * `network`: accept agents from other computers (with the join token), not just this one; `folders`: machine id → the
- * folder the start form begins with there. */
+ * folder the start form begins with there; `resumeClaude` (on unless false): a terminal restored after a restart
+ * resumes the Claude session it had. */
 export type Settings = {
   retentionDays?: number
   claudeCleanup?: boolean
   network?: boolean
   folders?: Record<string, string>
+  resumeClaude?: boolean
 }
 
 /** A folder on a machine as its agent found it: the resolved path (home as `~`), the names of the folders in it (not

@@ -14,10 +14,12 @@ const load = (): Column[] => JSON.parse(localStorage.getItem('layout') ?? '[]')
 /** Blocks tiled into columns, Wave-style: new blocks fill columns left to right, then stack in the shortest. */
 export function useLayout() {
   const [columns, setColumns] = useState(load)
-  const [focused, setFocused] = useState('')
-  const [maximized, setMaximized] = useState('')
+  const [focused, setFocused] = useState(() => localStorage.getItem('focused') ?? '')
+  const [maximized, setMaximized] = useState(() => localStorage.getItem('maximized') ?? '')
 
   useEffect(() => localStorage.setItem('layout', JSON.stringify(columns, withoutCommands)), [columns])
+  useEffect(() => localStorage.setItem('focused', focused), [focused])
+  useEffect(() => localStorage.setItem('maximized', maximized), [maximized])
 
   /** `id` reopens a terminal's shell by its key, focusing its block if there is one. */
   function open(kind: Block['kind'], target: string, command?: AccountCommand, id?: string) {

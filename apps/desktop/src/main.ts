@@ -100,6 +100,8 @@ const restart = () => {
 }
 ipcMain.handle('update.restart', () => update?.staged && restart())
 app.on('will-quit', () => {
+  // Terminals reopen after the restart from what this saves; their shells end with the app.
+  agent?.saveTerminals()
   if (!update?.staged) return
   update.staged = false
   try {
@@ -108,7 +110,8 @@ app.on('will-quit', () => {
     console.error('update:', e)
   }
 })
-// A restart stops every run and terminal, so it waits until nothing has run for a while, telling the UI what's busy.
+// A restart stops every run and busy terminal (terminals come back), so it waits until nothing has run for a while,
+// telling the UI what's busy.
 const IDLE_MS = 30_000
 function restartWhenIdle() {
   let idleSince = Date.now()

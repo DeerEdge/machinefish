@@ -481,7 +481,7 @@ clients.on('connection', ws => {
       const agent = agentSockets.get(msg.machineId)
       if (agent) json(agent, { t: 'term.kill', key: msg.key })
     } else if (msg.t === 'settings') {
-      const { retentionDays, claudeCleanup, network, folders } = msg.settings
+      const { retentionDays, claudeCleanup, network, folders, resumeClaude } = msg.settings
       const days =
         typeof retentionDays === 'number' &&
         Number.isInteger(retentionDays) &&
@@ -498,6 +498,7 @@ clients.on('connection', ws => {
           folders && typeof folders === 'object'
             ? Object.fromEntries(Object.entries(folders).filter(([, f]) => typeof f === 'string' && f))
             : undefined,
+        resumeClaude: resumeClaude !== false,
       }
       if (settings.network !== wasNetwork) {
         listen()
