@@ -6,6 +6,8 @@ type ByteListener = (stream: number, data: Uint8Array) => void
 const listeners = new Set<Listener>()
 const byteListeners = new Set<ByteListener>()
 let ws: WebSocket | undefined
+/** Whether the hub refused this view, until it lets it in again. */
+let refused = false
 /** The hub this window shows read-only, by its key: one this computer joined, which this hub relays. */
 export const network = new URLSearchParams(location.search).get('network')?.match(/^[0-9a-f]{64}$/)?.[0]
 // Sent while connecting, e.g. by components mounting with the app; flushed once the socket opens.
@@ -21,6 +23,7 @@ function connect() {
     for (const data of outbox.splice(0)) ws?.send(data)
   }
   ws.onmessage = e => {
+    refused = false
     if (typeof e.data === 'string') {
       const msg = JSON.parse(e.data) as ClientMessage
       for (const l of listeners) l(msg)
@@ -30,13 +33,15 @@ function connect() {
     }
   }
   ws.onclose = e => {
-    // This computer may not view that hub (any more): what it showed goes, with why, rather than going stale.
-    if (network && e.code === 4003)
+    // This computer may not view that hub (any more): what it showed goes, with why, rather than going stale. It
+    // keeps trying, less often, so the view comes back once it's allowed again.
+    if (network && e.code === 4003 && !refused)
       for (const l of listeners) {
         l({ t: 'snapshot', machines: [], tasks: [], requests: [], settings: {} })
         l({ t: 'notice', text: e.reason })
       }
-    else setTimeout(connect, 2000)
+    refused ||= network !== undefined && e.code === 4003
+    setTimeout(connect, refused ? 10_000 : 2000)
   }
 }
 

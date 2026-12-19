@@ -78,7 +78,9 @@ const tool = (description: string, properties: Args = {}, required: string[] = [
   inputSchema: { type: 'object', properties, required },
 })
 const tools = {
-  machines: tool('List the machines on this hub with their load and how many agents each is running.'),
+  machines: tool(
+    "List the machines on this hub with their load and the agents running on each, other chats' too (yours: true are this chat's), and busy terminal sessions, to place work where there's room.",
+  ),
   models: tool(
     "The models each online machine can run now, to pick a worker's: what each is best for, what it takes in, how it's paid for there (subscription, api or local), how much of its subscription's plan limits are used (where the machine knows) or of its provider's monthly budget is left in USD (where it's paid by API key and has one), its price in USD per million input and output tokens (null: unknown or free) and the efforts it takes, then the models each local server has. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
   ),
@@ -205,6 +207,11 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
       throw new Error(`No worker ${id} of yours; wait closes those it returns finished.`)
     return t
   }
+  // The chat (or terminal) an agent was started under, however deep.
+  const root = (t: Task): string => {
+    const parent = t.parentId && hub.tasks.get(t.parentId)
+    return parent ? root(parent) : (t.parentId ?? t.id)
+  }
   if (name === 'machines')
     return [...hub.machines.values()].map(m => ({
       id: m.id,
@@ -213,7 +220,18 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
       cores: m.cores,
       cpuPercent: m.cpu.at(-1),
       memUsedPercent: Math.round(((m.mem.at(-1) ?? 0) / m.memTotal) * 100),
-      runningAgents: [...hub.tasks.values()].filter(t => t.machineId === m.id && t.status === 'running').length,
+      agents: [...hub.tasks.values()]
+        .filter(t => t.machineId === m.id && t.status === 'running')
+        .map(t => ({
+          id: t.id,
+          role: t.role,
+          model: t.model ?? 'default',
+          task: t.prompt.split('\n')[0].slice(0, 120),
+          yours: root(t) === root(caller),
+        })),
+      busyTerminals: (m.online ? (m.sessions ?? []) : [])
+        .filter(s => s.status === 'busy')
+        .map(s => ({ name: s.name, cli: s.cli, subagents: s.workers.filter(w => w.status === 'running').length })),
     }))
   if (name === 'models')
     return [...hub.machines.values()]
