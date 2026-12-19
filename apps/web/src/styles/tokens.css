@@ -23,6 +23,7 @@
   --radius-lg: 14px;
 
   --icon: 16px;
+  --icon-sm: 14px;
   --header-height: 46px;
   --titlebar-inset: 80px; /* room for the macOS traffic lights */
   --sidebar-width: 280px;

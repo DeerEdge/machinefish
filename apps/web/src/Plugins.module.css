@@ -84,6 +84,12 @@
   min-width: 0;
 }
 
+.name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .line {
   overflow: hidden;
   white-space: nowrap;
@@ -102,6 +108,12 @@
 .description:not(:last-child) {
   -webkit-line-clamp: 1;
   line-clamp: 1;
+}
+
+.kind {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  fill: currentColor;
 }
 
 .badges {
