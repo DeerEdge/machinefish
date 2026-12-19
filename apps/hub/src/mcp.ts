@@ -61,7 +61,7 @@ const tools = {
         type: 'string',
         enum: ['claude', 'codex'],
         description:
-          "The coding agent that runs it: claude (default), or OpenAI's codex, which may write only its worktree (no network) and whose changes are committed for it when it finishes.",
+          "The coding agent that runs it: claude (default), or OpenAI's codex, which can't commit itself, so its changes are committed for it when it finishes.",
       },
     },
     ['prompt'],

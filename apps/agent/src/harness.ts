@@ -1,0 +1,224 @@
+// What each agent CLI is told and allowed for its role, and how its output reads as Claude's stream-json.
+import { readdirSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { EFFORTS, MODELS, type Task, type TaskEvent } from '@machinefish/protocol'
+
+const ORCHESTRATOR = `You are a machinefish orchestrator. Plan the work, then delegate independent parts to worker \
+agents with the machinefish tools: start_worker runs each in parallel in its own git worktree and branch, on this \
+machine or another one; use wait, read and send to follow up. Workers commit to their branches, so you can merge \
+them (git merge machinefish/<id>) into yours. Do small things yourself and review what workers return. Before \
+you finish, commit and run start_verifier on your branch; fix or delegate what it finds until it passes. End \
+with a summary.`
+const WORKER = (commit: string) => `You are a machinefish worker: an orchestrator gave you this task and sees only \
+your final message. Work in your worktree, ${commit}, and end with a short summary of what you did and anything \
+left undone.`
+const VERIFIER = `You are a machinefish verifier. Strictly check, and never change, the code in your worktree: the \
+branch under review. Run its type checks, linters and tests (install dependencies first if needed), check it \
+against the repository's rules (CLAUDE.md, contributing docs, conventions), and review it for security problems \
+(injection, secrets, unsafe input handling, missing auth). End with one line, exactly "VERDICT: PASS" or \
+"VERDICT: FAIL", then the findings (file:line, problem, fix), most severe first.`
+const MACHINEFISH = path.join(os.homedir(), '.machinefish')
+/** What no agent command may read, beyond what each CLI's sandbox hides by itself: credentials, and all the hub keeps
+ * next to the worktrees (its join token, task logs, hub-<port> folders), listed since Codex ignores globs there. */
+const secrets = () => [
+  '~/.ssh',
+  '~/.aws',
+  '~/.config/gh',
+  '~/.claude/.credentials.json',
+  '~/.codex/auth.json',
+  '~/.git-credentials',
+  ...readdirSync(MACHINEFISH)
+    .filter(f => f !== 'worktrees')
+    .map(f => path.join(MACHINEFISH, f)),
+]
+// Package stores are shared outside the worktree, so installs need them writable; pnpm also locks them in /tmp itself.
+const STORES = [
+  '~/.npm',
+  '~/Library/pnpm',
+  '~/.local/share/pnpm',
+  `/tmp/pnpm-store-operation-locks-${os.userInfo().uid}`,
+]
+
+/** Claude's sandbox: the OS, not permission prompts nobody could answer, contains a run's commands, so they run
+ * unprompted. They may write the worktree, the repository's git data (to commit) and package stores, not read
+ * secrets, and reach any host but this machine's own services (the hub's local UI hands out terminals). */
+const sandbox = (denyWrite: string[] = []) =>
+  JSON.stringify({
+    sandbox: {
+      enabled: true,
+      autoAllowBashIfSandboxed: true,
+      allowUnsandboxedCommands: false,
+      filesystem: { denyRead: secrets(), allowWrite: STORES, denyWrite },
+      network: { allowedDomains: ['*'] },
+    },
+  })
+export const UNSANDBOXED = `Unsandboxed: Claude Code's sandbox can't run here (it needs macOS, or Linux or WSL2 with \
+bubblewrap and socat), so this run's commands aren't contained and only allowlisted checks and git commands run.`
+// Where the sandbox can't run, commands fall back to permission rules: these run without an approval nobody can give.
+const CHECKS = [
+  ...['install', 'typecheck', 'lint', 'test', 'build', 'run'].flatMap(c => [`Bash(pnpm ${c}:*)`, `Bash(npm ${c}:*)`]),
+  'Bash(npm ci:*)',
+  'Bash(npx tsc:*)',
+  'Bash(cargo check:*)',
+  'Bash(cargo clippy:*)',
+  'Bash(cargo test:*)',
+  'Bash(go vet:*)',
+  'Bash(go test:*)',
+  'Bash(git diff:*)',
+  'Bash(git log:*)',
+  'Bash(git show:*)',
+]
+
+// Headless runs can't approve tools, so orchestrators and workers may use the MCP servers of installed plugins:
+// the user installed them for agents to use. Verifiers keep to their checks.
+async function pluginTools() {
+  const file = path.join(os.homedir(), '.claude', 'plugins', 'installed_plugins.json')
+  const json = (f: string) =>
+    readFile(f, 'utf8')
+      .then(JSON.parse)
+      .catch(() => ({}))
+  const servers = (v: unknown) => (v && typeof v === 'object' ? Object.keys(v) : []) // plugin.json may give a path
+  const rules = new Set<string>()
+  for (const [id, installs] of Object.entries<{ installPath: string }[]>((await json(file)).plugins ?? {}))
+    for (const { installPath } of installs) {
+      const mcp = await json(path.join(installPath, '.mcp.json'))
+      const manifest = await json(path.join(installPath, '.claude-plugin', 'plugin.json'))
+      for (const server of [...servers(mcp.mcpServers ?? mcp), ...servers(manifest.mcpServers)])
+        rules.add(`mcp__plugin_${id.split('@')[0]}_${server}`)
+    }
+  return [...rules]
+}
+
+/** Tells a run its role and what it may do; orchestrators also get the hub's tools, under their own token. */
+export async function roleArgs(task: Task, mcpUrl: string, gitDir: string, token?: string) {
+  // A verifier's worktree is its own checkout, so installs and builds may write there, but not the repository's git
+  // data, where it could move the branch under review. Default mode refuses its file edits.
+  if (task.role === 'verifier')
+    return [
+      '--permission-mode',
+      'default',
+      '--settings',
+      sandbox([gitDir]),
+      '--append-system-prompt',
+      VERIFIER,
+      '--allowedTools',
+      ...CHECKS,
+    ]
+  // acceptEdits: file edits in the worktree run unprompted; edits elsewhere need an approval nobody can give.
+  const allowed = [
+    '--permission-mode',
+    'acceptEdits',
+    '--settings',
+    sandbox(),
+    '--allowedTools',
+    'Bash(git add:*)',
+    'Bash(git commit:*)',
+    ...CHECKS,
+    ...(await pluginTools()),
+  ]
+  if (task.role === 'worker' || !token)
+    return [...allowed, '--append-system-prompt', WORKER('commit your changes to your branch with a clear message')]
+  const servers = { machinefish: { type: 'http', url: mcpUrl, headers: { Authorization: `Bearer ${token}` } } }
+  return [
+    ...allowed,
+    'mcp__machinefish',
+    'Bash(git merge:*)',
+    '--append-system-prompt',
+    ORCHESTRATOR,
+    '--mcp-config',
+    JSON.stringify({ mcpServers: servers }),
+  ]
+}
+
+// The hub checks these too, but this is where they reach a command line. Codex has no effort flag, only its config key.
+export const modelArgs = ({ model, effort, cli = 'claude' }: Task) => [
+  ...(model && MODELS[cli].includes(model) ? ['--model', model] : []),
+  ...(!effort || !EFFORTS.includes(effort)
+    ? []
+    : cli === 'codex'
+      ? ['-c', `model_reasoning_effort="${effort}"`]
+      : ['--effort', effort]),
+]
+
+// A `-c` value in TOML: JSON strings and booleans are valid TOML, and objects become inline tables.
+const toml = (v: unknown): string =>
+  v && typeof v === 'object'
+    ? `{${Object.entries(v)
+        .map(([k, x]) => `${JSON.stringify(k)}=${toml(x)}`)
+        .join(',')}}`
+    : JSON.stringify(v)
+// Codex's sandbox as a permission profile, since its workspace-write mode can't hide files; its proxy lets commands
+// reach any host but this machine's own services, which plain network access would let through.
+const codexProfile = () =>
+  toml({
+    extends: ':workspace',
+    filesystem: Object.fromEntries([...secrets().map(p => [p, 'deny']), ...STORES.map(p => [p, 'write'])]),
+    network: { enabled: true, domains: { '*': 'allow' } },
+  })
+
+/** `codex exec` for a Codex worker, new or resumed. Its sandbox may write the worktree, temp folders and package
+ * stores but not the repository's .git, so it can't commit; its changes are committed for it when it finishes. It
+ * never asks for approval: nobody could answer. `-c`, since `exec resume` has no sandbox flag. */
+export function codexArgs(task: Task, prompt: string, session?: string) {
+  const args = [
+    '--json',
+    ...modelArgs(task),
+    '-c',
+    'approval_policy="never"',
+    '-c',
+    'features.network_proxy=true',
+    '-c',
+    'default_permissions="machinefish"',
+    '-c',
+    `permissions.machinefish=${codexProfile()}`,
+    '--',
+  ]
+  const role = WORKER('leave your changes uncommitted (machinefish commits them to your branch when you finish)')
+  return ['exec', ...(session ? ['resume', ...args, session, prompt] : [...args, `${role}\n\n${prompt}`])]
+}
+
+type CodexItem = {
+  id: string
+  type: string
+  text?: string
+  command?: string
+  aggregated_output?: string
+  status?: string
+  changes?: { path: string; kind: string }[]
+}
+
+/** Translates one Codex run's events into Claude's stream-json shape, which the chat and the hub's tools read;
+ * `onThread` gets the thread id to resume later. */
+export function codexEvents(onThread: (id: unknown) => void) {
+  const runId = crypto.randomUUID() // item ids restart with each run, but the chat matches results to calls by id
+  let answer = ''
+  const tool = (content: Record<string, unknown>) => ({
+    type: content.type === 'tool_use' ? 'assistant' : 'user',
+    message: { content: [content] },
+  })
+  return (e: TaskEvent): TaskEvent | undefined => {
+    const item = e.item as CodexItem | undefined
+    if (e.type === 'thread.started') onThread(e.thread_id)
+    else if (e.type === 'turn.completed')
+      return { type: 'result', subtype: 'success', is_error: false, result: answer, usage: e.usage }
+    else if (e.type === 'turn.failed') return { type: 'error', message: (e.error as { message?: string })?.message }
+    else if (e.type === 'error') return e
+    else if (item?.type === 'agent_message' && e.type === 'item.completed') {
+      answer = item.text ?? ''
+      return { type: 'assistant', message: { content: [{ type: 'text', text: answer }] } }
+    } else if (item?.type === 'command_execution' || item?.type === 'file_change') {
+      const id = `${runId}-${item.id}`
+      if (e.type === 'item.started') {
+        const call = item.command
+          ? { name: 'Bash', input: { command: item.command } }
+          : { name: 'apply_patch', input: { path: item.changes?.map(c => c.path).join(' ') } }
+        return tool({ type: 'tool_use', id, ...call })
+      }
+      if (e.type !== 'item.completed') return
+      const content = item.aggregated_output ?? item.changes?.map(c => `${c.kind} ${c.path}`).join('\n')
+      return tool({ type: 'tool_result', tool_use_id: id, is_error: item.status !== 'completed', content })
+    }
+  }
+}
