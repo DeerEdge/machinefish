@@ -26,6 +26,8 @@ if (!dev) {
   // Packaged builds ship the UI as a resource; from source the hub finds apps/web/dist itself.
   if (app.isPackaged) process.env.MACHINEFISH_UI_DIR ??= path.join(process.resourcesPath, 'ui')
   await import('../../hub/src/index.ts')
+  // The hub has read it; terminals the agent opens must not inherit it, or a hub started there serves this UI.
+  delete process.env.MACHINEFISH_UI_DIR
   await import('../../agent/src/index.ts')
 }
 
