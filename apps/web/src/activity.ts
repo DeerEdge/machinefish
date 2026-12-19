@@ -17,7 +17,9 @@ export const MCP = 'mcp__machinefish__'
 export const contentOf = (e: TaskEvent) =>
   ((e.message as { content?: Content[] } | undefined)?.content ?? []) as Content[]
 export const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
-const firstLine = (v: unknown) => String(v ?? '').split('\n')[0]
+export const firstLine = (v: unknown) => String(v ?? '').split('\n')[0]
+export const textOf = (c: Content['content']) =>
+  typeof c === 'string' ? c : (c ?? []).map(p => p.text ?? '').join('\n')
 
 // The one argument that identifies a tool call (the command, the file…), with worktree paths made relative.
 const ARG_KEYS = ['command', 'file_path', 'pattern', 'path', 'url', 'query', 'description']

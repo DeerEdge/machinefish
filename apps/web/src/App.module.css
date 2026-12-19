@@ -9,6 +9,15 @@
   grid-template-columns: 1fr;
 }
 
+/* The workspace shrinks to make room, so the timeline never covers a composer. */
+.withTimeline {
+  grid-template-columns: var(--sidebar-width) 1fr var(--timeline-width);
+}
+
+.wide.withTimeline {
+  grid-template-columns: 1fr var(--timeline-width);
+}
+
 .header {
   grid-column: 1 / -1;
   display: flex;
@@ -38,6 +47,10 @@
 
 .spacer {
   flex: 1;
+}
+
+.toggle[aria-pressed="true"] {
+  color: var(--info);
 }
 
 .views {
@@ -71,7 +84,8 @@
 }
 
 @media (max-width: 860px) {
-  .app {
+  .app,
+  .wide.withTimeline {
     grid-template: var(--header-height) 1fr / 1fr;
   }
 }

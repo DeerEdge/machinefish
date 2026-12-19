@@ -101,9 +101,14 @@ export type Task = {
   /** Its next run's reasoning effort (one of EFFORTS); the CLI's default when unset. */
   effort?: string
 }
-/** One line of Claude Code's `--output-format stream-json`, passed through untouched (Codex's events are translated
- * into the same shape), or the hub's `{ type: 'prompt', text }` for each message the user sent. */
-export type TaskEvent = { type: string; [key: string]: unknown }
+/** One line of Claude Code's `--output-format stream-json`, passed through untouched but for `at` (Codex's events
+ * are translated into the same shape), or the hub's `{ type: 'prompt', text }` for each message the user sent. */
+export type TaskEvent = {
+  type: string
+  /** When the hub received it, in ms since the epoch; absent from events recorded before hubs stamped them. */
+  at?: number
+  [key: string]: unknown
+}
 export type TaskState = Task & { events: TaskEvent[] }
 
 /** An orchestrator asking to act on another machine; the user allows it once, always (for that pair), or not. */

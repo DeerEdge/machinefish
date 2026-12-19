@@ -1,6 +1,7 @@
 import type { MachineState } from '@machinefish/protocol'
 import { Plus } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import s from './Dialog.module.css'
 import { hub } from './hub'
 import { ModelOptions } from './ModelOptions'
@@ -70,24 +71,34 @@ function TaskForm({ machines, onStart, onCancel }: Props & { onCancel?: () => vo
   )
 }
 
-export function NewTask(props: Props) {
+/** A compact button for beside a heading; its dialog lives under the body so the surroundings don't style it. */
+export function NewTask({ className, ...props }: Props & { className?: string }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const close = () => dialog.current?.close()
   return (
     <>
-      <button type="button" onClick={() => dialog.current?.showModal()}>
-        <Plus /> Task
+      <button
+        type="button"
+        className={className}
+        aria-label="New task"
+        title="New task"
+        onClick={() => dialog.current?.showModal()}
+      >
+        <Plus />
       </button>
-      <dialog ref={dialog} className={s.dialog} closedby="any">
-        <TaskForm
-          {...props}
-          onStart={() => {
-            props.onStart()
-            close()
-          }}
-          onCancel={close}
-        />
-      </dialog>
+      {createPortal(
+        <dialog ref={dialog} className={s.dialog} closedby="any">
+          <TaskForm
+            {...props}
+            onStart={() => {
+              props.onStart()
+              close()
+            }}
+            onCancel={close}
+          />
+        </dialog>,
+        document.body,
+      )}
     </>
   )
 }

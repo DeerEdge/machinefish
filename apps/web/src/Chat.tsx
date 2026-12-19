@@ -3,7 +3,7 @@ import { ArrowUp, Mic, Square } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { type Content, contentOf, count, describe, MCP } from './activity'
+import { type Content, contentOf, count, describe, MCP, textOf } from './activity'
 import s from './Chat.module.css'
 import { useDictation } from './dictation'
 import { hub } from './hub'
@@ -53,7 +53,6 @@ const MARKDOWN: Components = {
   },
 }
 
-const textOf = (c: Content['content']) => (typeof c === 'string' ? c : (c ?? []).map(p => p.text ?? '').join('\n'))
 const lineCount = (text = '') => (text.trimEnd() ? text.trimEnd().split('\n').length : 0)
 const truncate = (text: string) => {
   const lines = text.split('\n')

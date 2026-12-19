@@ -27,6 +27,7 @@
   --header-height: 46px;
   --titlebar-inset: 80px; /* room for the macOS traffic lights */
   --sidebar-width: 280px;
+  --timeline-width: 320px;
   --logo-size: 24px;
   --card-width: 340px;
   --chart-height: 84px;

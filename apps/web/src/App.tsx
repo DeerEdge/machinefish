@@ -1,4 +1,4 @@
-import { SunMoon } from 'lucide-react'
+import { History, SunMoon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Agents } from './Agents'
 import s from './App.module.css'
@@ -6,10 +6,11 @@ import { Blocks } from './Blocks'
 import { Logo } from './Logo'
 import { Machines } from './Machines'
 import { NeedsYou } from './NeedsYou'
-import { NewTask, StartTask } from './NewTask'
+import { StartTask } from './NewTask'
 import { Plugins } from './Plugins'
 import { Settings } from './Settings'
 import { Sidebar } from './Sidebar'
+import { Timeline } from './Timeline'
 import { UpdateNotice } from './UpdateNotice'
 import { Usage } from './Usage'
 import { useLayout } from './useLayout'
@@ -33,6 +34,8 @@ export function App() {
     return [...views, 'Usage' as const].find(v => v === saved) ?? 'Workspace'
   })
   useEffect(() => localStorage.setItem('view', view), [view])
+  const [timeline, setTimeline] = useState(() => localStorage.getItem('timeline') === 'open')
+  useEffect(() => localStorage.setItem('timeline', timeline ? 'open' : 'closed'), [timeline])
   const [theme, setTheme] = useState(initialTheme)
   const { machines, tasks, requests, loaded, settings } = useMachinefish()
   const layout = useLayout()
@@ -66,7 +69,7 @@ export function App() {
   }, [theme])
 
   return (
-    <div className={wide ? `${s.app} ${s.wide}` : s.app}>
+    <div className={[s.app, wide && s.wide, timeline && s.withTimeline].filter(Boolean).join(' ')}>
       <header className={s.header}>
         <span className={s.brand}>
           <Logo />
@@ -81,7 +84,9 @@ export function App() {
         </div>
         <span className={s.spacer} />
         <NeedsYou requests={requests} tasks={tasks} />
-        <NewTask machines={machines} onStart={startingTask} />
+        <button type="button" className={s.toggle} aria-pressed={timeline} onClick={() => setTimeline(!timeline)}>
+          <History /> Timeline
+        </button>
         <button type="button" aria-label="Toggle theme" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
           <SunMoon />
         </button>
@@ -102,6 +107,7 @@ export function App() {
             setView('Workspace')
           }}
           onShowTasks={() => setView('Agents')}
+          onStartTask={startingTask}
           onUsage={() => setView('Usage')}
         />
       )}
@@ -138,6 +144,16 @@ export function App() {
           <span className={s.empty}>{view} view lands in a later PR.</span>
         )}
       </main>
+      {timeline && (
+        <Timeline
+          tasks={tasks}
+          onOpen={id => {
+            layout.open('task', id)
+            setView('Workspace')
+          }}
+          onClose={() => setTimeline(false)}
+        />
+      )}
     </div>
   )
 }
