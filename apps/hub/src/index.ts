@@ -6,6 +6,7 @@ import {
   type Answer,
   type ClientMessage,
   type ClientRequest,
+  type Config,
   type Handshake,
   HUB_PORT,
   type HubMessage,
@@ -107,6 +108,23 @@ function permit(caller: TaskState, to: string, action: string) {
   })
 }
 
+// Each machine's plugins, marketplaces and skills. Agents get the union, so every agent has what any machine has.
+const configs = new Map<string, Config>()
+let shared = ''
+function shareConfig(from: WebSocket) {
+  const union: Config = { plugins: [], marketplaces: {}, skills: {} }
+  for (const c of configs.values()) {
+    union.plugins = [...new Set([...union.plugins, ...c.plugins])]
+    Object.assign(union.marketplaces, c.marketplaces)
+    union.skills = { ...c.skills, ...union.skills }
+  }
+  const text = JSON.stringify(union)
+  // Unchanged, only the reporting agent needs it (it may have just connected); changed, every agent does.
+  const targets = text === shared ? [from] : agentSockets.values()
+  shared = text
+  for (const ws of targets) json(ws, { t: 'config', config: union })
+}
+
 const hub: Hub = { machines, tasks, start: startTask, send: sendPrompt, stop: stopTask, permit }
 
 const streamOf = (data: RawData) => streams.get(unframe(data as Buffer).stream)
@@ -153,6 +171,9 @@ agents.on('connection', ws => {
       streams.delete(msg.stream)
       if (s) json(s.client, msg)
       return
+    } else if (msg.t === 'config') {
+      if (machine) configs.set(machine.id, msg.config)
+      return shareConfig(ws)
     } else if (machine) {
       const { t, ...stats } = msg
       const push = (history: number[], value: number) => [...history, value].slice(-HISTORY)

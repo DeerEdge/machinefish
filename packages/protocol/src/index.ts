@@ -64,6 +64,11 @@ export type TaskState = Task & { events: TaskEvent[] }
 export type Handshake = { id: string; from: string; to: string; taskId: string; action: string }
 export type Answer = 'once' | 'always' | 'deny'
 
+/** A machine's Claude setup that agents share: marketplace plugins (`name@marketplace`), marketplaces (name → the
+ * source `claude plugin marketplace add` takes), and the user's own skill files (path under ~/.claude/skills →
+ * base64). */
+export type Config = { plugins: string[]; marketplaces: Record<string, string>; skills: Record<string, string> }
+
 /** Agent → hub. */
 export type AgentMessage =
   | { t: 'hello'; machine: MachineInfo }
@@ -72,6 +77,7 @@ export type AgentMessage =
   | { t: 'task.event'; id: string; event: TaskEvent }
   | { t: 'task.exit'; id: string; ok: boolean }
   | { t: 'task.diff'; id: string; diff: string; error?: string }
+  | { t: 'config'; config: Config }
 
 /** Hub → agent. Stream ids are assigned by the hub and unique across machines. */
 export type HubMessage =
@@ -84,6 +90,8 @@ export type HubMessage =
   | { t: 'task.pr'; task: Task }
   | { t: 'task.send'; task: Task; prompt: string; token?: string }
   | { t: 'task.stop'; id: string }
+  /** Everything any machine has; agents add what they lack. */
+  | { t: 'config'; config: Config }
 
 /** Browser → hub. */
 export type ClientRequest =
