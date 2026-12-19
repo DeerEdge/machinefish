@@ -133,6 +133,12 @@ function transcript(events: TaskEvent[]) {
       else if (e.type === 'closed') out.push({ kind: 'note', key, text: String(e.text) })
       // One key for all of a reply's partials, so each just updates the row.
       else if (e.type === 'partial' && e.text) out.push({ kind: 'text', key: 'partial', text: String(e.text) })
+      // The hub's: the reply so far when its run ended.
+      else if (e.interrupted)
+        out.push(
+          { kind: 'text', key, text: String(contentOf(e)[0]?.text) },
+          { kind: 'note', key: `${key}stopped`, text: '(stopped)' },
+        )
       else if (e.type === 'result') {
         // Codex reports neither turns nor cost.
         const turns = typeof e.num_turns === 'number' ? ` · ${e.num_turns} turns` : ''
@@ -226,12 +232,17 @@ function Rows({ rows, running }: { rows: Row[]; running: boolean }) {
 const MAX_IMAGES = 5
 const MAX_BYTES = 10e6
 
-function Composer({ task }: { task: TaskState }) {
+function Composer({ task, focus }: { task: TaskState; focus: boolean }) {
   const [text, setText] = useState('')
   const [images, setImages] = useState<(Image & { url: string })[]>([])
   const [dropping, setDropping] = useState(false)
   const [note, setNote] = useState('')
   const field = useRef<HTMLTextAreaElement>(null)
+  // Only as it opens, like a terminal: refocusing on every click into the block would cut short selecting text.
+  const focusOnOpen = useRef(focus)
+  useEffect(() => {
+    if (focusOnOpen.current) field.current?.focus()
+  }, [])
   const mic = useDictation(setText)
   const running = task.status === 'running'
   // Each run's init event names the model it actually got, which the default (or an alias) leaves unsaid.
@@ -357,22 +368,27 @@ function Composer({ task }: { task: TaskState }) {
 }
 
 /** A task's Claude Code stream-json events as a terminal-style transcript: prose, and one row per tool call. */
-export function Chat({ task }: { task: TaskState }) {
+export function Chat({ task, focus }: { task: TaskState; focus: boolean }) {
   const end = useRef<HTMLDivElement>(null)
   const { events } = task
   const rows = useMemo(() => transcript(events), [events])
   const live = events.findLast(e => e.type === 'partial')
 
-  // Follow new output, a partial reply growing included, but only if the reader is already at the bottom.
+  // Opens at the end and follows new output, a partial reply growing included, unless the reader scrolled up.
+  const follow = useRef(true)
   useEffect(() => {
-    const list = end.current?.parentElement
-    if (events.length && list && list.scrollHeight - list.scrollTop - list.clientHeight < 120)
-      end.current?.scrollIntoView()
+    if (events.length && follow.current) end.current?.scrollIntoView()
   }, [events])
 
   return (
     <div className={s.chat}>
-      <div className={s.messages}>
+      <div
+        className={s.messages}
+        onScroll={e => {
+          const list = e.currentTarget
+          follow.current = list.scrollHeight - list.scrollTop - list.clientHeight < 120
+        }}
+      >
         <Rows rows={rows} running={task.status === 'running'} />
         {task.status === 'running' && !live?.text && (
           <p className={s.working} aria-live="polite">
@@ -381,7 +397,7 @@ export function Chat({ task }: { task: TaskState }) {
         )}
         <div ref={end} />
       </div>
-      <Composer task={task} />
+      <Composer task={task} focus={focus} />
     </div>
   )
 }

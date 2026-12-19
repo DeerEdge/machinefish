@@ -59,6 +59,10 @@ const QUERIES = new RegExp(
   `${ESC}\\](?:1\\d|4;\\d+);\\?(?:${BEL}|${ESC}\\\\)|${ESC}\\[[>=?]?[\\d;]*[cn]|${ESC}\\[\\?[\\d;]*\\$p|${ESC}\\[>\\d*q|${ESC}\\[\\?u`,
   'g',
 )
+// zsh marks output that didn't end in a newline with a `%` padded to the terminal's width, then returns to the line's
+// start and blanks it, so on its own line it vanishes. Replayed into a narrower terminal the padding wraps, leaving the
+// `%` behind, so it's padded to the width it's replayed at.
+const EOL_MARK = new RegExp(`(%(?:${ESC}\\[[\\d;]*m)*) +\r \r`, 'g')
 // Shells end with the agent (an app update restarts it), so each one's folder, recent output and Claude session are
 // saved, and a terminal block asking for its key afterwards gets a shell there with that output and session back. It's
 // the user's own terminal output: private to them, and only ever replayed into that block. A hub on another port (a
@@ -71,6 +75,7 @@ try {
   for (const [key, s] of Object.entries(JSON.parse(readFileSync(TERMINALS, 'utf8')))) saved.set(key, s as Saved)
 } catch {} // none saved yet
 const SAVE_MS = 5000
+const LSOF_MS = 1000
 const RESUME_QUIET_MS = 500
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // The saved output may end inside a program (claude, vim) that had the alternate screen, mouse reporting or a hidden
@@ -84,9 +89,10 @@ const restoredOutput = (out: string) =>
 let dirty = false
 
 /** Writes every shell's state now; the desktop app calls it as it quits. */
-export function saveTerminals() {
+export function saveTerminals(cwds = true) {
   // Ones not reopened since are kept, as many as there may be detached shells.
   const state = Object.fromEntries([...saved].slice(-MAX_DETACHED))
+  if (cwds) refreshCwds()
   for (const [key, { cwd, scrollback, command }] of shells)
     if (!command) state[key] = { cwd, scrollback, sessionId: sessions.find(s => s.key === key)?.sessionId }
   try {
@@ -97,23 +103,46 @@ export function saveTerminals() {
   }
 }
 
-/** A shell's working folder: shells don't report it unless their rc files emit OSC 7, so ask the system. */
-async function shellCwd(pid: number) {
-  if (process.platform === 'linux') return realpath(`/proc/${pid}/cwd`).catch(() => undefined)
-  if (process.platform !== 'darwin') return
-  const out = await run('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn']).catch(() => '')
-  return out
-    .split('\n')
-    .find(l => l.startsWith('n'))
-    ?.slice(1)
+/** Each shell's working folder: shells don't report it unless their rc files emit OSC 7, so ask the system, with one
+ * lsof for every shell. Synchronously when the app saves as it quits (right after a `cd`, perhaps), with a short
+ * timeout; in the background otherwise, as the agent shares the app's main process. */
+function refreshCwds(): void
+function refreshCwds(async: true): Promise<void>
+function refreshCwds(async?: true) {
+  const own = [...shells.values()].filter(s => !s.command)
+  if (process.platform === 'linux')
+    for (const s of own)
+      try {
+        s.cwd = realpathSync(`/proc/${s.pty.pid}/cwd`)
+      } catch {} // the shell has just exited
+  if (process.platform !== 'darwin' || !own.length) return async && Promise.resolve()
+  const args = ['-a', '-d', 'cwd', '-Fpn', '-p', own.map(s => s.pty.pid).join(',')]
+  // Each `p` line names a pid, and the `n` line after it that pid's folder.
+  const read = (out = '') => {
+    let shell: Shell | undefined
+    for (const line of out.split('\n'))
+      if (line[0] === 'p') shell = own.find(s => s.pty.pid === Number(line.slice(1)))
+      else if (line[0] === 'n' && shell) shell.cwd = line.slice(1)
+  }
+  // lsof exits 1 when any pid has gone, still listing the others.
+  const listed = (e: unknown) => read((e as { stdout?: string }).stdout)
+  if (async)
+    return new Promise<void>(done =>
+      execFile('lsof', args, { encoding: 'utf8', timeout: LSOF_MS }, (e, out) => done(e ? listed(e) : read(out))),
+    )
+  try {
+    read(execFileSync('lsof', args, { encoding: 'utf8', timeout: LSOF_MS }))
+  } catch (e) {
+    listed(e)
+  }
 }
 
 // Saved every few seconds while there's new output, so a crash loses little; each save finishes before the next.
 async function persist() {
   if (dirty) {
     dirty = false
-    for (const s of shells.values()) if (!s.command) s.cwd = (await shellCwd(s.pty.pid)) ?? s.cwd
-    saveTerminals()
+    await refreshCwds(true)
+    saveTerminals(false)
   }
   setTimeout(persist, SAVE_MS)
 }
@@ -932,7 +961,10 @@ function connect(attempt = 0) {
           send({ t: 'term.exit', stream: s.stream })
         })
       }
-      if (shell.scrollback) ws.send(frame(msg.stream, Buffer.from(shell.scrollback.replace(QUERIES, ''))))
+      if (shell.scrollback) {
+        const replay = shell.scrollback.replace(QUERIES, '').replace(EOL_MARK, `$1${' '.repeat(msg.cols - 1)}\r \r`)
+        ws.send(frame(msg.stream, Buffer.from(replay)))
+      }
       shell.stream = msg.stream
       streamShells.set(msg.stream, shell)
     } else if (msg.t === 'term.resize') streamShells.get(msg.stream)?.pty.resize(msg.cols, msg.rows)
