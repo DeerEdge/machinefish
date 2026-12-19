@@ -367,6 +367,11 @@ export function Chat({ task }: { task: TaskState }) {
     <div className={s.chat}>
       <div className={s.messages}>
         <Rows rows={rows} running={task.status === 'running'} />
+        {task.status === 'running' && (
+          <p className={s.working} aria-live="polite">
+            <i className={s.dot} data-status="running" /> Working…
+          </p>
+        )}
         <div ref={end} />
       </div>
       <Composer task={task} />
