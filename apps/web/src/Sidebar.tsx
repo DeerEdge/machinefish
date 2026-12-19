@@ -121,16 +121,24 @@ function AgentRow({ task: t, all, online, host = t.machineId, selected, onSelect
   )
 }
 
-/** A Claude session in one of the machine's terminals, with the subagents and background commands it started. */
+/** A Claude session in one of the machine's terminals, with the subagents and background commands it started, and the
+ * machinefish agents its terminal did. */
 function SessionRow({
   session: t,
+  machineId,
+  all,
   selected,
   onOpen,
+  onSelect,
 }: {
   session: TerminalSession
+  machineId: string
+  all: TaskState[]
   selected: string
   onOpen: (worker?: string) => void
+  onSelect: (taskId: string) => void
 }) {
+  const agents = all.filter(c => c.parentId === t.key && recent(c))
   return (
     <>
       <button
@@ -171,6 +179,13 @@ function SessionRow({
           ))}
         </div>
       )}
+      {agents.length > 0 && (
+        <div className={s.children}>
+          {agents.map(c => (
+            <AgentRow key={c.id} task={c} all={all} online host={machineId} selected={selected} onSelect={onSelect} />
+          ))}
+        </div>
+      )}
     </>
   )
 }
@@ -190,12 +205,12 @@ function MachineTree({
   onSelect,
   onOpenTerminal,
   onOpenSession,
-}: Props & { m: MachineState; all: TaskState[]; start: StartProps }) {
+  sessionKeys,
+}: Props & { m: MachineState; all: TaskState[]; start: StartProps; sessionKeys: Set<string> }) {
   const tasks = all.filter(t => t.machineId === m.id)
-  const repos = Map.groupBy(
-    tasks.filter(t => !t.parentId),
-    t => folderKey(t.repo, m.home),
-  )
+  // Agents a terminal started show under its Claude session, or without one (or once it's gone) at the top.
+  const top = (t: TaskState) => !t.parentId || (!sessionKeys.has(t.parentId) && !all.some(p => p.id === t.parentId))
+  const repos = Map.groupBy(tasks.filter(top), t => folderKey(t.repo, m.home))
   return (
     <>
       <div className={s.machineRow}>
@@ -216,8 +231,11 @@ function MachineTree({
           <SessionRow
             key={t.sessionId}
             session={t}
+            machineId={m.id}
+            all={all}
             selected={selected}
             onOpen={worker => onOpenSession(m.id, t.key, worker)}
+            onSelect={onSelect}
           />
         ))}
       {[...repos].map(([repo, list]) => (
@@ -254,6 +272,7 @@ export function Sidebar({
   onUsage,
   ...props
 }: SidebarProps) {
+  const sessionKeys = new Set(machines.flatMap(m => (m.online && m.sessions?.map(t => t.key)) || []))
   return (
     <nav className={s.nav}>
       <button type="button" className={cx(s.row, s.link)} onClick={onSearch}>
@@ -282,6 +301,7 @@ export function Sidebar({
           m={m}
           all={tasks}
           start={{ machines, tasks, settings, onStart: onStartTask }}
+          sessionKeys={sessionKeys}
           {...props}
         />
       ))}

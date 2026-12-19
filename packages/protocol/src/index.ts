@@ -288,6 +288,8 @@ export type AgentMessage =
   | { t: 'mcp'; mcp: McpServer[]; error?: string }
   /** Sent when they change and on connecting. */
   | { t: 'terminal.sessions'; sessions: TerminalSession[] }
+  /** Each open shell's key to the hub's tools, by its key; sent on connecting and as shells open and close. */
+  | { t: 'terminal.tokens'; tokens: Record<string, string> }
   /** Absent `folder`: there's no folder at that path. */
   | { t: 'folder'; id: number; folder?: Folder }
   /** The image file asked for, base64-encoded; absent `data`: it isn't one the chat may show. */
