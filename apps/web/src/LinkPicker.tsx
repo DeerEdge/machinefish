@@ -11,11 +11,15 @@ declare global {
       /** Starts macOS Dictation in the focused field; macOS only. */
       dictate?(): Promise<void>
       /** The newer release, if any (packaged app only). */
-      checkUpdate(): Promise<{ version: string; current: string; page: string } | undefined>
-      /** Installs it and restarts (macOS); elsewhere opens the release page. */
+      checkUpdate(): Promise<{ version: string; current: string; page: string; staged?: boolean } | undefined>
+      /** Downloads it next to the app, which restarts into it once idle (macOS); elsewhere opens the release page. */
       installUpdate(): Promise<void>
       /** Download progress of an update being installed, 0–100; returns an unsubscribe. */
       onUpdateProgress(listener: (percent: number) => void): () => void
+      /** Restarts into the downloaded update now, stopping whatever runs. */
+      restartUpdate(): Promise<void>
+      /** What a restart would stop, every few seconds once an update is downloaded; returns an unsubscribe. */
+      onUpdateBusy(listener: (busy: { runs: number; terminals: string[] }) => void): () => void
     }
   }
 }

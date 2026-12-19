@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { HUB_PORT } from '@machinefish/protocol'
 import { app, BrowserWindow, ipcMain, Menu, screen, shell } from 'electron'
-import { checkUpdate, installUpdate, type Update } from './update.ts'
+import { applyUpdate, checkUpdate, stageUpdate, type Update } from './update.ts'
 
 const mac = process.platform === 'darwin'
 // `pnpm dev` runs the hub, agent and Vite dev server itself, so --dev only opens a window on Vite (hot reload).
@@ -22,13 +22,14 @@ if (app.isPackaged && process.platform !== 'win32') {
     process.env.PATH = out.split('__PATH__').at(-1) || process.env.PATH
   } catch {} // keep the inherited PATH
 }
+let agent: typeof import('../../agent/src/index.ts') | undefined
 if (!dev) {
   // Packaged builds ship the UI as a resource; from source the hub finds apps/web/dist itself.
   if (app.isPackaged) process.env.MACHINEFISH_UI_DIR ??= path.join(process.resourcesPath, 'ui')
   await import('../../hub/src/index.ts')
   // The hub has read it; terminals the agent opens must not inherit it, or a hub started there serves this UI.
   delete process.env.MACHINEFISH_UI_DIR
-  await import('../../agent/src/index.ts')
+  agent = await import('../../agent/src/index.ts')
 }
 
 // Browsers a link can be opened in (macOS for now; elsewhere the UI offers the default browser only).
@@ -53,17 +54,60 @@ ipcMain.handle('dictate', () => mac && Menu.sendActionToFirstResponder('startDic
 
 // The UI asks; only the latest check's release can be installed, so the page can't pick what gets downloaded.
 let update: Update | undefined
-ipcMain.handle('update.check', async () => (update = await checkUpdate().catch(() => update)))
-ipcMain.handle('update.install', e => {
-  if (!update) return
-  if (!mac) return shell.openExternal(update.page)
+let staging = false
+ipcMain.handle('update.check', async () => {
+  // Once one is staged, it's the one the app restarts into.
+  if (!update?.staged) update = await checkUpdate().catch(() => update)
+  return update
+})
+ipcMain.handle('update.install', async e => {
+  // A check may replace `update` while this downloads, so stage what was asked for.
+  const release = update
+  if (!release || release.staged || staging) return
+  if (!mac) return shell.openExternal(release.page)
+  staging = true
   let percent = -1
-  return installUpdate(update, done => {
+  await stageUpdate(release, done => {
     if (Math.floor(done * 100) === percent) return
     percent = Math.floor(done * 100)
     e.sender.send('update.progress', percent)
+  }).finally(() => {
+    staging = false
   })
+  update = { ...release, staged: true }
+  restartWhenIdle()
 })
+// Quitting swaps in the staged app (see will-quit), so the relaunch starts the new version.
+const restart = () => {
+  app.relaunch()
+  app.quit()
+}
+ipcMain.handle('update.restart', () => update?.staged && restart())
+app.on('will-quit', () => {
+  if (!update?.staged) return
+  update.staged = false
+  try {
+    applyUpdate()
+  } catch (e) {
+    console.error('update:', e)
+  }
+})
+// A restart stops every run and terminal, so it waits until nothing has run for a while, telling the UI what's busy.
+const IDLE_MS = 30_000
+function restartWhenIdle() {
+  let idleSince = Date.now()
+  const tick = () => {
+    const busy = agent?.busy() ?? { runs: 0, terminals: [] }
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send('update.busy', busy)
+    if (busy.runs || busy.terminals.length) idleSince = Date.now()
+    else if (Date.now() - idleSince >= IDLE_MS) {
+      clearInterval(timer)
+      restart()
+    }
+  }
+  const timer = setInterval(tick, 5000)
+  tick()
+}
 
 // The window comes back where it was after a restart (an update included); the UI restores its own layout.
 const BOUNDS = path.join(app.getPath('userData'), 'window.json')
