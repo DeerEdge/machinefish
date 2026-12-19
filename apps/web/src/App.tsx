@@ -105,7 +105,13 @@ export function App() {
             <StartTask machines={machines} onStart={startingTask} />
           )
         ) : view === 'Machines' ? (
-          <Machines machines={machines} />
+          <Machines
+            machines={machines}
+            onRun={(id, command) => {
+              layout.open('terminal', id, command)
+              setView('Workspace')
+            }}
+          />
         ) : view === 'Agents' ? (
           <Agents
             tasks={tasks}

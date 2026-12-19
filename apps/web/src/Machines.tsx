@@ -1,5 +1,6 @@
-import type { MachineState } from '@machinefish/protocol'
+import type { Account, AccountCommand, Accounts, MachineState } from '@machinefish/protocol'
 import { Monitor } from 'lucide-react'
+import { AgentLogo } from './AgentLogo'
 import s from './Machines.module.css'
 
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
@@ -57,7 +58,88 @@ function Legend({ items }: { items: [string, string][] }) {
   )
 }
 
-function MachineCard({ m }: { m: MachineState }) {
+type Run = (machineId: string, command: AccountCommand) => void
+
+// Each CLI's own sign-in flows, run in a terminal on the machine: [label, what it does, command].
+const clis: Record<
+  keyof Accounts,
+  { name: string; signIn: [string, string, AccountCommand][]; signOut: AccountCommand }
+> = {
+  claude: {
+    name: 'Claude Code',
+    signIn: [
+      ['Sign in', 'Claude subscription, in a browser', 'claude auth login'],
+      ['Console', 'Anthropic Console, billed by API usage', 'claude auth login --console'],
+    ],
+    signOut: 'claude auth logout',
+  },
+  codex: {
+    name: 'Codex',
+    signIn: [
+      ['Sign in', 'ChatGPT subscription, in a browser', 'codex login'],
+      ['Device code', 'ChatGPT with a code, for a machine without a browser', 'codex login --device-auth'],
+      ['API key', 'Paste an OpenAI API key into the terminal', 'codex login --with-api-key'],
+    ],
+    signOut: 'codex logout',
+  },
+}
+
+function describe({ method, plan, email }: Account) {
+  const how = {
+    subscription: plan ? `${plan[0].toUpperCase()}${plan.slice(1)} plan` : 'Subscription',
+    'api-key': 'API key',
+    other: 'Signed in',
+  }
+  return method === 'none' ? 'Not signed in' : [how[method], email].filter(Boolean).join(' · ')
+}
+
+/** Sign-in status for each CLI the machine has, with its sign-in or sign-out. */
+function AccountsList({ m, onRun }: { m: MachineState; onRun: Run }) {
+  const rows = (Object.keys(clis) as (keyof Accounts)[]).flatMap(cli => {
+    const account = m.accounts?.[cli]
+    return account ? [{ cli, account, ...clis[cli] }] : []
+  })
+  if (!rows.length) return null
+  return (
+    <>
+      <h4 className={s.label}>Accounts</h4>
+      <ul className={s.accounts}>
+        {rows.map(({ cli, account, name, signIn, signOut }) => (
+          <li key={cli}>
+            <AgentLogo agent={cli} />
+            <span className={s.account}>
+              {name}
+              <small title={describe(account)}>{describe(account)}</small>
+            </span>
+            {account.method === 'none' ? (
+              signIn.map(([label, hint, command]) => (
+                <button
+                  key={command}
+                  type="button"
+                  title={hint}
+                  disabled={!m.online}
+                  onClick={() => onRun(m.id, command)}
+                >
+                  {label}
+                </button>
+              ))
+            ) : (
+              <button
+                type="button"
+                disabled={!m.online}
+                onClick={() => confirm(`Sign ${name} out on ${m.id}?`) && onRun(m.id, signOut)}
+              >
+                Sign out
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </>
+  )
+}
+
+function MachineCard({ m, onRun }: { m: MachineState; onRun: Run }) {
   const st = m.stats
   const net = Math.max(1, ...m.netRx, ...m.netTx)
   return (
@@ -68,6 +150,7 @@ function MachineCard({ m }: { m: MachineState }) {
       <p className={s.meta}>
         {m.os} {m.osVersion} · {m.arch} · {m.online ? (st ? `up ${duration(st.uptime)}` : 'connecting') : 'offline'}
       </p>
+      <AccountsList m={m} onRun={onRun} />
 
       <h4 className={s.label}>Compute & memory</h4>
       <Chart series={{ mem: m.mem.map(v => (v / m.memTotal) * 100), cpu: m.cpu }} max={100} />
@@ -144,12 +227,12 @@ function MachineCard({ m }: { m: MachineState }) {
   )
 }
 
-export function Machines({ machines }: { machines: MachineState[] }) {
+export function Machines({ machines, onRun }: { machines: MachineState[]; onRun: Run }) {
   if (!machines.length) return <p className={s.empty}>No machines connected.</p>
   return (
     <div className={s.grid}>
       {machines.map(m => (
-        <MachineCard key={m.id} m={m} />
+        <MachineCard key={m.id} m={m} onRun={onRun} />
       ))}
     </div>
   )

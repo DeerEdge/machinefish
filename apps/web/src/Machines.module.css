@@ -179,3 +179,43 @@
 .legend span:nth-child(2) i {
   color: var(--success);
 }
+
+.accounts {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.accounts li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.account {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.account small {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.accounts button {
+  background: var(--hover);
+  font-size: var(--text-xs);
+}
+
+.accounts button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}

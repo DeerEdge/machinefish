@@ -38,6 +38,7 @@ export type MachineState = MachineInfo & {
   /** User-scope marketplace plugin ids (`name@marketplace`) from the machine's last config. */
   plugins?: string[]
   usage?: Usage
+  accounts?: Accounts
 }
 
 /** A plan limit window (`5h`, `7d`, …) as the tool last reported it; `resetsAt` in ms since the epoch. */
@@ -58,6 +59,21 @@ export type ToolUsage = { limits?: Limit[]; limitsAt?: number; plan?: string; da
 
 /** A machine's Claude Code and Codex usage, from local files only: numbers, never transcript content. */
 export type Usage = { claude: ToolUsage; codex: ToolUsage }
+
+/** How a CLI on the machine is signed in, as its own status command reports it. */
+export type Account = { method: 'subscription' | 'api-key' | 'other' | 'none'; plan?: string; email?: string }
+/** A CLI the machine lacks, or whose status couldn't be read, has no entry. */
+export type Accounts = { claude?: Account; codex?: Account }
+
+/** What a terminal may run instead of a shell: the CLIs' own sign-in and sign-out flows, so credentials stay with them. */
+export type AccountCommand =
+  | 'claude auth login'
+  | 'claude auth login --console'
+  | 'claude auth logout'
+  | 'codex login'
+  | 'codex login --device-auth'
+  | 'codex login --with-api-key'
+  | 'codex logout'
 
 export type Size = { cols: number; rows: number }
 
@@ -114,6 +130,7 @@ export type AgentMessage =
   | { t: 'config'; config: Config }
   | ({ t: 'plugin.result' } & PluginInstall & { error?: string })
   | { t: 'usage'; usage: Usage }
+  | { t: 'accounts'; accounts: Accounts }
 
 /** A plugin to install: user scope, or project scope in `repo` (a folder on that machine) when set. */
 export type PluginInstall = { plugin: string; repo?: string }
@@ -121,7 +138,7 @@ export type PluginInstall = { plugin: string; repo?: string }
 /** Hub → agent. Stream ids are assigned by the hub and unique across machines. */
 export type HubMessage =
   /** `key` names the shell: opening an existing key reattaches to it (replaying its scrollback). */
-  | ({ t: 'term.open'; stream: number; key: string; cwd?: string } & Size)
+  | ({ t: 'term.open'; stream: number; key: string; cwd?: string; command?: AccountCommand } & Size)
   | ({ t: 'term.resize'; stream: number } & Size)
   /** Detaches the stream; the shell keeps running until `term.kill`. */
   | { t: 'term.close'; stream: number }
@@ -140,7 +157,7 @@ export type HubMessage =
 /** Browser → hub. */
 export type ClientRequest =
   /** `cwd` may be a task's worktree; the agent opens anything else in the home folder. */
-  | ({ t: 'term.open'; ref: string; machineId: string; key: string; cwd?: string } & Size)
+  | ({ t: 'term.open'; ref: string; machineId: string; key: string; cwd?: string; command?: AccountCommand } & Size)
   | ({ t: 'term.resize'; stream: number } & Size)
   | { t: 'term.close'; stream: number }
   | { t: 'term.kill'; machineId: string; key: string }
