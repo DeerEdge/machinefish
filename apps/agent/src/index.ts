@@ -25,7 +25,18 @@ const HUB_URL = process.env.MACHINEFISH_HUB ?? `ws://127.0.0.1:${HUB_PORT}/agent
 const STATS_MS = 2000
 const platforms: Record<string, OS> = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' }
 const SHELL = process.env.SHELL ?? (process.platform === 'win32' ? 'powershell.exe' : 'bash')
-const terminals = new Map<number, IPty>()
+// Shells outlive the hub connection and the page, so a reload or hub restart reattaches to them by key; each keeps
+// its recent output to replay. Detached shells beyond MAX_DETACHED are closed, oldest first.
+type Shell = { pty: IPty; stream?: number; scrollback: string }
+const shells = new Map<string, Shell>()
+const streamShells = new Map<number, Shell>()
+const SCROLLBACK = 256 * 1024
+const MAX_DETACHED = 16
+function detach(stream: number) {
+  const shell = streamShells.get(stream)
+  streamShells.delete(stream)
+  if (shell?.stream === stream) shell.stream = undefined
+}
 const WORKTREES = path.join(os.homedir(), '.machinefish', 'worktrees')
 let hub: WebSocket | undefined
 // Tasks outlive a hub connection, so they report through whichever socket is current.
@@ -444,7 +455,7 @@ function connect(attempt = 0) {
   ws.on('message', (data, binary) => {
     if (binary) {
       const { stream, data: bytes } = unframe(data as Buffer)
-      return terminals.get(stream)?.write(Buffer.from(bytes))
+      return streamShells.get(stream)?.pty.write(Buffer.from(bytes))
     }
     const msg = JSON.parse(String(data)) as HubMessage
     if (msg.t === 'config') applying = applying.then(() => applyConfig(msg.config)).catch(console.error)
@@ -458,23 +469,38 @@ function connect(attempt = 0) {
         e => send({ t: 'task.diff', id: msg.id, diff: '', error: errorText(e) }),
       )
     else if (msg.t === 'term.open') {
-      const pty = spawn(SHELL, [], { cols: msg.cols, rows: msg.rows, cwd: shellDir(msg.cwd), env: process.env })
-      terminals.set(msg.stream, pty)
-      pty.onData(d => ws.send(frame(msg.stream, Buffer.from(d))))
-      pty.onExit(() => {
-        if (terminals.delete(msg.stream)) send({ t: 'term.exit', stream: msg.stream })
-      })
-    } else if (msg.t === 'term.resize') terminals.get(msg.stream)?.resize(msg.cols, msg.rows)
-    else {
-      terminals.get(msg.stream)?.kill()
-      terminals.delete(msg.stream)
-    }
+      let shell = shells.get(msg.key)
+      if (shell) {
+        if (shell.stream !== undefined) detach(shell.stream)
+        shell.pty.resize(msg.cols, msg.rows)
+        if (shell.scrollback) ws.send(frame(msg.stream, Buffer.from(shell.scrollback)))
+      } else {
+        const detached = [...shells.entries()].filter(([, s]) => s.stream === undefined)
+        if (detached.length >= MAX_DETACHED) detached[0][1].pty.kill()
+        const pty = spawn(SHELL, [], { cols: msg.cols, rows: msg.rows, cwd: shellDir(msg.cwd), env: process.env })
+        const s: Shell = { pty, scrollback: '' }
+        shell = s
+        shells.set(msg.key, s)
+        pty.onData(d => {
+          s.scrollback = (s.scrollback + d).slice(-SCROLLBACK)
+          if (s.stream !== undefined && hub?.readyState === WebSocket.OPEN) hub.send(frame(s.stream, Buffer.from(d)))
+        })
+        pty.onExit(() => {
+          shells.delete(msg.key)
+          if (s.stream === undefined) return
+          streamShells.delete(s.stream)
+          send({ t: 'term.exit', stream: s.stream })
+        })
+      }
+      shell.stream = msg.stream
+      streamShells.set(msg.stream, shell)
+    } else if (msg.t === 'term.resize') streamShells.get(msg.stream)?.pty.resize(msg.cols, msg.rows)
+    else if (msg.t === 'term.kill') shells.get(msg.key)?.pty.kill()
+    else detach(msg.stream)
   })
   ws.on('error', () => {}) // reported via 'close'
   ws.on('close', () => {
-    // Without scrollback resume yet, a terminal can't be reattached, so don't leave shells running.
-    for (const pty of terminals.values()) pty.kill()
-    terminals.clear()
+    for (const stream of [...streamShells.keys()]) detach(stream)
     // Exponential backoff with jitter so many agents don't reconnect in lockstep after a hub restart.
     const delay = Math.min(30_000, 1000 * 2 ** attempt) * (0.8 + Math.random() * 0.4)
     setTimeout(() => connect(attempt + 1), delay)

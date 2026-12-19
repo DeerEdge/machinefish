@@ -163,7 +163,7 @@ function endStreams(match: (s: { client: WebSocket; agent: WebSocket }) => boole
   for (const [stream, s] of streams) {
     if (!match(s)) continue
     streams.delete(stream)
-    json(s[notify], notify === 'client' ? { t: 'term.exit', stream } : { t: 'term.close', stream })
+    json(s[notify], notify === 'client' ? { t: 'term.exit', stream, lost: true } : { t: 'term.close', stream })
   }
 }
 
@@ -255,11 +255,15 @@ clients.on('connection', ws => {
       else if (task.status !== 'running') json(agent, { t: 'task.pr', task: taskOnly(task) })
     } else if (msg.t === 'term.open') {
       const agent = agentSockets.get(msg.machineId)
-      if (!agent) return
+      // Stream 0 is the one a terminal waits on, so it retries once the machine is back.
+      if (!agent) return json(ws, { t: 'term.exit', stream: 0, lost: true })
       const stream = nextStream++
       streams.set(stream, { client: ws, agent })
-      json(agent, { t: 'term.open', stream, cwd: msg.cwd, cols: msg.cols, rows: msg.rows })
+      json(agent, { t: 'term.open', stream, key: msg.key, cwd: msg.cwd, cols: msg.cols, rows: msg.rows })
       json(ws, { t: 'term.opened', ref: msg.ref, stream })
+    } else if (msg.t === 'term.kill') {
+      const agent = agentSockets.get(msg.machineId)
+      if (agent) json(agent, { t: 'term.kill', key: msg.key })
     } else {
       const s = streams.get(msg.stream)
       if (s?.client !== ws) return

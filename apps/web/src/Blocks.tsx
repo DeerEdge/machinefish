@@ -2,6 +2,7 @@ import type { TaskState } from '@machinefish/protocol'
 import { Maximize2, Minimize2, SquareTerminal, X } from 'lucide-react'
 import { AgentLogo } from './AgentLogo'
 import s from './Blocks.module.css'
+import { hub } from './hub'
 import { TaskView } from './TaskView'
 import { Terminal } from './Terminal'
 import type { Block, useLayout } from './useLayout'
@@ -29,13 +30,20 @@ function BlockView({ block, layout, tasks }: Props & { block: Block }) {
         >
           {isMax ? <Minimize2 /> : <Maximize2 />}
         </button>
-        <button type="button" aria-label="Close" onClick={() => layout.close(block.id)}>
+        <button
+          type="button"
+          aria-label="Close"
+          onClick={() => {
+            if (block.kind === 'terminal') hub.send({ t: 'term.kill', machineId: block.target, key: block.id })
+            layout.close(block.id)
+          }}
+        >
           <X />
         </button>
       </header>
       <div className={s.body}>
         {block.kind === 'terminal' ? (
-          <Terminal machineId={block.target} />
+          <Terminal machineId={block.target} shellKey={block.id} />
         ) : task ? (
           <TaskView task={task} />
         ) : (

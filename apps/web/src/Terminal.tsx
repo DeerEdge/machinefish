@@ -14,7 +14,8 @@ const themeFromTokens = () => ({
   selectionBackground: token('--hover'),
 })
 
-export function Terminal({ machineId, cwd }: { machineId: string; cwd?: string }) {
+/** A shell on `machineId`, named by `shellKey`: it survives reloads and hub restarts until killed with that key. */
+export function Terminal({ machineId, shellKey, cwd }: { machineId: string; shellKey: string; cwd?: string }) {
   const el = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -31,9 +32,28 @@ export function Terminal({ machineId, cwd }: { machineId: string; cwd?: string }
     const ref = crypto.randomUUID()
     const encoder = new TextEncoder()
     let stream = 0
+    // Lost: the hub or the machine went away, so reattach (the agent replays the scrollback) once it's back.
+    let lost = false
+    const open = () => {
+      stream = 0
+      hub.send({ t: 'term.open', ref, machineId, key: shellKey, cwd, cols: xterm.cols, rows: xterm.rows })
+    }
+    const reattach = () => {
+      lost = false
+      xterm.reset()
+      open()
+    }
     const offMsg = hub.on(msg => {
       if (msg.t === 'term.opened' && msg.ref === ref) stream = msg.stream
-      else if (msg.t === 'term.exit' && msg.stream === stream) xterm.write('\r\n[process exited]\r\n')
+      else if (msg.t === 'term.exit' && msg.stream === stream) {
+        stream = 0
+        if (msg.lost) lost = true
+        else xterm.write('\r\n[process exited]\r\n')
+      } else if (msg.t === 'snapshot') {
+        // A snapshot after the shell was open means the hub connection was replaced.
+        if (stream) lost = true
+        if (lost && msg.machines.some(m => m.id === machineId && m.online)) reattach()
+      } else if (msg.t === 'machine' && lost && msg.machine.id === machineId && msg.machine.online) reattach()
     })
     const offBytes = hub.onBytes((id, data) => id === stream && xterm.write(data))
     const input = xterm.onData(d => stream && hub.sendBytes(stream, encoder.encode(d)))
@@ -46,19 +66,12 @@ export function Terminal({ machineId, cwd }: { machineId: string; cwd?: string }
       xterm.options.theme = themeFromTokens()
     })
     retheme.observe(document.documentElement, { attributeFilter: ['data-theme'] })
-    hub.send({ t: 'term.open', ref, machineId, cwd, cols: xterm.cols, rows: xterm.rows })
+    open()
     xterm.focus()
 
     return () => {
+      // Detach only: the shell keeps running for the next mount (closing the block kills it).
       if (stream) hub.send({ t: 'term.close', stream })
-      else {
-        // Unmounted before the hub answered: close the shell as soon as it exists.
-        const off = hub.on(msg => {
-          if (msg.t !== 'term.opened' || msg.ref !== ref) return
-          hub.send({ t: 'term.close', stream: msg.stream })
-          off()
-        })
-      }
       resize.disconnect()
       retheme.disconnect()
       input.dispose()
@@ -66,7 +79,7 @@ export function Terminal({ machineId, cwd }: { machineId: string; cwd?: string }
       offMsg()
       xterm.dispose()
     }
-  }, [machineId, cwd])
+  }, [machineId, shellKey, cwd])
 
   return <div ref={el} className={s.terminal} />
 }
