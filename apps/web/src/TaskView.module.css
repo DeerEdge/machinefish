@@ -5,8 +5,7 @@
   min-height: 0;
 }
 
-.header,
-.pane {
+.header {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -16,8 +15,7 @@
   font-size: var(--text-sm);
 }
 
-.header button,
-.pane button {
+.header button {
   flex-shrink: 0;
   padding: var(--space-1) var(--space-2);
   white-space: nowrap;
@@ -25,8 +23,7 @@
   color: inherit;
 }
 
-.header button:is(:hover, :focus-visible, [aria-pressed="true"]),
-.pane button:is(:hover, :focus-visible) {
+.header button:is(:hover, :focus-visible) {
   background: var(--hover);
   color: var(--text);
 }
@@ -38,8 +35,7 @@
   cursor: default;
 }
 
-.meta,
-.path {
+.meta {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -47,25 +43,4 @@
   overflow: hidden;
   font: var(--text-xs) var(--font-mono);
   white-space: nowrap;
-}
-
-/* The chat alone, or the chat and the terminal side by side, sharing the width evenly. */
-.panes {
-  display: grid;
-  flex: 1;
-  grid-auto-columns: minmax(0, 1fr);
-  grid-auto-flow: column;
-  grid-template-rows: minmax(0, 1fr);
-  min-height: 0;
-}
-
-.terminal {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  border-left: 1px solid var(--hover);
-}
-
-.pane {
-  padding-top: var(--space-2);
-  border-bottom: none;
 }

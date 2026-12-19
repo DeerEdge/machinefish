@@ -1,7 +1,7 @@
 import type { MachineState, TokenDay, ToolUsage } from '@machinefish/protocol'
 import { Monitor } from 'lucide-react'
 import { AgentLogo } from './AgentLogo'
-import { duration } from './Machines'
+import { AccountsList, duration, type Run } from './Machines'
 import m from './Machines.module.css'
 import s from './Usage.module.css'
 
@@ -124,16 +124,22 @@ function Tokens({ days }: { days: TokenDay[] }) {
   )
 }
 
-/** Plan limits and token use per machine and tool, as each machine's agent reads them from local files. */
-export function Usage({ machines }: { machines: MachineState[] }) {
+/** Per machine, the CLIs' accounts with their sign-in, then plan limits and token use per tool as the machine's agent
+ * reads them from local files. */
+export function Usage({ machines, onRun }: { machines: MachineState[]; onRun: Run }) {
   if (!machines.length) return <p className={m.empty}>No machines connected.</p>
   return (
     <div className={m.grid}>
-      {machines.map(({ id, online, usage }) => (
+      <p className={s.intro}>
+        Sign in with your Claude or ChatGPT subscription, or an API key. machinefish runs the provider&apos;s own
+        sign-in on that machine and never sees your password or keys.
+      </p>
+      {machines.map(({ id, online, usage, accounts }) => (
         <section key={id} className={cx(m.card, !online && m.offline)}>
           <h3 className={m.name}>
             <Monitor /> {id}
           </h3>
+          <AccountsList m={{ id, online, accounts }} onRun={onRun} />
           {usage ? (
             (Object.keys(tools) as (keyof typeof tools)[]).map(tool => (
               <div key={tool}>
