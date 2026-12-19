@@ -1,0 +1,112 @@
+.timeline {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: var(--space-3) var(--space-2);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--space-3) var(--space-2);
+  color: var(--muted);
+  font: var(--text-sm) var(--font-pixel);
+}
+
+.head button,
+.link {
+  padding: var(--space-1);
+  background: none;
+  color: var(--muted);
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+}
+
+.row {
+  flex: 1;
+  min-width: 0;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  background: none;
+  color: inherit;
+  text-align: left;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.row:hover,
+.head button:hover,
+.link:hover {
+  background: var(--hover);
+}
+
+.item svg {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  color: var(--muted);
+}
+
+.text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.text b {
+  font-weight: 500;
+}
+
+.where {
+  flex: 0 1 auto;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.where,
+.row time {
+  color: var(--muted);
+  font: var(--text-xs) var(--font-mono);
+}
+
+.row time {
+  flex: none;
+}
+
+.item :is(.done, .pass) {
+  color: var(--success);
+}
+
+.item :is(.failed, .fail) {
+  color: var(--danger);
+}
+
+.item :is(.commit, .merge, .pr) {
+  color: var(--info);
+}
+
+.empty {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+@media (max-width: 860px) {
+  .timeline {
+    display: none;
+  }
+}
