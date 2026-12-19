@@ -16,16 +16,14 @@ export function NeedsYou({ requests, tasks }: { requests: Handshake[]; tasks: Ta
 
   return (
     <>
-      <button
-        type="button"
-        className={requests.length ? s.alert : undefined}
-        onClick={() => dialog.current?.showModal()}
-      >
-        <Bell /> {requests.length} need you
-      </button>
+      {/* Only while something waits: the list opens by itself, and this brings it back once closed. */}
+      {requests.length > 0 && (
+        <button type="button" className={s.alert} onClick={() => dialog.current?.showModal()}>
+          <Bell /> {requests.length} need you
+        </button>
+      )}
       <dialog ref={dialog} className={s.dialog} closedby="any">
         <div className={s.form}>
-          {requests.length ? null : <p className={s.muted}>Nothing needs you.</p>}
           {requests.map(r => (
             <section key={r.id} className={s.request}>
               <h3>

@@ -22,13 +22,14 @@
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
+  --pad: var(--space-4);
   gap: var(--space-4);
-  padding: 0 var(--space-4);
+  padding: 0 var(--space-4) 0 var(--pad);
   background: color-mix(in srgb, var(--surface) 88%, transparent);
 }
 
 :global([data-titlebar="inset"]) .header {
-  padding-left: var(--titlebar-inset);
+  --pad: var(--titlebar-inset);
   -webkit-app-region: drag;
 }
 
@@ -36,7 +37,9 @@
   -webkit-app-region: no-drag;
 }
 
+/* As wide as it takes for the tabs to start where the main panel does. */
 .brand {
+  width: calc(var(--sidebar-width) + var(--space-3) - var(--pad) - var(--space-4));
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -82,5 +85,9 @@
   .app,
   .wide.withTimeline {
     grid-template: var(--header-height) 1fr / 1fr;
+  }
+
+  .brand {
+    width: auto;
   }
 }
