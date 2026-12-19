@@ -134,8 +134,8 @@ export type ClientMessage =
   /** One machine finished (or couldn't start) an install. */
   | ({ t: 'plugin.result'; machineId: string } & PluginInstall & { error?: string })
 
-/** `name@marketplace`: letters, digits, `.`, `_`, `-`, never starting with `-`, so it can't pass as a flag. */
-export const PLUGIN_ID = /^[\w.][\w.-]*@[\w.][\w.-]*$/
+/** `name@marketplace`: letters, digits, `.`, `_`, `-`, starting with a letter or digit, so it can't pass as a flag. */
+export const PLUGIN_ID = /^\w[\w.-]*@\w[\w.-]*$/
 
 // MACHINEFISH_PORT lets a second instance (a dev build next to the app) run beside the first.
 export const HUB_PORT = Number(globalThis.process?.env.MACHINEFISH_PORT) || 7070
