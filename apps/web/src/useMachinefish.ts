@@ -7,6 +7,7 @@ export function useMachinefish() {
   const [machines, setMachines] = useState<MachineState[]>([])
   const [tasks, setTasks] = useState<Record<string, TaskState>>({})
   const [requests, setRequests] = useState<Handshake[]>([])
+  const [loaded, setLoaded] = useState(false)
   useEffect(
     () =>
       hub.on(msg => {
@@ -14,6 +15,7 @@ export function useMachinefish() {
           setMachines(msg.machines)
           setTasks(Object.fromEntries(msg.tasks.map(t => [t.id, t])))
           setRequests(msg.requests)
+          setLoaded(true)
         } else if (msg.t === 'requests') setRequests(msg.requests)
         else if (msg.t === 'machine') setMachines(ms => [...ms.filter(m => m.id !== msg.machine.id), msg.machine])
         else if (msg.t === 'task')
@@ -26,5 +28,10 @@ export function useMachinefish() {
       }),
     [],
   )
-  return { machines: machines.toSorted((a, b) => a.id.localeCompare(b.id)), tasks: Object.values(tasks), requests }
+  return {
+    machines: machines.toSorted((a, b) => a.id.localeCompare(b.id)),
+    tasks: Object.values(tasks),
+    requests,
+    loaded,
+  }
 }

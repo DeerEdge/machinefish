@@ -4,7 +4,7 @@ import { useRef } from 'react'
 import s from './Dialog.module.css'
 import { hub } from './hub'
 
-export function NewTask({ machines }: { machines: MachineState[] }) {
+export function NewTask({ machines, onStart }: { machines: MachineState[]; onStart: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const online = machines.filter(m => m.online)
 
@@ -12,6 +12,7 @@ export function NewTask({ machines }: { machines: MachineState[] }) {
     const repo = String(form.get('repo'))
     localStorage.setItem('repo', repo)
     hub.send({ t: 'task.start', machineId: String(form.get('machine')), repo, prompt: String(form.get('prompt')) })
+    onStart()
     dialog.current?.close()
   }
 
