@@ -12,6 +12,7 @@ import {
   HUB_PORT,
   type HubMessage,
   type MachineState,
+  PLUGIN_ID,
   type Task,
   type TaskEvent,
   type TaskState,
@@ -248,8 +249,14 @@ agents.on('connection', ws => {
       if (s) json(s.client, msg)
       return
     } else if (msg.t === 'config') {
-      if (machine) configs.set(machine.id, msg.config)
-      return shareConfig(ws)
+      if (machine) {
+        configs.set(machine.id, msg.config)
+        machine.plugins = msg.config.plugins
+      }
+      shareConfig(ws)
+    } else if (msg.t === 'plugin.result') {
+      if (machine) broadcast({ ...msg, machineId: machine.id })
+      return
     } else if (machine) {
       const { t, ...stats } = msg
       const push = (history: number[], value: number) => [...history, value].slice(-HISTORY)
@@ -304,6 +311,16 @@ clients.on('connection', ws => {
     } else if (msg.t === 'term.kill') {
       const agent = agentSockets.get(msg.machineId)
       if (agent) json(agent, { t: 'term.kill', key: msg.key })
+    } else if (msg.t === 'plugin.install') {
+      const { machineId, plugin, repo } = msg
+      const fail = (error: string) => broadcast({ t: 'plugin.result', machineId: machineId ?? '', plugin, repo, error })
+      // test() coerces its argument, so a crafted non-string could pass without the type check.
+      if (typeof plugin !== 'string' || !PLUGIN_ID.test(plugin)) return fail('not a plugin id (name@marketplace)')
+      // A repo path only means something on one machine.
+      if (repo !== undefined && (typeof repo !== 'string' || !repo || !machineId)) return fail('a repo needs a machine')
+      const agent = machineId && agentSockets.get(machineId)
+      if (machineId && !agent) return fail('machine is offline')
+      for (const target of agent ? [agent] : agentSockets.values()) json(target, { t: 'plugin.install', plugin, repo })
     } else {
       const s = streams.get(msg.stream)
       if (s?.client !== ws) return

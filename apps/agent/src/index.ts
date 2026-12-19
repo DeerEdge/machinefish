@@ -1,6 +1,6 @@
 import { type ChildProcess, execFile, execFileSync, spawn as spawnProcess } from 'node:child_process'
 import { readFileSync, realpathSync } from 'node:fs'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -13,6 +13,7 @@ import {
   type HubMessage,
   type MachineInfo,
   type OS,
+  PLUGIN_ID,
   type Proc,
   type Task,
   type TaskEvent,
@@ -211,8 +212,8 @@ function shellDir(dir = '') {
   return os.homedir()
 }
 
-const run = (cmd: string, args: string[], cwd?: string) =>
-  promisify(execFile)(cmd, args, { cwd, maxBuffer: 64 << 20 }).then(r => r.stdout.trim())
+const run = (cmd: string, args: string[], cwd?: string, timeout?: number) =>
+  promisify(execFile)(cmd, args, { cwd, timeout, maxBuffer: 64 << 20 }).then(r => r.stdout.trim())
 const errorText = (e: unknown) => String((e as { stderr?: string }).stderr || e).trim()
 const MAX_DIFF = 2 << 20
 const opening = new Set<string>()
@@ -391,15 +392,21 @@ async function continueTask(task: Task, prompt: string, token?: string) {
 const SKILLS = path.join(os.homedir(), '.claude', 'skills')
 // Account skills (skills/synced) and built-in plugins arrive with Claude itself, so only the rest is shared.
 const own = (rel: string) => !rel.startsWith(`synced${path.sep}`)
+// Plugin commands share one queue and nobody can answer a prompt here, so a stuck one must not hold up the rest.
+const INSTALL_TIMEOUT = 5 * 60_000
 
 /** This machine's plugins from marketplaces, the marketplaces, and the user's own skill files. */
 async function readConfig(): Promise<Config> {
   const list = async (args: string[]) =>
-    JSON.parse(await run('claude', [...args, '--json'])) as Record<string, string>[]
+    JSON.parse(await run('claude', [...args, '--json'], undefined, INSTALL_TIMEOUT)) as Record<string, string>[]
   const marketplaces = Object.fromEntries(
     (await list(['plugin', 'marketplace', 'list'])).map(m => [m.name, m.repo ?? m.url ?? m.path]),
   )
-  const plugins = (await list(['plugin', 'list'])).map(p => p.id).filter(id => id.split('@')[1] in marketplaces)
+  // User scope only: applyConfig installs what's shared at user scope, which would spread one repo's plugins everywhere.
+  const plugins = (await list(['plugin', 'list']))
+    .filter(p => !p.scope || p.scope === 'user')
+    .map(p => p.id)
+    .filter(id => id.split('@')[1] in marketplaces)
   const skills: Record<string, string> = {}
   for (const f of await readdir(SKILLS, { recursive: true, withFileTypes: true }).catch(() => [])) {
     const file = path.join(f.parentPath, f.name)
@@ -415,7 +422,7 @@ async function applyConfig(shared: Config) {
   const mine = await readConfig()
   let added = false
   const step = (what: string, args: string[]) =>
-    run('claude', args).then(
+    run('claude', args, undefined, INSTALL_TIMEOUT).then(
       () => {
         added = true
       },
@@ -429,15 +436,32 @@ async function applyConfig(shared: Config) {
       added = true
     }, console.error)
   }
+  // Other machines' configs reach the command line, so nothing in them may pass as a flag.
   for (const [name, source] of Object.entries(shared.marketplaces))
-    if (!(name in mine.marketplaces)) await step(`marketplace ${name}`, ['plugin', 'marketplace', 'add', source])
+    if (!(name in mine.marketplaces) && !String(source).startsWith('-'))
+      await step(`marketplace ${name}`, ['plugin', 'marketplace', 'add', source])
   // User scope: synced plugins are there for every project, as skills should be. Plugins whose marketplace declares a
   // command to run need it accepted, which is left to the user (the install fails and is logged).
   for (const id of shared.plugins)
-    if (!mine.plugins.includes(id)) await step(`plugin ${id}`, ['plugin', 'install', id, '--scope', 'user'])
+    if (!mine.plugins.includes(id) && PLUGIN_ID.test(id))
+      await step(`plugin ${id}`, ['plugin', 'install', id, '--scope', 'user'])
   if (added) send({ t: 'config', config: await readConfig() })
 }
 let applying = Promise.resolve()
+
+/** Installs a plugin at user scope, or project scope in `repo`; the agent executes it, so it checks the input again. */
+async function installPlugin(plugin: string, repo?: string) {
+  if (typeof plugin !== 'string' || !PLUGIN_ID.test(plugin)) throw new Error(`not a plugin id: ${plugin}`)
+  let cwd: string | undefined
+  if (repo !== undefined) {
+    // Only ever the child's cwd, never an argument, so a path can't pass as a flag.
+    cwd = expandHome(String(repo))
+    if (!path.isAbsolute(cwd)) throw new Error(`not an absolute path: ${repo}`)
+    cwd = await realpath(cwd)
+    if (!(await stat(cwd)).isDirectory()) throw new Error(`not a folder: ${repo}`)
+  }
+  await run('claude', ['plugin', 'install', plugin, '--scope', cwd ? 'project' : 'user'], cwd, INSTALL_TIMEOUT)
+}
 
 function connect(attempt = 0) {
   const ws = new WebSocket(HUB_URL)
@@ -459,7 +483,22 @@ function connect(attempt = 0) {
     }
     const msg = JSON.parse(String(data)) as HubMessage
     if (msg.t === 'config') applying = applying.then(() => applyConfig(msg.config)).catch(console.error)
-    else if (msg.t === 'task.start') runTask(msg.task, msg.token)
+    else if (msg.t === 'plugin.install') {
+      const { plugin, repo } = msg
+      // Queued behind applyConfig: both write Claude's plugin files.
+      applying = applying
+        .then(() => installPlugin(plugin, repo))
+        .then(
+          async () => {
+            send({ t: 'plugin.result', plugin, repo })
+            send({ t: 'config', config: await readConfig() })
+          },
+          e => {
+            send({ t: 'plugin.result', plugin, repo, error: errorText(e) })
+          },
+        )
+        .catch(console.error)
+    } else if (msg.t === 'task.start') runTask(msg.task, msg.token)
     else if (msg.t === 'task.send') continueTask(msg.task, msg.prompt, msg.token)
     else if (msg.t === 'task.stop') children.get(msg.id)?.kill()
     else if (msg.t === 'task.pr') openPr(msg.task)

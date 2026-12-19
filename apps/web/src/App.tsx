@@ -7,11 +7,12 @@ import { Logo } from './Logo'
 import { Machines } from './Machines'
 import { NeedsYou } from './NeedsYou'
 import { NewTask } from './NewTask'
+import { Plugins } from './Plugins'
 import { Sidebar } from './Sidebar'
 import { useLayout } from './useLayout'
 import { useMachinefish } from './useMachinefish'
 
-const views = ['Workspace', 'Board', 'Machines', 'Agents'] as const
+const views = ['Workspace', 'Board', 'Machines', 'Agents', 'Plugins'] as const
 type Theme = 'light' | 'dark'
 
 function initialTheme(): Theme {
@@ -90,6 +91,8 @@ export function App() {
               setView('Workspace')
             }}
           />
+        ) : view === 'Plugins' ? (
+          <Plugins machines={machines} />
         ) : (
           <span className={s.empty}>{view} view lands in a later PR.</span>
         )}
