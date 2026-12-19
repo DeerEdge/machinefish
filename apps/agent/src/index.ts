@@ -34,6 +34,12 @@ const HUB_URL = process.env.MACHINEFISH_HUB ?? `ws://127.0.0.1:${HUB_PORT}/agent
 const STATS_MS = 2000
 const platforms: Record<string, OS> = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' }
 const SHELL = process.env.SHELL ?? (process.platform === 'win32' ? 'powershell.exe' : 'bash')
+// Started from another terminal, the agent inherits its identity (and Wave's session token); shells and runs
+// it starts are machinefish's, not that terminal's.
+for (const key of Object.keys(process.env))
+  if (/^(WAVETERM|VSCODE|ITERM|KITTY|WEZTERM|GHOSTTY|ALACRITTY|TERM_SESSION_ID|LC_TERMINAL)/.test(key))
+    delete process.env[key]
+Object.assign(process.env, { TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'machinefish' })
 // Shells outlive the hub connection and the page, so a reload or hub restart reattaches to them by key; each keeps
 // its recent output to replay. Detached shells beyond MAX_DETACHED are closed, oldest first.
 type Shell = { pty: IPty; stream?: number; scrollback: string }
