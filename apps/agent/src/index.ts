@@ -1,6 +1,6 @@
 import { type ChildProcess, execFile, execFileSync, spawn as spawnProcess } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -16,6 +16,7 @@ import {
   frame,
   HUB_PORT,
   type HubMessage,
+  type Image,
   type MachineInfo,
   type OS,
   PLUGIN_ID,
@@ -66,6 +67,8 @@ function detach(stream: number) {
   if (shell?.stream === stream) shell.stream = undefined
 }
 const WORKTREES = path.join(os.homedir(), '.machinefish', 'worktrees')
+// Images sent with a chat message, per task; outside the worktree so they aren't committed.
+const IMAGES = path.join(os.homedir(), '.machinefish', 'images')
 let hub: WebSocket | undefined
 // Tasks outlive a hub connection, so they report through whichever socket is current.
 const send = (msg: AgentMessage) => hub?.readyState === WebSocket.OPEN && hub.send(JSON.stringify(msg))
@@ -385,12 +388,12 @@ function claude(id: string, args: string[]) {
 }
 
 /** A Codex worker, new or resumed; its changes are committed for it when it finishes. */
-function codex(task: Task, prompt: string, session?: string) {
+function codex(task: Task, prompt: string, session?: string, images: string[] = []) {
   const translate = codexEvents(thread => saveSession(task.id, thread))
   spawnRun(
     task.id,
     'codex',
-    codexArgs(task, prompt, session),
+    codexArgs(task, prompt, session, images),
     e => {
       const event = translate(e)
       if (event) report(task.id, event)
@@ -428,11 +431,28 @@ async function runTask(task: Task, token?: string) {
   }
 }
 
-async function continueTask(task: Task, prompt: string, token?: string) {
+/** Saves a message's images under names of its own making; returns their paths. */
+async function saveImages(id: string, images: Image[] = []) {
+  const dir = path.join(IMAGES, id)
+  await mkdir(dir, { recursive: true })
+  return Promise.all(
+    images.slice(0, 5).map(async ({ name, data }, i) => {
+      const file = path.join(dir, `${Date.now()}-${i}${/\.(png|jpe?g|gif|webp)$/i.exec(name)?.[0] ?? '.png'}`)
+      await writeFile(file, Buffer.from(data, 'base64'))
+      return file
+    }),
+  )
+}
+
+async function continueTask(task: Task, prompt: string, token?: string, images?: Image[]) {
   try {
     const session = await run('git', ['config', sessionKey(task.id)], path.join(WORKTREES, task.id))
-    if (task.cli === 'codex') return codex(task, prompt, session)
-    claude(task.id, ['-p', prompt, '--resume', session, ...(await claudeArgs(task, token))])
+    const files = await saveImages(task.id, images)
+    if (task.cli === 'codex') return codex(task, prompt, session, files)
+    // Claude reads them with its Read tool, which needs their folder added.
+    const text = files.length ? `${prompt}\n\nAttached images:\n${files.join('\n')}` : prompt
+    const dirs = files.length ? ['--add-dir', path.join(IMAGES, task.id)] : []
+    claude(task.id, ['-p', text, '--resume', session, ...dirs, ...(await claudeArgs(task, token))])
   } catch (e) {
     fail(task.id, errorText(e))
   }
@@ -454,6 +474,7 @@ async function closeTask({ id, parentId, repo, prompt }: Task) {
     await gitWrite(['worktree', 'remove', '--force', dir], cwd)
   }
   await gitWrite(['worktree', 'prune'], cwd)
+  await rm(path.join(IMAGES, id), { recursive: true, force: true })
   const branch = `machinefish/${id}`
   const merged = (into: string) =>
     run('git', ['merge-base', '--is-ancestor', branch, into], cwd)
@@ -697,7 +718,7 @@ function connect(attempt = 0) {
         e => console.error('directory:', errorText(e)),
       )
     else if (msg.t === 'task.start') runTask(msg.task, msg.token)
-    else if (msg.t === 'task.send') continueTask(msg.task, msg.prompt, msg.token)
+    else if (msg.t === 'task.send') continueTask(msg.task, msg.prompt, msg.token, msg.images)
     else if (msg.t === 'task.stop') children.get(msg.id)?.kill()
     else if (msg.t === 'task.pr') openPr(msg.task)
     else if (msg.t === 'task.close')

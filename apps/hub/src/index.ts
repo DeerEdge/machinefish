@@ -14,6 +14,7 @@ import {
   type Handshake,
   HUB_PORT,
   type HubMessage,
+  type Image,
   type MachineState,
   MODELS,
   PLUGIN_ID,
@@ -121,6 +122,14 @@ function addEvent(task: TaskState, received: TaskEvent) {
 const addPrompt = (task: TaskState, text: string) => addEvent(task, { type: 'prompt', text, uuid: crypto.randomUUID() })
 // These reach the CLI's command line, so only known values pass; anything else means the default.
 const known = (list: string[], value?: string) => (value && list.includes(value) ? value : undefined)
+// As many as the chat attaches (5, of up to 10 MB each); anything else is left out.
+const images = (list: unknown): Image[] =>
+  Array.isArray(list)
+    ? list
+        .filter((i): i is Image => typeof i?.name === 'string' && typeof i?.data === 'string' && i.data.length < 14e6)
+        .slice(0, 5)
+        .map(({ name, data }) => ({ name: name.slice(0, 100), data }))
+    : []
 // An orchestrator's key to the hub's MCP tools, naming it; it goes only to its agent, never to browsers.
 const tokens = new Map<string, string>()
 const tokenOf = (id: string) => [...tokens].find(([, task]) => task === id)?.[0]
@@ -148,13 +157,13 @@ function startTask({ role, cli, ...fields }: StartFields) {
 }
 
 /** Resumes a finished run with a follow-up; false while it runs or when its machine is offline. */
-function sendPrompt(task: TaskState, prompt: string) {
+function sendPrompt(task: TaskState, prompt: string, images: Image[] = []) {
   const agent = agentSockets.get(task.machineId)
   if (!agent || task.status === 'running') return false
   task.status = 'running'
   taskChanged(task)
-  addPrompt(task, prompt)
-  json(agent, { t: 'task.send', task: taskOnly(task), prompt, token: tokenOf(task.id) })
+  addPrompt(task, [prompt, ...images.map(i => `🖼 ${i.name}`)].filter(Boolean).join('\n'))
+  json(agent, { t: 'task.send', task: taskOnly(task), prompt, images, token: tokenOf(task.id) })
   return true
 }
 
@@ -430,7 +439,7 @@ clients.on('connection', ws => {
         diffRequests.set(msg.id, ws)
         json(agent, msg)
       } else if (msg.t === 'task.stop') stopTask(task)
-      else if (msg.t === 'task.send') sendPrompt(task, msg.prompt)
+      else if (msg.t === 'task.send') sendPrompt(task, msg.prompt, images(msg.images))
       else if (task.status !== 'running') json(agent, { t: 'task.pr', task: taskOnly(task) })
     } else if (msg.t === 'term.open') {
       const agent = agentSockets.get(msg.machineId)

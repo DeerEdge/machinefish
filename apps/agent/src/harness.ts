@@ -161,7 +161,7 @@ const codexProfile = () =>
 /** `codex exec` for a Codex worker, new or resumed. Its sandbox may write the worktree, temp folders and package
  * stores but not the repository's .git, so it can't commit; its changes are committed for it when it finishes. It
  * never asks for approval: nobody could answer. `-c`, since `exec resume` has no sandbox flag. */
-export function codexArgs(task: Task, prompt: string, session?: string) {
+export function codexArgs(task: Task, prompt: string, session?: string, images: string[] = []) {
   const args = [
     '--json',
     ...modelArgs(task),
@@ -173,6 +173,7 @@ export function codexArgs(task: Task, prompt: string, session?: string) {
     'default_permissions="machinefish"',
     '-c',
     `permissions.machinefish=${codexProfile()}`,
+    ...images.flatMap(file => ['-i', file]),
     '--',
   ]
   const role = WORKER('leave your changes uncommitted (machinefish commits them to your branch when you finish)')

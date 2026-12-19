@@ -163,7 +163,7 @@ export type HubMessage =
   | { t: 'task.start'; task: Task; token?: string }
   | { t: 'task.diff'; id: string }
   | { t: 'task.pr'; task: Task }
-  | { t: 'task.send'; task: Task; prompt: string; token?: string }
+  | { t: 'task.send'; task: Task; prompt: string; token?: string; images?: Image[] }
   | { t: 'task.stop'; id: string }
   /** Removes its worktree, and its branch once merged into the repo's HEAD or its parent's branch. */
   | { t: 'task.close'; task: Task }
@@ -174,6 +174,9 @@ export type HubMessage =
   | { t: 'settings'; settings: Settings }
 
 /** Browser → hub. */
+/** An image pasted or dropped into a chat, base64-encoded. */
+export type Image = { name: string; data: string }
+
 export type ClientRequest =
   /** `cwd` may be a task's worktree; the agent opens anything else in the home folder. */
   | ({ t: 'term.open'; ref: string; machineId: string; key: string; cwd?: string; command?: AccountCommand } & Size)
@@ -193,7 +196,7 @@ export type ClientRequest =
   | { t: 'request.answer'; id: string; answer: Answer }
   | { t: 'task.diff'; id: string }
   | { t: 'task.pr'; id: string }
-  | { t: 'task.send'; id: string; prompt: string }
+  | { t: 'task.send'; id: string; prompt: string; images?: Image[] }
   | { t: 'task.stop'; id: string }
   /** Closes a finished task and the agents it started, once none of them runs. */
   | { t: 'task.close'; id: string }
