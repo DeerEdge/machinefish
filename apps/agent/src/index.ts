@@ -15,6 +15,7 @@ import {
   type OS,
   PLUGIN_ID,
   type Proc,
+  type Settings,
   type Task,
   type TaskEvent,
   unframe,
@@ -390,6 +391,19 @@ async function continueTask(task: Task, prompt: string, token?: string) {
 }
 
 const SKILLS = path.join(os.homedir(), '.claude', 'skills')
+
+/** Opted in, Claude Code's own cleanupPeriodDays follows the hub's retention; other settings are kept as they are. */
+async function claudeRetention({ retentionDays, claudeCleanup }: Settings) {
+  if (!claudeCleanup || !retentionDays) return
+  const file = path.join(os.homedir(), '.claude', 'settings.json')
+  const current = await readFile(file, 'utf8').then(JSON.parse, (e: NodeJS.ErrnoException) => {
+    if (e.code === 'ENOENT') return {}
+    throw e
+  })
+  if (current.cleanupPeriodDays === retentionDays) return
+  await mkdir(path.dirname(file), { recursive: true })
+  await writeFile(file, `${JSON.stringify({ ...current, cleanupPeriodDays: retentionDays }, null, 2)}\n`)
+}
 // Account skills (skills/synced) and built-in plugins arrive with Claude itself, so only the rest is shared.
 const own = (rel: string) => !rel.startsWith(`synced${path.sep}`)
 // Plugin commands share one queue and nobody can answer a prompt here, so a stuck one must not hold up the rest.
@@ -482,7 +496,8 @@ function connect(attempt = 0) {
       return streamShells.get(stream)?.pty.write(Buffer.from(bytes))
     }
     const msg = JSON.parse(String(data)) as HubMessage
-    if (msg.t === 'config') applying = applying.then(() => applyConfig(msg.config)).catch(console.error)
+    if (msg.t === 'settings') claudeRetention(msg.settings).catch(e => console.error('settings:', errorText(e)))
+    else if (msg.t === 'config') applying = applying.then(() => applyConfig(msg.config)).catch(console.error)
     else if (msg.t === 'plugin.install') {
       const { plugin, repo } = msg
       // Queued behind applyConfig: both write Claude's plugin files.

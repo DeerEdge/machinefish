@@ -1,4 +1,4 @@
-import type { Handshake, MachineState, TaskState } from '@machinefish/protocol'
+import type { Handshake, MachineState, Settings, TaskState } from '@machinefish/protocol'
 import { useEffect, useState } from 'react'
 import { hub } from './hub'
 
@@ -8,6 +8,7 @@ export function useMachinefish() {
   const [tasks, setTasks] = useState<Record<string, TaskState>>({})
   const [requests, setRequests] = useState<Handshake[]>([])
   const [loaded, setLoaded] = useState(false)
+  const [settings, setSettings] = useState<Settings>({})
   useEffect(
     () =>
       hub.on(msg => {
@@ -15,8 +16,12 @@ export function useMachinefish() {
           setMachines(msg.machines)
           setTasks(Object.fromEntries(msg.tasks.map(t => [t.id, t])))
           setRequests(msg.requests)
+          setSettings(msg.settings)
           setLoaded(true)
         } else if (msg.t === 'requests') setRequests(msg.requests)
+        else if (msg.t === 'settings') setSettings(msg.settings)
+        else if (msg.t === 'tasks.removed')
+          setTasks(ts => Object.fromEntries(Object.entries(ts).filter(([id]) => !msg.ids.includes(id))))
         else if (msg.t === 'machine') setMachines(ms => [...ms.filter(m => m.id !== msg.machine.id), msg.machine])
         else if (msg.t === 'task')
           setTasks(ts => ({ ...ts, [msg.task.id]: { ...msg.task, events: ts[msg.task.id]?.events ?? [] } }))
@@ -33,5 +38,6 @@ export function useMachinefish() {
     tasks: Object.values(tasks),
     requests,
     loaded,
+    settings,
   }
 }

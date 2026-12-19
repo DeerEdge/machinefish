@@ -71,6 +71,9 @@ export type Answer = 'once' | 'always' | 'deny'
  * base64). */
 export type Config = { plugins: string[]; marketplaces: Record<string, string>; skills: Record<string, string> }
 
+/** `retentionDays`: delete finished chats idle that long; `claudeCleanup`: also set Claude Code's own on every machine. */
+export type Settings = { retentionDays?: number; claudeCleanup?: boolean }
+
 /** Agent → hub. */
 export type AgentMessage =
   /** `running`: ids of the tasks this agent is still running, so the hub can fail the ones it lost. */
@@ -103,6 +106,7 @@ export type HubMessage =
   /** Everything any machine has; agents add what they lack. */
   | { t: 'config'; config: Config }
   | ({ t: 'plugin.install' } & PluginInstall)
+  | { t: 'settings'; settings: Settings }
 
 /** Browser → hub. */
 export type ClientRequest =
@@ -119,10 +123,13 @@ export type ClientRequest =
   | { t: 'task.stop'; id: string }
   /** On `machineId`, or on every online machine when unset; `repo` needs a machine. */
   | ({ t: 'plugin.install'; machineId?: string } & PluginInstall)
+  | { t: 'settings'; settings: Settings }
 
 /** Hub → browser. */
 export type ClientMessage =
-  | { t: 'snapshot'; machines: MachineState[]; tasks: TaskState[]; requests: Handshake[] }
+  | { t: 'snapshot'; machines: MachineState[]; tasks: TaskState[]; requests: Handshake[]; settings: Settings }
+  | { t: 'settings'; settings: Settings }
+  | { t: 'tasks.removed'; ids: string[] }
   | { t: 'requests'; requests: Handshake[] }
   | { t: 'machine'; machine: MachineState }
   | { t: 'term.opened'; ref: string; stream: number }

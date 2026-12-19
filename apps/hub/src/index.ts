@@ -1,4 +1,4 @@
-import { appendFile, chmod, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { homedir } from 'node:os'
 import path from 'node:path'
@@ -13,6 +13,7 @@ import {
   type HubMessage,
   type MachineState,
   PLUGIN_ID,
+  type Settings,
   type Task,
   type TaskEvent,
   type TaskState,
@@ -67,6 +68,30 @@ for (const id of await readdir(TASKS).catch(() => [])) {
     console.error(`skipping task ${id}:`, e)
   }
 }
+
+// Retention: finished tasks whose chat has been idle longer than retentionDays are deleted, checked every few hours.
+const SETTINGS = path.join(homedir(), '.machinefish', 'settings.json')
+let settings: Settings = await readFile(SETTINGS, 'utf8')
+  .then(JSON.parse)
+  .catch(() => ({}))
+async function sweep() {
+  if (!settings.retentionDays) return
+  const cutoff = Date.now() - settings.retentionDays * 86_400_000
+  const ids: string[] = []
+  for (const task of tasks.values()) {
+    if (task.status === 'running') continue
+    const dir = path.join(TASKS, task.id)
+    const idle = await stat(path.join(dir, 'events.jsonl')).catch(() => stat(path.join(dir, 'task.json')))
+    if (idle.mtimeMs > cutoff) continue
+    await rm(dir, { recursive: true, force: true })
+    tasks.delete(task.id)
+    ids.push(task.id)
+  }
+  if (ids.length) broadcast({ t: 'tasks.removed', ids })
+}
+const sweeping = () => sweep().catch(e => console.error('retention:', e))
+sweeping()
+setInterval(sweeping, 6 * 3_600_000)
 
 /** Saves and broadcasts a new or changed task. */
 function taskChanged(task: Task) {
@@ -223,6 +248,7 @@ agents.on('connection', ws => {
       machine = { cpu: [], mem: [], netRx: [], netTx: [], ...prev, ...msg.machine, online: true }
       machines.set(machine.id, machine)
       agentSockets.set(machine.id, ws)
+      json(ws, { t: 'settings', settings })
       // Runs the agent no longer has (it restarted) will never finish, so stop showing them as running.
       for (const task of tasks.values())
         if (task.machineId === machine.id && task.status === 'running' && !msg.running.includes(task.id)) {
@@ -278,7 +304,13 @@ agents.on('connection', ws => {
 })
 
 clients.on('connection', ws => {
-  json(ws, { t: 'snapshot', machines: [...machines.values()], tasks: [...tasks.values()], requests: requests() })
+  json(ws, {
+    t: 'snapshot',
+    machines: [...machines.values()],
+    tasks: [...tasks.values()],
+    requests: requests(),
+    settings,
+  })
   ws.on('message', (data, binary) => {
     if (binary) {
       const s = streamOf(data)
@@ -311,6 +343,22 @@ clients.on('connection', ws => {
     } else if (msg.t === 'term.kill') {
       const agent = agentSockets.get(msg.machineId)
       if (agent) json(agent, { t: 'term.kill', key: msg.key })
+    } else if (msg.t === 'settings') {
+      const { retentionDays, claudeCleanup } = msg.settings
+      const days =
+        typeof retentionDays === 'number' &&
+        Number.isInteger(retentionDays) &&
+        retentionDays >= 1 &&
+        retentionDays <= 3650
+          ? retentionDays
+          : undefined
+      settings = { retentionDays: days, claudeCleanup: claudeCleanup === true }
+      mkdir(path.dirname(SETTINGS), { recursive: true })
+        .then(() => writeFile(SETTINGS, JSON.stringify(settings)))
+        .catch(e => console.error("couldn't save settings:", e))
+      broadcast({ t: 'settings', settings })
+      for (const agent of agentSockets.values()) json(agent, { t: 'settings', settings })
+      sweeping()
     } else if (msg.t === 'plugin.install') {
       const { machineId, plugin, repo } = msg
       const fail = (error: string) => broadcast({ t: 'plugin.result', machineId: machineId ?? '', plugin, repo, error })

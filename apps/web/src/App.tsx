@@ -8,11 +8,12 @@ import { Machines } from './Machines'
 import { NeedsYou } from './NeedsYou'
 import { NewTask, StartTask } from './NewTask'
 import { Plugins } from './Plugins'
+import { Settings } from './Settings'
 import { Sidebar } from './Sidebar'
 import { useLayout } from './useLayout'
 import { useMachinefish } from './useMachinefish'
 
-const views = ['Workspace', 'Board', 'Machines', 'Agents', 'Plugins'] as const
+const views = ['Workspace', 'Board', 'Machines', 'Agents', 'Plugins', 'Settings'] as const
 type Theme = 'light' | 'dark'
 
 function initialTheme(): Theme {
@@ -24,7 +25,7 @@ function initialTheme(): Theme {
 export function App() {
   const [view, setView] = useState<(typeof views)[number]>('Workspace')
   const [theme, setTheme] = useState(initialTheme)
-  const { machines, tasks, requests, loaded } = useMachinefish()
+  const { machines, tasks, requests, loaded, settings } = useMachinefish()
   const layout = useLayout()
   const focused = layout.columns.flatMap(c => c.blocks).find(b => b.id === layout.focused)
 
@@ -100,6 +101,8 @@ export function App() {
           />
         ) : view === 'Plugins' ? (
           <Plugins machines={machines} />
+        ) : view === 'Settings' ? (
+          <Settings settings={settings} />
         ) : (
           <span className={s.empty}>{view} view lands in a later PR.</span>
         )}
