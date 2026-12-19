@@ -415,12 +415,15 @@ async function readConfig(): Promise<Config> {
   return { plugins, marketplaces, skills }
 }
 
+// An install waiting on a prompt would hang forever, and installs queue behind each other: nobody can answer it here.
+const INSTALL_TIMEOUT = 5 * 60_000
+
 /** Adds what other machines have and this one lacks; never removes or overwrites anything. */
 async function applyConfig(shared: Config) {
   const mine = await readConfig()
   let added = false
   const step = (what: string, args: string[]) =>
-    run('claude', args).then(
+    run('claude', args, undefined, INSTALL_TIMEOUT).then(
       () => {
         added = true
       },
@@ -455,8 +458,7 @@ async function installPlugin(plugin: string, repo?: string) {
     cwd = await realpath(cwd)
     if (!(await stat(cwd)).isDirectory()) throw new Error(`not a folder: ${repo}`)
   }
-  // An install waiting on a prompt would hang forever: nobody can answer it here.
-  await run('claude', ['plugin', 'install', plugin, '--scope', cwd ? 'project' : 'user'], cwd, 5 * 60_000)
+  await run('claude', ['plugin', 'install', plugin, '--scope', cwd ? 'project' : 'user'], cwd, INSTALL_TIMEOUT)
 }
 
 function connect(attempt = 0) {
