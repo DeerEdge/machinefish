@@ -2,6 +2,7 @@ import { Bell, SunMoon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import s from './App.module.css'
 import { Blocks } from './Blocks'
+import { Machines } from './Machines'
 import { NewTask } from './NewTask'
 import { Sidebar } from './Sidebar'
 import { useFleet } from './useFleet'
@@ -58,6 +59,8 @@ export function App() {
       <main className={s.main}>
         {view === 'Workspace' ? (
           <Blocks layout={layout} tasks={tasks} />
+        ) : view === 'Machines' ? (
+          <Machines machines={machines} />
         ) : (
           <span className={s.empty}>{view} view lands in a later PR.</span>
         )}
