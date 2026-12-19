@@ -1,4 +1,5 @@
 import { FitAddon } from '@xterm/addon-fit'
+import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal as XTerm } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { useEffect, useRef } from 'react'
@@ -26,6 +27,7 @@ export function Terminal({ machineId, shellKey, cwd }: { machineId: string; shel
     })
     const fit = new FitAddon()
     xterm.loadAddon(fit)
+    xterm.loadAddon(new WebLinksAddon())
     xterm.open(el.current as HTMLDivElement)
     fit.fit()
 
