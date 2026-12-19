@@ -5,81 +5,65 @@
   min-height: 0;
 }
 
-.header {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-5) var(--space-4);
-}
-
-.scroll {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding: 0 var(--space-5) var(--space-5);
-  overflow: auto;
-}
-
-.split {
-  display: grid;
-  flex: 1;
-  grid-template-rows: 3fr 2fr;
-  min-height: 0;
-}
-
-.events {
-  display: flex;
-  flex-direction: column-reverse;
-  padding: var(--space-2) var(--space-3);
-  overflow: auto;
-  background: var(--surface);
-}
-
-.events pre {
-  margin: 0;
-  color: var(--muted);
-  font: var(--text-xs) / 1.5 var(--font-mono);
-}
-
-.meta {
+.header,
+.pane {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  padding: var(--space-1) var(--space-3) var(--space-2);
+  border-bottom: 1px solid var(--hover);
   color: var(--muted);
-  font: var(--text-xs) var(--font-mono);
-}
-
-.error {
-  color: var(--danger);
   font-size: var(--text-sm);
 }
 
-.actions {
-  display: flex;
-  gap: var(--space-2);
+.header button,
+.pane button {
+  padding: var(--space-1) var(--space-2);
+  background: none;
+  color: inherit;
 }
 
-.actions button[aria-pressed="true"] {
+.header button:is(:hover, :focus-visible, [aria-pressed="true"]),
+.pane button:is(:hover, :focus-visible) {
   background: var(--hover);
+  color: var(--text);
 }
 
-.pr {
-  align-self: flex-start;
+.header button:disabled {
+  background: none;
+  color: var(--muted);
+  opacity: 0.5;
+  cursor: default;
 }
 
-.diff {
-  margin: 0;
-  font: var(--text-sm) / 1.5 var(--font-mono);
+.meta,
+.path {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-right: auto;
+  overflow: hidden;
+  font: var(--text-xs) var(--font-mono);
+  white-space: nowrap;
 }
 
-.added {
-  color: var(--success);
+/* The chat alone, or the chat and the terminal side by side, sharing the width evenly. */
+.panes {
+  display: grid;
+  flex: 1;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
 }
 
-.removed {
-  color: var(--danger);
+.terminal {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  border-left: 1px solid var(--hover);
 }
 
-.hunk {
-  color: var(--info);
+.pane {
+  padding-top: var(--space-2);
+  border-bottom: none;
 }
