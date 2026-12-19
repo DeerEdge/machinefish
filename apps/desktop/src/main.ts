@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process'
+import path from 'node:path'
 import { HUB_PORT } from '@fleet/protocol'
 import { app, BrowserWindow, shell } from 'electron'
 
@@ -6,7 +8,20 @@ const mac = process.platform === 'darwin'
 // Otherwise the app is standalone: it runs the hub and this machine's agent, and the hub serves the built UI.
 const dev = process.argv.includes('--dev')
 const UI_URL = dev ? 'http://127.0.0.1:5173' : `http://127.0.0.1:${HUB_PORT}`
+if (app.isPackaged && process.platform !== 'win32') {
+  // Opened from Finder or the Dock, the app gets a minimal PATH, so the agent couldn't find claude, git or gh.
+  // Take the login shell's PATH, as terminal-centric editors do; the marker skips anything rc files print.
+  try {
+    const out = execFileSync(process.env.SHELL ?? '/bin/zsh', ['-ilc', 'printf "\n__PATH__%s" "$PATH"'], {
+      encoding: 'utf8',
+      timeout: 5000,
+    })
+    process.env.PATH = out.split('__PATH__').at(-1) || process.env.PATH
+  } catch {} // keep the inherited PATH
+}
 if (!dev) {
+  // Packaged builds ship the UI as a resource; from source the hub finds apps/web/dist itself.
+  if (app.isPackaged) process.env.FLEET_UI_DIR ??= path.join(process.resourcesPath, 'ui')
   await import('../../hub/src/index.ts')
   await import('../../agent/src/index.ts')
 }

@@ -1,19 +1,52 @@
 {
   "name": "@fleet/desktop",
+  "version": "0.1.0",
+  "description": "Fleet: an IDE for AI coding agents across your machines",
   "private": true,
   "type": "module",
-  "main": "src/main.ts",
+  "main": "dist/main.js",
   "scripts": {
-    "dev": "electron . --dev",
-    "start": "electron .",
+    "dev": "electron src/main.ts --dev",
+    "start": "electron src/main.ts",
+    "bundle": "esbuild src/main.ts --bundle --platform=node --format=esm --target=node24 --outfile=dist/main.js --external:electron --external:node-pty --external:bufferutil --external:utf-8-validate --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
+    "package": "pnpm -C ../web build && pnpm bundle && electron-builder",
     "typecheck": "tsc"
   },
   "devDependencies": {
+    "@fleet/protocol": "workspace:*",
     "@types/node": "^26.6.12",
     "electron": "^45.8.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
     "typescript": "^7.1.2"
   },
   "dependencies": {
-    "@fleet/protocol": "workspace:*"
+    "node-pty": "1.2.0-beta.19"
+  },
+  "build": {
+    "appId": "io.github.deeredge.fleet",
+    "productName": "Fleet",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**"
+    ],
+    "extraResources": [
+      {
+        "from": "../web/dist",
+        "to": "ui"
+      }
+    ],
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.developer-tools"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "linux": {
+      "target": "AppImage"
+    }
   }
 }
