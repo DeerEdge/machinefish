@@ -12,6 +12,7 @@ import {
   type AgentMessage,
   type Cli,
   type Config,
+  type DirectoryEntry,
   frame,
   HUB_PORT,
   type HubMessage,
@@ -551,6 +552,9 @@ const own = (rel: string) => !rel.startsWith(`synced${path.sep}`)
 // Plugin commands share one queue and nobody can answer a prompt here, so a stuck one must not hold up the rest.
 const INSTALL_TIMEOUT = 5 * 60_000
 
+// Claude's own plugin directory isn't listed among the marketplaces, yet its plugins install anywhere.
+const DIRECTORY = 'anthropic-plugin-directory'
+
 /** This machine's plugins from marketplaces, the marketplaces, and the user's own skill files. */
 async function readConfig(): Promise<Config> {
   const list = async (args: string[]) =>
@@ -562,7 +566,7 @@ async function readConfig(): Promise<Config> {
   const plugins = (await list(['plugin', 'list']))
     .filter(p => !p.scope || p.scope === 'user')
     .map(p => p.id)
-    .filter(id => Object.hasOwn(marketplaces, id.split('@')[1]))
+    .filter(id => id.endsWith(`@${DIRECTORY}`) || Object.hasOwn(marketplaces, id.split('@')[1]))
   const skills: Record<string, string> = {}
   for (const f of await readdir(SKILLS, { recursive: true, withFileTypes: true }).catch(() => [])) {
     const file = path.join(f.parentPath, f.name)
@@ -571,6 +575,35 @@ async function readConfig(): Promise<Config> {
     if (data.length < 1 << 20) skills[path.relative(SKILLS, file)] = data.toString('base64')
   }
   return { plugins, marketplaces, skills }
+}
+
+type Listed = { id: string; pluginId: string; description?: string; installCount?: number; installPath: string }
+/** Every plugin the marketplaces offer, cut down to what the Plugins search shows (the full list is megabytes). */
+async function readDirectory() {
+  const { installed, available } = JSON.parse(
+    await run('claude', ['plugin', 'list', '--json', '--available'], undefined, INSTALL_TIMEOUT),
+  ) as { installed: Listed[]; available: Listed[] }
+  const entry = (id: string, description = '', installs?: number): DirectoryEntry => ({
+    id,
+    // Cut at a word, marked, rather than mid-word.
+    description: description.length > 200 ? `${description.slice(0, 200).replace(/\s+\S*$/, '')}…` : description,
+    installs,
+  })
+  // The CLI leaves out what's installed here, so those come from each plugin's own manifest; built-in and synced
+  // ones come from no marketplace and can't be installed.
+  const markets = new Set(available.map(p => p.pluginId.split('@')[1]))
+  const mine = installed
+    .filter(p => markets.has(p.id.split('@')[1]))
+    .map(p =>
+      readFile(path.join(p.installPath, '.claude-plugin', 'plugin.json'), 'utf8')
+        .then(JSON.parse)
+        .then(
+          m => entry(p.id, m.description),
+          () => entry(p.id),
+        ),
+    )
+  const listed = available.map(p => entry(p.pluginId, p.description, p.installCount))
+  return [...new Map([...(await Promise.all(mine)), ...listed].map(e => [e.id, e])).values()]
 }
 
 /** Adds what other machines have and this one lacks; never removes or overwrites anything. */
@@ -709,7 +742,12 @@ function connect(attempt = 0) {
           },
         )
         .catch(console.error)
-    } else if (msg.t === 'task.start') runTask(msg.task, msg.token)
+    } else if (msg.t === 'plugins.directory')
+      readDirectory().then(
+        plugins => send({ t: 'plugins.directory', plugins }),
+        e => console.error('directory:', errorText(e)),
+      )
+    else if (msg.t === 'task.start') runTask(msg.task, msg.token)
     else if (msg.t === 'task.send') continueTask(msg.task, msg.prompt, msg.token)
     else if (msg.t === 'task.stop') children.get(msg.id)?.kill()
     else if (msg.t === 'task.pr') openPr(msg.task)

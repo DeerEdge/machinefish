@@ -133,6 +133,10 @@ export type AgentMessage =
   | ({ t: 'plugin.result' } & PluginInstall & { error?: string })
   | { t: 'usage'; usage: Usage }
   | { t: 'accounts'; accounts: Accounts }
+  | { t: 'plugins.directory'; plugins: DirectoryEntry[] }
+
+/** A plugin the machine's marketplaces offer: `name@marketplace`, a short description, installs where known. */
+export type DirectoryEntry = { id: string; description: string; installs?: number }
 
 /** A plugin to install: user scope, or project scope in `repo` (a folder on that machine) when set. */
 export type PluginInstall = { plugin: string; repo?: string }
@@ -154,6 +158,7 @@ export type HubMessage =
   /** Everything any machine has; agents add what they lack. */
   | { t: 'config'; config: Config }
   | ({ t: 'plugin.install' } & PluginInstall)
+  | { t: 'plugins.directory' }
   | { t: 'settings'; settings: Settings }
 
 /** Browser → hub. */
@@ -173,6 +178,8 @@ export type ClientRequest =
   | { t: 'task.model'; id: string; model?: string }
   /** On `machineId`, or on every online machine when unset; `repo` needs a machine. */
   | ({ t: 'plugin.install'; machineId?: string } & PluginInstall)
+  /** Every plugin in the marketplaces, for search; fetched from one machine once, then cached by the hub. */
+  | { t: 'plugins.directory' }
   | { t: 'settings'; settings: Settings }
   | { t: 'join' }
 
@@ -192,6 +199,7 @@ export type ClientMessage =
   | { t: 'task.diff'; id: string; diff: string; error?: string }
   /** One machine finished (or couldn't start) an install. */
   | ({ t: 'plugin.result'; machineId: string } & PluginInstall & { error?: string })
+  | { t: 'plugins.directory'; plugins: DirectoryEntry[] }
 
 /** Claude Code's model aliases (`claude --model`), each naming the latest model of its family. */
 export const MODELS = ['fable', 'opus', 'sonnet', 'haiku']
