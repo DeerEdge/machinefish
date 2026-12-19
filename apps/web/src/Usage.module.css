@@ -123,10 +123,3 @@
 .models dd {
   margin: 0;
 }
-
-.intro {
-  grid-column: 1 / -1;
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--text-sm);
-}

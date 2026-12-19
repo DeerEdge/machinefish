@@ -130,10 +130,6 @@ export function Usage({ machines, onRun }: { machines: MachineState[]; onRun: Ru
   if (!machines.length) return <p className={m.empty}>No machines connected.</p>
   return (
     <div className={m.grid}>
-      <p className={s.intro}>
-        Sign in with your Claude or ChatGPT subscription, or an API key. machinefish runs the provider&apos;s own
-        sign-in on that machine and never sees your password or keys.
-      </p>
       {machines.map(({ id, online, usage, accounts }) => (
         <section key={id} className={cx(m.card, !online && m.offline)}>
           <h3 className={m.name}>

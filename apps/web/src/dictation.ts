@@ -62,5 +62,6 @@ export function useDictation(setText: (text: string) => void) {
   const cancel = () => current.current?.abort()
   // With Dictation off, the error comes with the way to its setting.
   const settings = error === OFF ? window.machinefish?.dictationSettings : undefined
-  return { supported: !!(Speech || window.machinefish?.dictate), listening, error, settings, toggle, cancel }
+  const dismiss = () => setError('')
+  return { supported: !!(Speech || window.machinefish?.dictate), listening, error, settings, toggle, cancel, dismiss }
 }

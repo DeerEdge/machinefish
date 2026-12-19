@@ -6,6 +6,7 @@ import remarkGfm from 'remark-gfm'
 import { type Content, contentOf, count, describe, MCP, textOf } from './activity'
 import s from './Chat.module.css'
 import { atPath, ChatTask, mentioned, type Picture, Pictures, picturesOf, Thumb } from './ChatImage'
+import { DictationOff } from './DictationOff'
 import { useDictation } from './dictation'
 import { hub } from './hub'
 import { ModelOptions } from './ModelOptions'
@@ -357,12 +358,8 @@ function Composer({ task, focus }: { task: TaskState; focus: boolean }) {
           effort={task.effort}
           onChange={(model, effort) => hub.send({ t: 'task.model', id: task.id, model, effort })}
         />
-        <span className={s.hint}>{mic.error || note}</span>
-        {mic.settings && (
-          <button type="button" className={s.link} onClick={() => mic.settings?.()}>
-            Open Settings
-          </button>
-        )}
+        <span className={s.hint}>{(!mic.settings && mic.error) || note}</span>
+        <DictationOff open={!!mic.settings} onSettings={() => mic.settings?.()} onClose={mic.dismiss} />
         {mic.supported && (
           <button
             type="button"
