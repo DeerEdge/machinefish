@@ -71,6 +71,7 @@ try {
   for (const [key, s] of Object.entries(JSON.parse(readFileSync(TERMINALS, 'utf8')))) saved.set(key, s as Saved)
 } catch {} // none saved yet
 const SAVE_MS = 5000
+const LSOF_MS = 1000
 const RESUME_QUIET_MS = 500
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // The saved output may end inside a program (claude, vim) that had the alternate screen, mouse reporting or a hidden
@@ -87,6 +88,7 @@ let dirty = false
 export function saveTerminals() {
   // Ones not reopened since are kept, as many as there may be detached shells.
   const state = Object.fromEntries([...saved].slice(-MAX_DETACHED))
+  refreshCwds()
   for (const [key, { cwd, scrollback, command }] of shells)
     if (!command) state[key] = { cwd, scrollback, sessionId: sessions.find(s => s.key === key)?.sessionId }
   try {
@@ -97,22 +99,36 @@ export function saveTerminals() {
   }
 }
 
-/** A shell's working folder: shells don't report it unless their rc files emit OSC 7, so ask the system. */
-async function shellCwd(pid: number) {
-  if (process.platform === 'linux') return realpath(`/proc/${pid}/cwd`).catch(() => undefined)
-  if (process.platform !== 'darwin') return
-  const out = await run('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn']).catch(() => '')
-  return out
-    .split('\n')
-    .find(l => l.startsWith('n'))
-    ?.slice(1)
+/** Each shell's working folder: shells don't report it unless their rc files emit OSC 7, so ask the system. It's
+ * synchronous because the app saves as it quits, right after a `cd` perhaps; one lsof for every shell, with a short
+ * timeout, keeps that fast. */
+function refreshCwds() {
+  const own = [...shells.values()].filter(s => !s.command)
+  if (process.platform === 'linux')
+    for (const s of own)
+      try {
+        s.cwd = realpathSync(`/proc/${s.pty.pid}/cwd`)
+      } catch {} // the shell has just exited
+  if (process.platform !== 'darwin' || !own.length) return
+  let out = ''
+  try {
+    const args = ['-a', '-d', 'cwd', '-Fpn', '-p', own.map(s => s.pty.pid).join(',')]
+    out = execFileSync('lsof', args, { encoding: 'utf8', timeout: LSOF_MS })
+  } catch (e) {
+    // lsof exits 1 when any pid has gone, still listing the others.
+    out = (e as { stdout?: string }).stdout ?? ''
+  }
+  // Each `p` line names a pid, and the `n` line after it that pid's folder.
+  let shell: Shell | undefined
+  for (const line of out.split('\n'))
+    if (line[0] === 'p') shell = own.find(s => s.pty.pid === Number(line.slice(1)))
+    else if (line[0] === 'n' && shell) shell.cwd = line.slice(1)
 }
 
-// Saved every few seconds while there's new output, so a crash loses little; each save finishes before the next.
-async function persist() {
+// Saved every few seconds while there's new output, so a crash loses little.
+function persist() {
   if (dirty) {
     dirty = false
-    for (const s of shells.values()) if (!s.command) s.cwd = (await shellCwd(s.pty.pid)) ?? s.cwd
     saveTerminals()
   }
   setTimeout(persist, SAVE_MS)
