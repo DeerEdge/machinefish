@@ -1,4 +1,6 @@
+import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import path from 'node:path'
 import {
   type AgentMessage,
   type ClientMessage,
@@ -148,7 +150,28 @@ clients.on('connection', ws => {
   ws.on('close', () => endStreams(s => s.client === ws, 'agent'))
 })
 
-const server = createServer((_, res) => res.writeHead(404).end())
+// The built web UI, served from the hub so the desktop app (and a browser) load it same-origin with the API.
+const UI_DIR = process.env.FLEET_UI_DIR ?? path.resolve(import.meta.dirname, '../../web/dist')
+const types: Record<string, string> = {
+  '.html': 'text/html',
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+  '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+}
+
+const server = createServer(async (req, res) => {
+  const file = path.join(UI_DIR, path.normalize(new URL(req.url ?? '/', 'http://hub').pathname))
+  // Anything that isn't a file inside the UI (including `..` escapes) gets the app shell.
+  const target = file.startsWith(UI_DIR + path.sep) && path.extname(file) ? file : path.join(UI_DIR, 'index.html')
+  try {
+    const body = await readFile(target)
+    res.writeHead(200, { 'content-type': types[path.extname(target)] ?? 'application/octet-stream' }).end(body)
+  } catch {
+    res.writeHead(404).end()
+  }
+})
 server.on('upgrade', (req, socket, head) => {
   const wss = { '/agent': agents, '/client': clients }[req.url ?? '']
   // Browsers always send Origin, so this stops any web page you visit from driving the hub (terminals, pushes).

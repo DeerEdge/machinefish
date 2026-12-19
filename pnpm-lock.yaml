@@ -212,6 +212,10 @@ importers:
         version: 7.1.2
 
   apps/desktop:
+    dependencies:
+      '@fleet/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
     devDependencies:
       '@types/node':
         specifier: ^26.6.12
