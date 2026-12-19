@@ -1,6 +1,7 @@
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, rename, writeFile } from 'node:fs/promises'
+import { renameSync } from 'node:fs'
+import { mkdtemp, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -10,8 +11,17 @@ const exec = promisify(execFile)
 // Electron's fs treats .asar archives as folders and can't delete an app bundle, so the system rm does.
 const remove = (p: string) => exec('rm', ['-rf', p]).catch(() => {})
 const LATEST = 'https://api.github.com/repos/DeerEdge/machinefish/releases/latest'
+// …/machinefish.app/Contents/MacOS/machinefish
+const bundle = path.resolve(process.execPath, '../../..')
 
-export type Update = { version: string; current: string; page: string; dmg?: { url: string; digest?: string } }
+export type Update = {
+  version: string
+  current: string
+  page: string
+  dmg?: { url: string; digest?: string }
+  /** Downloaded and waiting next to this app for a restart. */
+  staged?: boolean
+}
 
 const newer = (a: string, b: string) => {
   const [x, y] = [a, b].map(v => v.split('.').map(Number))
@@ -37,8 +47,9 @@ export async function checkUpdate(): Promise<Update | undefined> {
   return { version, current: app.getVersion(), page: release.html_url, dmg }
 }
 
-/** Swaps this app bundle for the release's and restarts (macOS), reporting the download's progress (0–1). */
-export async function installUpdate({ dmg }: Update, progress: (done: number) => void) {
+/** Downloads the release's app next to this one (macOS), reporting the download's progress (0–1). It isn't swapped
+ * in yet: the running hub serves the UI from this bundle's resources. */
+export async function stageUpdate({ dmg }: Update, progress: (done: number) => void) {
   if (process.platform !== 'darwin' || !dmg) throw new Error('No macOS download in this release')
   const res = await fetch(dmg.url)
   if (!res.ok) throw new Error(`Download failed: ${res.status}`)
@@ -55,24 +66,30 @@ export async function installUpdate({ dmg }: Update, progress: (done: number) =>
     throw new Error("The download doesn't match the release's checksum")
   const dir = await mkdtemp(path.join(os.tmpdir(), 'machinefish-update-'))
   const mount = path.join(dir, 'mount')
-  // …/machinefish.app/Contents/MacOS/machinefish
-  const bundle = path.resolve(process.execPath, '../../..')
   try {
     await writeFile(path.join(dir, 'update.dmg'), bytes)
     await exec('hdiutil', ['attach', path.join(dir, 'update.dmg'), '-nobrowse', '-readonly', '-mountpoint', mount])
+    // A copy left by an earlier attempt would merge into this one.
+    await remove(`${bundle}.new`)
     try {
       await exec('ditto', [path.join(mount, 'machinefish.app'), `${bundle}.new`])
     } finally {
       await exec('hdiutil', ['detach', mount, '-force'])
     }
-    // Swap by rename so a failure leaves a working app; the running one keeps its open files.
-    await rename(bundle, `${bundle}.old`)
-    await rename(`${bundle}.new`, bundle)
-    await remove(`${bundle}.old`)
   } finally {
     await remove(dir)
-    await remove(`${bundle}.new`)
   }
-  app.relaunch()
-  app.quit()
+}
+
+/** Swaps the staged app in for this one, as the app quits: synchronously, so it's done before the process exits.
+ * By rename, so a failure leaves a working app; the running one keeps its open files. */
+export function applyUpdate() {
+  renameSync(bundle, `${bundle}.old`)
+  try {
+    renameSync(`${bundle}.new`, bundle)
+  } catch (e) {
+    renameSync(`${bundle}.old`, bundle)
+    throw e
+  }
+  execFileSync('rm', ['-rf', `${bundle}.old`])
 }

@@ -11,5 +11,11 @@ contextBridge.exposeInMainWorld('machinefish', {
     ipcRenderer.on('update.progress', forward)
     return () => ipcRenderer.off('update.progress', forward)
   },
+  restartUpdate: () => ipcRenderer.invoke('update.restart'),
+  onUpdateBusy: listener => {
+    const forward = (_e, busy) => listener(busy)
+    ipcRenderer.on('update.busy', forward)
+    return () => ipcRenderer.off('update.busy', forward)
+  },
   ...(process.platform === 'darwin' && { dictate: () => ipcRenderer.invoke('dictate') }),
 })

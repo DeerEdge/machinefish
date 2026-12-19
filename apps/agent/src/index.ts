@@ -47,6 +47,12 @@ const shells = new Map<string, Shell>()
 const streamShells = new Map<number, Shell>()
 const SCROLLBACK = 256 * 1024
 const MAX_DETACHED = 16
+/** What restarting would interrupt: runs in progress, and the terminals whose foreground process isn't their shell
+ * (`claude`, `vim`, …; Windows reports the shell). The desktop app asks this before it restarts for an update. */
+export const busy = () => ({
+  runs: children.size,
+  terminals: [...shells.values()].map(s => s.pty.process).filter(name => name !== path.basename(SHELL)),
+})
 function detach(stream: number) {
   const shell = streamShells.get(stream)
   streamShells.delete(stream)
