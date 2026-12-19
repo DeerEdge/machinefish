@@ -313,6 +313,8 @@ agents.on('connection', ws => {
       return
     } else if (msg.t === 'usage') {
       if (machine) machine.usage = msg.usage
+    } else if (msg.t === 'accounts') {
+      if (machine) machine.accounts = msg.accounts
     } else if (machine) {
       const { t, ...stats } = msg
       const push = (history: number[], value: number) => [...history, value].slice(-HISTORY)

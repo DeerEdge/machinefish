@@ -38,6 +38,7 @@ export type MachineState = MachineInfo & {
   /** User-scope marketplace plugin ids (`name@marketplace`) from the machine's last config. */
   plugins?: string[]
   usage?: Usage
+  accounts?: Accounts
 }
 
 /** A plan limit window (`5h`, `7d`, …) as the tool last reported it; `resetsAt` in ms since the epoch. */
@@ -58,6 +59,11 @@ export type ToolUsage = { limits?: Limit[]; limitsAt?: number; plan?: string; da
 
 /** A machine's Claude Code and Codex usage, from local files only: numbers, never transcript content. */
 export type Usage = { claude: ToolUsage; codex: ToolUsage }
+
+/** How a CLI on the machine is signed in, as its own status command reports it. */
+export type Account = { method: 'subscription' | 'api-key' | 'other' | 'none'; plan?: string; email?: string }
+/** A CLI the machine lacks, or whose status couldn't be read, has no entry. */
+export type Accounts = { claude?: Account; codex?: Account }
 
 export type Size = { cols: number; rows: number }
 
@@ -114,6 +120,7 @@ export type AgentMessage =
   | { t: 'config'; config: Config }
   | ({ t: 'plugin.result' } & PluginInstall & { error?: string })
   | { t: 'usage'; usage: Usage }
+  | { t: 'accounts'; accounts: Accounts }
 
 /** A plugin to install: user scope, or project scope in `repo` (a folder on that machine) when set. */
 export type PluginInstall = { plugin: string; repo?: string }

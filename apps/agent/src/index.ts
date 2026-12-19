@@ -6,6 +6,8 @@ import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import {
+  type Account,
+  type Accounts,
   type AgentMessage,
   type Cli,
   type Config,
@@ -612,6 +614,41 @@ async function installPlugin(plugin: string, repo?: string) {
   await run('claude', ['plugin', 'install', plugin, '--scope', cwd ? 'project' : 'user'], cwd, INSTALL_TIMEOUT)
 }
 
+type Output = { code?: unknown; stdout?: string; stderr?: string }
+// Both CLIs exit non-zero when signed out, so the output is read either way.
+const status = (cmd: string, args: string[]) =>
+  promisify(execFile)(cmd, args, { timeout: 30_000 }).then(
+    r => `${r.stdout}${r.stderr}`,
+    (e: Output) => (e.code === 'ENOENT' ? '' : `${e.stdout ?? ''}${e.stderr ?? ''}`),
+  )
+
+/** Each CLI's sign-in, from its own status command; a CLI that isn't installed (or too old to say) has no entry. */
+async function readAccounts(): Promise<Accounts> {
+  const [claude, codex] = await Promise.all([
+    status('claude', ['auth', 'status', '--json']),
+    status('codex', ['login', 'status']),
+  ])
+  const accounts: Accounts = {}
+  try {
+    const c = JSON.parse(claude)
+    // oauth_token: a subscription token from `claude setup-token`. Absent fields are null.
+    const methods: Record<string, Account['method']> = {
+      'claude.ai': 'subscription',
+      oauth_token: 'subscription',
+      api_key: 'api-key',
+    }
+    const method = c.loggedIn ? (methods[c.authMethod] ?? 'other') : 'none'
+    accounts.claude = { method, plan: c.subscriptionType ?? undefined, email: c.email ?? undefined }
+  } catch {}
+  // "Logged in using ChatGPT", "Logged in using an API key - sk-…" (never passed on) or "Not logged in".
+  if (/Not logged in/.test(codex)) accounts.codex = { method: 'none' }
+  else if (/ChatGPT/.test(codex)) accounts.codex = { method: 'subscription' }
+  else if (/API key/i.test(codex)) accounts.codex = { method: 'api-key' }
+  else if (/Logged in/.test(codex)) accounts.codex = { method: 'other' }
+  return accounts
+}
+const reportAccounts = () => readAccounts().then(accounts => send({ t: 'accounts', accounts }))
+
 function connect(attempt = 0) {
   // A hub on another computer lets the agent in only with its join token.
   const token = process.env.MACHINEFISH_TOKEN
@@ -622,6 +659,7 @@ function connect(attempt = 0) {
     attempt = 0
     console.log(`connected to ${HUB_URL} as ${info.id}`)
     send({ t: 'hello', machine: info, running: [...children.keys()] })
+    reportAccounts()
     readConfig().then(
       config => send({ t: 'config', config }),
       e => console.error('config:', errorText(e)),
@@ -705,3 +743,4 @@ function connect(attempt = 0) {
 connect()
 sample(0)
 setInterval(reportUsage, 60_000)
+setInterval(reportAccounts, 5 * 60_000)
