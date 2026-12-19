@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import {
   type AgentMessage,
+  type Cli,
   type Config,
   frame,
   HUB_PORT,
@@ -267,14 +268,19 @@ async function taskDiff(id: string) {
   return diff.length > MAX_DIFF ? `${diff.slice(0, MAX_DIFF)}\n… diff truncated` : diff
 }
 
+/** Commits whatever the worktree holds, titled with the prompt's first line. */
+async function commitAll(dir: string, prompt: string) {
+  await run('git', ['add', '--all'], dir)
+  const title = prompt.trim().split('\n')[0].slice(0, 72)
+  if (await run('git', ['status', '--porcelain'], dir)) await run('git', ['commit', '-m', title], dir)
+}
+
 async function openPr(task: Task) {
   if (opening.has(task.id)) return
   opening.add(task.id)
   const dir = path.join(WORKTREES, task.id)
   try {
-    await run('git', ['add', '--all'], dir)
-    const title = task.prompt.trim().split('\n')[0].slice(0, 72)
-    if (await run('git', ['status', '--porcelain'], dir)) await run('git', ['commit', '-m', title], dir)
+    await commitAll(dir, task.prompt)
     await run('git', ['push', '-u', 'origin', `machinefish/${task.id}`], dir)
     const base = await run('git', ['config', baseKey(task.id)], dir)
     const onto = /^[0-9a-f]{40}$/.test(base) ? [] : ['--base', base]
@@ -298,9 +304,9 @@ machine or another one; use wait, read and send to follow up. Workers commit to 
 them (git merge machinefish/<id>) into yours. Do small things yourself and review what workers return. Before \
 you finish, commit and run start_verifier on your branch; fix or delegate what it finds until it passes. End \
 with a summary. ${ONE_COMMAND}`
-const WORKER = `You are a machinefish worker: an orchestrator gave you this task and sees only your final \
-message. Work in your worktree, commit your changes to your branch with a clear message, and end with a short \
-summary of what you did and anything left undone. ${ONE_COMMAND}`
+const WORKER = (commit: string) => `You are a machinefish worker: an orchestrator gave you this task and sees only \
+your final message. Work in your worktree, ${commit}, and end with a short summary of what you did and anything \
+left undone.`
 const VERIFIER = `You are a machinefish verifier. Strictly check, and never change, the code in your worktree: the \
 branch under review. Run its type checks, linters and tests (install dependencies first if needed), check it \
 against the repository's rules (CLAUDE.md, contributing docs, conventions), and review it for security problems \
@@ -350,7 +356,14 @@ async function roleArgs(task: Task, token?: string) {
   const commits = ['--permission-mode', 'acceptEdits', '--allowedTools', 'Bash(git add:*)', 'Bash(git commit:*)']
   // Workers also run the project's checks, so they can test what they wrote.
   const plugins = await pluginTools()
-  if (task.role === 'worker' || !token) return [...commits, ...CHECKS, ...plugins, '--append-system-prompt', WORKER]
+  if (task.role === 'worker' || !token)
+    return [
+      ...commits,
+      ...CHECKS,
+      ...plugins,
+      '--append-system-prompt',
+      `${WORKER('commit your changes to your branch with a clear message')} ${ONE_COMMAND}`,
+    ]
   const servers = { machinefish: { type: 'http', url: MCP_URL, headers: { Authorization: `Bearer ${token}` } } }
   return [
     ...commits,
@@ -370,10 +383,21 @@ const fail = (id: string, message: string) => {
   send({ t: 'task.exit', id, ok: false })
 }
 
-function claude(id: string, args: string[]) {
-  const dir = path.join(WORKTREES, id)
-  args = [...args, '--output-format', 'stream-json', '--verbose']
-  const child = spawnProcess('claude', args, { cwd: dir, stdio: ['ignore', 'pipe', 'inherit'] })
+const saveSession = (id: string, session: unknown) =>
+  gitWrite(['config', sessionKey(id), String(session)], path.join(WORKTREES, id)).catch(e =>
+    report(id, { type: 'error', message: errorText(e) }),
+  )
+
+/** Runs an agent CLI in the task's worktree, handing each JSON line it prints to `onEvent`; `after` runs once it
+ * exits cleanly, and the task counts as done only if that succeeds too. */
+function spawnRun(
+  id: string,
+  cmd: Cli,
+  args: string[],
+  onEvent: (event: TaskEvent) => void,
+  after?: () => Promise<unknown>,
+) {
+  const child = spawnProcess(cmd, args, { cwd: path.join(WORKTREES, id), stdio: ['ignore', 'pipe', 'inherit'] })
   children.set(id, child)
   createInterface({ input: child.stdout }).on('line', line => {
     let event: TaskEvent
@@ -382,22 +406,93 @@ function claude(id: string, args: string[]) {
     } catch {
       return // not JSON: nothing to show
     }
-    if (event.type === 'system' && event.subtype === 'init')
-      gitWrite(['config', sessionKey(id), String(event.session_id)], dir).catch(e =>
-        report(id, { type: 'error', message: errorText(e) }),
+    onEvent(event)
+  })
+  child.on('error', e => report(id, { type: 'error', message: e.message })) // 'close' still follows
+  // A stopped run has no exit code, so it counts as failed.
+  child.on('close', async code => {
+    let ok = code === 0
+    if (ok && after)
+      ok = await after().then(
+        () => true,
+        e => {
+          report(id, { type: 'error', message: errorText(e) })
+          return false
+        },
       )
+    children.delete(id)
+    send({ t: 'task.exit', id, ok })
+  })
+}
+
+function claude(id: string, args: string[]) {
+  spawnRun(id, 'claude', [...args, '--output-format', 'stream-json', '--verbose'], event => {
+    if (event.type === 'system' && event.subtype === 'init') saveSession(id, event.session_id)
     if (event.type === 'rate_limit_event') {
       claudeRateLimit(event)
       reportUsage()
     }
     send({ t: 'task.event', id, event })
   })
-  child.on('error', e => report(id, { type: 'error', message: e.message })) // 'close' still follows
-  // A stopped run has no exit code, so it counts as failed.
-  child.on('close', code => {
-    children.delete(id)
-    send({ t: 'task.exit', id, ok: code === 0 })
+}
+
+type CodexItem = {
+  id: string
+  type: string
+  text?: string
+  command?: string
+  aggregated_output?: string
+  status?: string
+  changes?: { path: string; kind: string }[]
+}
+
+/** A Codex worker, new or resumed. Its sandbox may write only the worktree, which leaves out the repository's .git, so
+ * it can't commit; its changes are committed for it when it finishes. It never asks for approval: nobody could answer.
+ * `-c`, since `exec resume` has no sandbox flag. */
+function codex(task: Task, prompt: string, session?: string) {
+  const dir = path.join(WORKTREES, task.id)
+  const args = ['--json', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"', '--']
+  const role = WORKER('leave your changes uncommitted (machinefish commits them to your branch when you finish)')
+  const runId = crypto.randomUUID() // item ids restart with each run, but the chat matches results to calls by id
+  let answer = ''
+  const tool = (content: Record<string, unknown>) => ({
+    type: content.type === 'tool_use' ? 'assistant' : 'user',
+    message: { content: [content] },
   })
+  // Translated into Claude's stream-json shape, which the chat and the hub's tools read.
+  const translate = (e: TaskEvent): TaskEvent | undefined => {
+    const item = e.item as CodexItem | undefined
+    if (e.type === 'thread.started') saveSession(task.id, e.thread_id)
+    else if (e.type === 'turn.completed')
+      return { type: 'result', subtype: 'success', is_error: false, result: answer, usage: e.usage }
+    else if (e.type === 'turn.failed') return { type: 'error', message: (e.error as { message?: string })?.message }
+    else if (e.type === 'error') return e
+    else if (item?.type === 'agent_message' && e.type === 'item.completed') {
+      answer = item.text ?? ''
+      return { type: 'assistant', message: { content: [{ type: 'text', text: answer }] } }
+    } else if (item?.type === 'command_execution' || item?.type === 'file_change') {
+      const id = `${runId}-${item.id}`
+      if (e.type === 'item.started') {
+        const call = item.command
+          ? { name: 'Bash', input: { command: item.command } }
+          : { name: 'apply_patch', input: { path: item.changes?.map(c => c.path).join(' ') } }
+        return tool({ type: 'tool_use', id, ...call })
+      }
+      if (e.type !== 'item.completed') return
+      const content = item.aggregated_output ?? item.changes?.map(c => `${c.kind} ${c.path}`).join('\n')
+      return tool({ type: 'tool_result', tool_use_id: id, is_error: item.status !== 'completed', content })
+    }
+  }
+  spawnRun(
+    task.id,
+    'codex',
+    ['exec', ...(session ? ['resume', ...args, session, prompt] : [...args, `${role}\n\n${prompt}`])],
+    e => {
+      const event = translate(e)
+      if (event) report(task.id, event)
+    },
+    () => commitAll(dir, prompt),
+  )
 }
 
 async function runTask(task: Task, token?: string) {
@@ -416,12 +511,14 @@ async function runTask(task: Task, token?: string) {
   } catch (e) {
     return fail(task.id, errorText(e))
   }
-  claude(task.id, ['-p', task.prompt, ...(await roleArgs(task, token))])
+  if (task.cli === 'codex') codex(task, task.prompt)
+  else claude(task.id, ['-p', task.prompt, ...(await roleArgs(task, token))])
 }
 
 async function continueTask(task: Task, prompt: string, token?: string) {
   try {
     const session = await run('git', ['config', sessionKey(task.id)], path.join(WORKTREES, task.id))
+    if (task.cli === 'codex') return codex(task, prompt, session)
     claude(task.id, ['-p', prompt, '--resume', session, ...(await roleArgs(task, token))])
   } catch (e) {
     fail(task.id, errorText(e))

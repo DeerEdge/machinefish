@@ -20,7 +20,7 @@ function BlockView({ block, layout, tasks }: Props & { block: Block }) {
       onPointerDown={() => layout.setFocused(block.id)}
     >
       <header className={s.header}>
-        {block.kind === 'terminal' ? <SquareTerminal /> : <AgentLogo agent="claude" />}
+        {block.kind === 'terminal' ? <SquareTerminal /> : <AgentLogo agent={task?.cli ?? 'claude'} />}
         <span className={s.title}>{block.kind === 'terminal' ? 'Terminal' : (task?.prompt ?? 'Task')}</span>
         <span className={s.host}>{task?.machineId ?? block.target}</span>
         <button
