@@ -10,6 +10,10 @@ declare global {
       openIn(url: string, browser?: string): Promise<void>
       /** Starts macOS Dictation in the focused field; macOS only. */
       dictate?(): Promise<void>
+      /** The newer release, if any (packaged app only). */
+      checkUpdate(): Promise<{ version: string; current: string; page: string } | undefined>
+      /** Installs it and restarts (macOS); elsewhere opens the release page. */
+      installUpdate(): Promise<void>
     }
   }
 }

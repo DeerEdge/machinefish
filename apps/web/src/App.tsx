@@ -10,6 +10,7 @@ import { NewTask, StartTask } from './NewTask'
 import { Plugins } from './Plugins'
 import { Settings } from './Settings'
 import { Sidebar } from './Sidebar'
+import { UpdateNotice } from './UpdateNotice'
 import { Usage } from './Usage'
 import { useLayout } from './useLayout'
 import { useMachinefish } from './useMachinefish'
@@ -79,6 +80,7 @@ export function App() {
           <SunMoon />
         </button>
       </header>
+      <UpdateNotice />
       {!wide && (
         <Sidebar
           machines={machines}
