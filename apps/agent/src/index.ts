@@ -282,20 +282,24 @@ async function openPr(task: Task) {
 }
 
 const MCP_URL = HUB_URL.replace(/^ws/, 'http').replace(/\/agent$/, '/mcp')
+// Permission rules match a command's start, so chained, piped or flagged forms of an allowed command fall through to
+// an approval that a headless run can't give: seen when agents tried `pnpm -s typecheck && pnpm -s lint | tail`.
+const ONE_COMMAND = `Run each shell command on its own, written plainly (for example \`pnpm typecheck\`, then \
+\`pnpm lint\`): chaining with && or ;, pipes, redirects or extra flags make it need an approval you cannot get.`
 const ORCHESTRATOR = `You are a machinefish orchestrator. Plan the work, then delegate independent parts to worker \
 agents with the machinefish tools: start_worker runs each in parallel in its own git worktree and branch, on this \
 machine or another one; use wait, read and send to follow up. Workers commit to their branches, so you can merge \
 them (git merge machinefish/<id>) into yours. Do small things yourself and review what workers return. Before \
 you finish, commit and run start_verifier on your branch; fix or delegate what it finds until it passes. End \
-with a summary.`
+with a summary. ${ONE_COMMAND}`
 const WORKER = `You are a machinefish worker: an orchestrator gave you this task and sees only your final \
 message. Work in your worktree, commit your changes to your branch with a clear message, and end with a short \
-summary of what you did and anything left undone.`
+summary of what you did and anything left undone. ${ONE_COMMAND}`
 const VERIFIER = `You are a machinefish verifier. Strictly check, and never change, the code in your worktree: the \
 branch under review. Run its type checks, linters and tests (install dependencies first if needed), check it \
 against the repository's rules (CLAUDE.md, contributing docs, conventions), and review it for security problems \
 (injection, secrets, unsafe input handling, missing auth). End with one line, exactly "VERDICT: PASS" or \
-"VERDICT: FAIL", then the findings (file:line, problem, fix), most severe first.`
+"VERDICT: FAIL", then the findings (file:line, problem, fix), most severe first. ${ONE_COMMAND}`
 // Commands a verifier may run. Default mode refuses everything else, writes included, since headless runs can't ask.
 const CHECKS = [
   ...['install', 'typecheck', 'lint', 'test', 'build', 'run'].flatMap(c => [`Bash(pnpm ${c}:*)`, `Bash(npm ${c}:*)`]),
