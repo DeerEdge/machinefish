@@ -5,11 +5,14 @@ import type { MachineState, Task, TaskState } from '@machinefish/protocol'
 export type Hub = {
   machines: Map<string, MachineState>
   tasks: Map<string, TaskState>
-  start: (fields: Pick<Task, 'machineId' | 'repo' | 'prompt' | 'parentId'>) => Task | undefined
+  start: (fields: StartFields) => Task | undefined
   send: (task: TaskState, prompt: string) => boolean
   stop: (task: TaskState) => void
 }
 type Args = Record<string, unknown>
+export type StartFields = Pick<Task, 'machineId' | 'repo' | 'prompt' | 'parentId' | 'ref'> & {
+  role?: 'worker' | 'verifier'
+}
 
 const summary = (t: Task) => ({
   id: t.id,
@@ -31,6 +34,14 @@ function output(t: TaskState) {
   return ''
 }
 
+/** A run's status and answer; a verifier's answer ends in a verdict line, pulled out here. */
+function report(t: TaskState) {
+  if (t.status === 'running') return summary(t)
+  const text = output(t)
+  const verdict = t.role === 'verifier' ? text.match(/VERDICT: (PASS|FAIL)/)?.[1] : undefined
+  return { ...summary(t), verdict, output: text }
+}
+
 const str = { type: 'string' } as const
 const tool = (description: string, properties: Args = {}, required: string[] = []) => ({
   description,
@@ -47,7 +58,11 @@ const tools = {
     },
     ['prompt'],
   ),
-  agents: tool('List the workers you started, with their status.'),
+  start_verifier: tool(
+    'Start a read-only verifier on a committed branch (yours by default): it runs type checks, lint and tests, checks the repo rules and reviews security, and answers PASS or FAIL with findings. Commit before verifying.',
+    { ref: { ...str, description: 'Branch or commit to check.' }, focus: str, machine: str, repo: str },
+  ),
+  agents: tool('List the workers and verifiers you started, with their status.'),
   read: tool("A worker's final answer, or what it last said while it is still running.", { id: str }, ['id']),
   wait: tool(
     'Wait until workers finish (all of yours by default), up to a timeout; returns their status and answers.',
@@ -88,17 +103,28 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
     if (!task) throw new Error(`Machine ${machineId} is not connected.`)
     return summary(task)
   }
-  if (name === 'agents') return children().map(t => ({ ...summary(t), prompt: t.prompt.slice(0, 200) }))
-  if (name === 'read') {
-    const t = child(args.id)
-    return { ...summary(t), output: output(t) }
+  if (name === 'start_verifier') {
+    const machineId = String(args.machine ?? caller.machineId)
+    const ref = String(args.ref ?? `machinefish/${caller.id}`)
+    const task = hub.start({
+      machineId,
+      repo: String(args.repo ?? caller.repo),
+      prompt: `Verify ${ref}.${args.focus ? ` Focus: ${args.focus}` : ''}`,
+      parentId: caller.id,
+      ref,
+      role: 'verifier',
+    })
+    if (!task) throw new Error(`Machine ${machineId} is not connected.`)
+    return summary(task)
   }
+  if (name === 'agents') return children().map(t => ({ ...summary(t), prompt: t.prompt.slice(0, 200) }))
+  if (name === 'read') return report(child(args.id))
   if (name === 'wait') {
     const waitFor = Array.isArray(args.ids) ? args.ids.map(child) : children()
     const deadline = Date.now() + Math.min(Number(args.timeout_seconds) || 300, 600) * 1000
     while (waitFor.some(t => t.status === 'running') && Date.now() < deadline)
       await new Promise(r => setTimeout(r, 1000))
-    return waitFor.map(t => ({ ...summary(t), output: t.status === 'running' ? undefined : output(t) }))
+    return waitFor.map(report)
   }
   if (name === 'send') {
     const t = child(args.id)

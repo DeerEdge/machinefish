@@ -52,6 +52,8 @@ export type Task = {
   role: Role
   /** The orchestrator this agent works for; workers may run on a different machine than it. */
   parentId?: string
+  /** What the worktree starts from (the branch a verifier checks); the repo's HEAD when unset. */
+  ref?: string
 }
 /** One line of Claude Code's `--output-format stream-json`, passed through untouched, or the hub's
  * `{ type: 'prompt', text }` for each message the user sent. */

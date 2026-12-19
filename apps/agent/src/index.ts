@@ -257,18 +257,43 @@ const MCP_URL = HUB_URL.replace(/^ws/, 'http').replace(/\/agent$/, '/mcp')
 const ORCHESTRATOR = `You are a machinefish orchestrator. Plan the work, then delegate independent parts to worker \
 agents with the machinefish tools: start_worker runs each in parallel in its own git worktree and branch, on this \
 machine or another one; use wait, read and send to follow up. Workers commit to their branches, so you can merge \
-them (git merge machinefish/<id>) into yours. Do small things yourself, review what workers return, and finish \
+them (git merge machinefish/<id>) into yours. Do small things yourself and review what workers return. Before \
+you finish, commit and run start_verifier on your branch; fix or delegate what it finds until it passes. End \
 with a summary.`
 const WORKER = `You are a machinefish worker: an orchestrator gave you this task and sees only your final \
 message. Work in your worktree, commit your changes to your branch with a clear message, and end with a short \
 summary of what you did and anything left undone.`
+const VERIFIER = `You are a machinefish verifier. Strictly check, and never change, the code in your worktree: the \
+branch under review. Run its type checks, linters and tests (install dependencies first if needed), check it \
+against the repository's rules (CLAUDE.md, contributing docs, conventions), and review it for security problems \
+(injection, secrets, unsafe input handling, missing auth). End with one line, exactly "VERDICT: PASS" or \
+"VERDICT: FAIL", then the findings (file:line, problem, fix), most severe first.`
+// Commands a verifier may run. Default mode refuses everything else, writes included, since headless runs can't ask.
+const CHECKS = [
+  ...['install', 'typecheck', 'lint', 'test', 'build', 'run'].flatMap(c => [`Bash(pnpm ${c}:*)`, `Bash(npm ${c}:*)`]),
+  'Bash(npm ci:*)',
+  'Bash(npx tsc:*)',
+  'Bash(cargo check:*)',
+  'Bash(cargo clippy:*)',
+  'Bash(cargo test:*)',
+  'Bash(go vet:*)',
+  'Bash(go test:*)',
+  'Bash(git diff:*)',
+  'Bash(git log:*)',
+  'Bash(git show:*)',
+]
 
-/** Tells a run its role; orchestrators also get the hub's tools, under their own token. */
+/** Tells a run its role and what it may do; orchestrators also get the hub's tools, under their own token. */
 function roleArgs(task: Task, token?: string) {
-  if (task.role !== 'orchestrator' || !token)
-    return ['--append-system-prompt', WORKER, '--allowedTools', 'Bash(git add:*)', 'Bash(git commit:*)']
+  if (task.role === 'verifier')
+    return ['--permission-mode', 'default', '--append-system-prompt', VERIFIER, '--allowedTools', ...CHECKS]
+  // acceptEdits: file edits (and filesystem-only shell commands) in the worktree run unprompted; anything else
+  // needs a permission rule, since headless runs cannot ask.
+  const commits = ['--permission-mode', 'acceptEdits', '--allowedTools', 'Bash(git add:*)', 'Bash(git commit:*)']
+  if (task.role === 'worker' || !token) return [...commits, '--append-system-prompt', WORKER]
   const servers = { machinefish: { type: 'http', url: MCP_URL, headers: { Authorization: `Bearer ${token}` } } }
   return [
+    ...commits,
     '--append-system-prompt',
     ORCHESTRATOR,
     '--mcp-config',
@@ -286,9 +311,7 @@ const fail = (id: string, message: string) => {
 
 function claude(id: string, args: string[]) {
   const dir = path.join(WORKTREES, id)
-  // acceptEdits: file edits (and filesystem-only shell commands) in the worktree run unprompted; anything else
-  // needs a permission rule, since headless runs cannot ask.
-  args = [...args, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits']
+  args = [...args, '--output-format', 'stream-json', '--verbose']
   const child = spawnProcess('claude', args, { cwd: dir, stdio: ['ignore', 'pipe', 'inherit'] })
   children.set(id, child)
   createInterface({ input: child.stdout }).on('line', line => {
@@ -316,10 +339,14 @@ async function runTask(task: Task, token?: string) {
   const dir = path.join(WORKTREES, task.id)
   try {
     const repo = expandHome(task.repo)
-    const base = await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], repo).catch(() =>
-      run('git', ['rev-parse', 'HEAD'], repo),
-    )
-    await gitWrite(['worktree', 'add', '-b', `machinefish/${task.id}`, dir], repo)
+    const base =
+      task.ref ??
+      (await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], repo).catch(() =>
+        run('git', ['rev-parse', 'HEAD'], repo),
+      ))
+    // --end-of-options: a ref is data, never a flag.
+    const start = task.ref ? ['--end-of-options', dir, task.ref] : [dir]
+    await gitWrite(['worktree', 'add', '-b', `machinefish/${task.id}`, ...start], repo)
     await gitWrite(['config', baseKey(task.id), base], repo)
   } catch (e) {
     return fail(task.id, errorText(e))

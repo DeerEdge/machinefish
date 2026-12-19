@@ -8,14 +8,13 @@ import {
   HUB_PORT,
   type HubMessage,
   type MachineState,
-  type Role,
   type Task,
   type TaskEvent,
   type TaskState,
   unframe,
 } from '@machinefish/protocol'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
-import { type Hub, serveMcp } from './mcp.ts'
+import { type Hub, type StartFields, serveMcp } from './mcp.ts'
 
 const HISTORY = 60
 const machines = new Map<string, MachineState>()
@@ -46,15 +45,19 @@ const addPrompt = (task: TaskState, text: string) => addEvent(task, { type: 'pro
 const tokens = new Map<string, string>()
 const tokenOf = (id: string) => [...tokens].find(([, task]) => task === id)?.[0]
 
-/** Starts an agent run: an orchestrator, or a worker when it has a parent. */
-function startTask(fields: Pick<Task, 'machineId' | 'repo' | 'prompt' | 'parentId'>) {
+/** Starts an agent run: an orchestrator, or a worker or verifier when it has a parent. */
+function startTask({ role, ...fields }: StartFields) {
   const agent = agentSockets.get(fields.machineId)
   if (!agent || (fields.parentId && !tasks.has(fields.parentId))) return
-  const role: Role = fields.parentId ? 'worker' : 'orchestrator'
-  const task: Task = { ...fields, role, id: crypto.randomUUID().slice(0, 8), status: 'running' }
+  const task: Task = {
+    ...fields,
+    role: fields.parentId ? (role ?? 'worker') : 'orchestrator',
+    id: crypto.randomUUID().slice(0, 8),
+    status: 'running',
+  }
   const state = { ...task, events: [] }
   tasks.set(task.id, state)
-  if (role === 'orchestrator') tokens.set(crypto.randomUUID(), task.id)
+  if (task.role === 'orchestrator') tokens.set(crypto.randomUUID(), task.id)
   json(agent, { t: 'task.start', task, token: tokenOf(task.id) })
   broadcast({ t: 'task', task })
   addPrompt(state, task.prompt)
