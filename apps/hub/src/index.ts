@@ -134,7 +134,10 @@ clients.on('connection', ws => {
 const server = createServer((_, res) => res.writeHead(404).end())
 server.on('upgrade', (req, socket, head) => {
   const wss = { '/agent': agents, '/client': clients }[req.url ?? '']
-  if (!wss) return socket.destroy()
+  // Browsers always send Origin, so this stops any web page you visit from driving the hub (terminals, pushes).
+  // Agents aren't browsers and send none.
+  const origin = req.headers.origin
+  if (!wss || (origin && URL.parse(origin)?.host !== req.headers.host)) return socket.destroy()
   wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req))
 })
 
