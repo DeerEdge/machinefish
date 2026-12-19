@@ -1,11 +1,14 @@
 /* Design tokens: the only place raw colors and sizes live. */
 :root {
-  --font-sans: -apple-system, system-ui, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --font-sans: "Geist Variable", -apple-system, system-ui, sans-serif;
+  --font-mono: "Departure Mono", ui-monospace, Menlo, monospace;
+  /* Accents only (brand, labels, titles): pixel type tires the eye in running text. */
+  --font-pixel: "Geist Pixel", var(--font-sans);
   --text-xs: 12px;
   --text-sm: 13px;
   --text-md: 14px;
   --text-lg: 15px;
+  --text-xl: 20px;
 
   --space-1: 2px;
   --space-2: 6px;

@@ -15,7 +15,8 @@
 }
 
 .brand {
-  font-size: var(--text-lg);
+  font-family: var(--font-pixel);
+  font-size: var(--text-xl);
   font-weight: 600;
 }
 
