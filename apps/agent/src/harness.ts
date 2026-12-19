@@ -7,10 +7,10 @@ import { EFFORTS, MODELS, type Task, type TaskEvent } from '@machinefish/protoco
 
 const ORCHESTRATOR = `You are a machinefish orchestrator. Plan the work, then delegate independent parts to worker \
 agents with the machinefish tools: start_worker runs each in parallel in its own git worktree and branch, on this \
-machine or another one; use wait, read and send to follow up. Workers commit to their branches, so you can merge \
-them (git merge machinefish/<id>) into yours. Do small things yourself and review what workers return. Before \
-you finish, commit and run start_verifier on your branch; fix or delegate what it finds until it passes. End \
-with a summary.`
+machine or another one, on Claude or on Codex (OpenAI's GPT models), with the model you pick; use wait, read and send \
+to follow up. Workers commit to their branches, so you can merge them (git merge machinefish/<id>) into yours. Do \
+small things yourself and review what workers return. Before you finish, commit and run start_verifier on your \
+branch; fix or delegate what it finds until it passes. End with a summary.`
 const WORKER = (commit: string) => `You are a machinefish worker: an orchestrator gave you this task and sees only \
 your final message. Work in your worktree, ${commit}, and end with a short summary of what you did and anything \
 left undone.`
