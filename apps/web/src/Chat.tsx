@@ -245,8 +245,6 @@ function Composer({ task, focus }: { task: TaskState; focus: boolean }) {
   }, [])
   const mic = useDictation(setText)
   const running = task.status === 'running'
-  // Each run's init event names the model it actually got, which the default (or an alias) leaves unsaid.
-  const used = task.events.findLast(e => e.type === 'system' && e.subtype === 'init')?.model
   const attach = (files: FileList) => {
     const picked = [...files].filter(f => f.type.startsWith('image/'))
     setNote(picked.length < files.length ? 'Only images can be attached' : '')
@@ -338,9 +336,7 @@ function Composer({ task, focus }: { task: TaskState; focus: boolean }) {
           effort={task.effort}
           onChange={(model, effort) => hub.send({ t: 'task.model', id: task.id, model, effort })}
         />
-        <span className={s.hint} title={mic.error ? undefined : 'The model the last run used'}>
-          {mic.error || note || (typeof used === 'string' && used)}
-        </span>
+        <span className={s.hint}>{mic.error || note}</span>
         {mic.supported && (
           <button
             type="button"

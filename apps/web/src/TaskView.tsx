@@ -1,6 +1,7 @@
 import type { TaskState } from '@machinefish/protocol'
 import { GitBranch, GitPullRequest, SquareTerminal, X } from 'lucide-react'
 import { useState } from 'react'
+import { modelOf } from './activity'
 import { Chat } from './Chat'
 import { hub } from './hub'
 import s from './TaskView.module.css'
@@ -15,7 +16,7 @@ export function TaskView({ task, focus }: { task: TaskState; focus: boolean }) {
     <article className={s.task}>
       <header className={s.header}>
         <span className={s.meta}>
-          <GitBranch /> machinefish/{task.id} · {task.status}
+          <GitBranch /> {[`machinefish/${task.id}`, modelOf(task), task.status].filter(Boolean).join(' · ')}
         </span>
         <button
           type="button"

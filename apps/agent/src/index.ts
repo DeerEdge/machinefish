@@ -522,8 +522,7 @@ function codex(task: Task, prompt: string, session?: string, images: string[] = 
     'codex',
     codexArgs(task, prompt, session, images),
     e => {
-      const event = translate(e)
-      if (event) report(task.id, event)
+      for (const event of translate(e)) report(task.id, event)
     },
     () => commitAll(path.join(WORKTREES, task.id), prompt),
   )
