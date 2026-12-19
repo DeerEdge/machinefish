@@ -27,10 +27,15 @@ const hex = (b: Buffer) => b.toString('hex')
 const digest = (b: Buffer) => createHash('sha256').update(b).digest('hex')
 const can = (p: Permission | undefined, want: 'read' | 'share') => p === want || p === 'both'
 const known = (p: unknown): p is Permission => typeof p === 'string' && Object.hasOwn(PERMISSIONS, p)
+// What both allow: a joined hub can take away what this computer chose to do there, never add to it.
+const meet = (chose: Permission, may: Permission) =>
+  may === chose || may === 'both' ? chose : chose === 'both' ? may : undefined
+// A joined computer's request to hear what it may do here, now and whenever that changes.
+const WATCH = '{"watch":true}'
 
 let data = ''
 let http: Server
-let changed: () => void
+let changed: (notice?: string) => void
 let keyPair: ReturnType<typeof DHT.keyPair>
 let dht: DHT | undefined
 // Started only once there's someone to reach: the DHT sees this computer's address.
@@ -48,12 +53,14 @@ const names = new Map<string, string>()
 const drop = (key: string, keep?: Socket) => {
   for (const [stream, k] of open) if (k === key && stream !== keep) stream.destroy()
 }
-// The joining side: the hubs this computer joined, why one can't be reached, a loopback port per hub that carries
-// each connection to it, and the agent sharing this computer with it.
-const networks = new Map<string, Entry>()
+// The joining side: the hubs this computer joined (with what it chose to do there, once a hub allowed less), why one
+// can't be reached, a loopback port per hub that carries each connection to it, the agent sharing this computer with
+// it, and the connection that hears what it may do there.
+const networks = new Map<string, Entry & { chose?: Permission }>()
 const errors = new Map<string, string>()
 const tunnels = new Map<string, { tcp: TcpServer; port: Promise<number> }>()
 const sharing = new Map<string, Promise<ChildProcess>>()
+const watches = new Map<string, Socket>()
 
 // Authorization records, so only the owner can read them; one save at a time, renamed into place.
 let saving = Promise.resolve()
@@ -76,7 +83,7 @@ async function load<T>(file: string, into: Map<string, T>) {
 }
 
 /** Loads this hub's keypair (made once), the computers it paired and the hubs it joined, and reconnects to those. */
-export async function openP2p(dir: string, server: Server, onChange: () => void) {
+export async function openP2p(dir: string, server: Server, onChange: (notice?: string) => void) {
   ;[data, http, changed] = [dir, server, onChange]
   const file = path.join(dir, 'dht.seed')
   // A new seed ends every pairing, so only a missing one is made, and it's written whole or not at all.
@@ -112,6 +119,11 @@ function accept(stream: Socket) {
   stream.on('error', () => {}) // it closes either way
   stream.on('close', () => open.delete(stream))
   stream.once('data', (first: Buffer) => {
+    // Kept open while it's paired, so dropping its connections tells it to ask again.
+    if (String(first) === WATCH) {
+      const grant = JSON.stringify({ permission: peers.get(key)?.permission ?? null })
+      return peers.has(key) ? stream.write(grant) : stream.end(grant)
+    }
     // A joining computer opens with its request in JSON; a paired one speaks HTTP, as over TCP.
     if (first[0] === 0x7b) return stream.end(JSON.stringify(pair(stream, key, first)))
     if (!peers.has(key)) return stream.destroy()
@@ -228,10 +240,52 @@ function sync(key: string) {
     sharing.delete(key)
     agent.then(child => child.kill())
   }
-  if (network) return
+  if (network) return watch(key)
+  watches.get(key)?.destroy()
   tunnels.get(key)?.tcp.close()
   tunnels.delete(key)
   errors.delete(key)
+}
+
+/** Keeps a connection to a joined hub open to hear what this computer may do there, while it's joined. The hub closes
+ * it when that changes, so having heard, it asks again soon; unanswered, less and less often. */
+function watch(key: string, wait = 1000) {
+  if (watches.has(key) || !networks.has(key)) return
+  const stream = node().connect(Buffer.from(key, 'hex'))
+  let heard = false
+  watches.set(key, stream)
+  stream.on('error', () => {}) // it closes either way
+  stream.once('data', (d: Buffer) => {
+    heard = granted(key, d)
+  })
+  stream.on('end', () => stream.destroy())
+  stream.on('close', () => {
+    watches.delete(key)
+    setTimeout(() => watch(key, heard ? 1000 : Math.min(wait * 2, 300_000)), heard ? 1000 : wait)
+  })
+  stream.write(WATCH)
+}
+
+/** Takes what a joined hub now lets this computer do there, as far as this computer chose it; nothing left, it leaves.
+ * Whether the hub's answer was one. */
+function granted(key: string, data: Buffer) {
+  let permission: unknown
+  try {
+    permission = JSON.parse(String(data)).permission
+  } catch {
+    return false
+  }
+  const network = networks.get(key)
+  if (!network || !(permission === null || known(permission))) return false
+  const chose = network.chose ?? network.permission
+  const now = permission && meet(chose, permission)
+  if (now === network.permission) return true
+  if (now) Object.assign(network, { permission: now, chose })
+  else networks.delete(key)
+  save('networks.json', networks)
+  sync(key)
+  changed(now ? `Your access to ${network.name} is now ${PERMISSIONS[now]}.` : `${network.name} revoked your access.`)
+  return true
 }
 
 /** A loopback port that carries each connection to a joined hub over the DHT, so the agent and views connect to it
@@ -262,7 +316,8 @@ function tunnel(key: string) {
 }
 /** Relays this computer's read-only view of a joined hub; the hub decides what the view may do. */
 export async function view(ws: WebSocket, key: string) {
-  if (!can(networks.get(key)?.permission, 'read')) return ws.close()
+  if (!can(networks.get(key)?.permission, 'read'))
+    return ws.close(4003, "This computer isn't allowed to view that network.")
   const port = await tunnel(key)
   if (ws.readyState !== WebSocket.OPEN) return
   const hub = new WebSocket(`ws://127.0.0.1:${port}/client`)
@@ -281,7 +336,7 @@ function report(key: string, error?: string) {
 
 export const lists = () => ({
   peers: [...peers].map(([key, p]) => ({ key, ...p })),
-  networks: [...networks].map(([key, n]) => ({ key, ...n, error: errors.get(key) })),
+  networks: [...networks].map(([key, { name, permission }]) => ({ key, name, permission, error: errors.get(key) })),
 })
 
 /** Changes what a paired computer may do, or (no permission) revokes it. */

@@ -880,7 +880,11 @@ function listen() {
   server.close()
   server.listen(HUB_PORT, host, () => console.log(`hub listening on ${host}:${HUB_PORT}`))
 }
-await openP2p(DATA, server, () => {
-  for (const ws of clients.clients) if (!via.has(ws)) json(ws, { t: 'peers', ...lists() })
+await openP2p(DATA, server, notice => {
+  for (const ws of clients.clients)
+    if (!via.has(ws)) {
+      json(ws, { t: 'peers', ...lists() })
+      if (notice) json(ws, { t: 'notice', text: notice })
+    }
 })
 listen()
