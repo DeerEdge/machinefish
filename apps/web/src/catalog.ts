@@ -26,7 +26,12 @@ export const catalog: CatalogItem[] = [
   official('github', 'GitHub', 'Issues, pull requests and repositories from Claude (MCP).', 'GitHub token'),
   official('security-guidance', 'Security Guidance', 'Warns about risky patterns while Claude edits files.'),
   official('feature-dev', 'Feature Dev', 'Guided feature work: explore, design an architecture, build, review.'),
-  official('typescript-lsp', 'TypeScript LSP', 'TypeScript language server for definitions and diagnostics.', 'typescript-language-server on PATH'),
+  official(
+    'typescript-lsp',
+    'TypeScript LSP',
+    'TypeScript language server for definitions and diagnostics.',
+    'typescript-language-server on PATH',
+  ),
   official('commit-commands', 'Commit Commands', 'Slash commands to commit, push and open a PR.'),
   official('chrome-devtools-mcp', 'Chrome DevTools', 'Debugs and profiles pages in Chrome via DevTools (MCP).'),
   official('pr-review-toolkit', 'PR Review Toolkit', 'Specialized reviewers for tests, errors, types and comments.'),
