@@ -13,6 +13,7 @@
     "@fontsource/geist-pixel": "^5.3.1",
     "@machinefish/protocol": "workspace:*",
     "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-web-links": "^0.12.0",
     "@xterm/xterm": "^6.0.0",
     "lucide-react": "^1.94.0",
     "react": "^19.3.1",
