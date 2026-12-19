@@ -1,6 +1,6 @@
-import { FolderGit2, Gauge, GitBranch, ListChecks, Monitor, Plus, Search, SquareTerminal, Workflow } from 'lucide-react'
+import type { MachineState, Task } from '@fleet/protocol'
+import { FolderGit2, Gauge, ListChecks, Monitor, Plus, Search, Workflow } from 'lucide-react'
 import { AgentLogo } from './AgentLogo'
-import type { Machine, Status } from './data'
 import s from './Sidebar.module.css'
 
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
@@ -19,13 +19,16 @@ function Spark({ values }: { values: number[] }) {
   )
 }
 
-const Dot = ({ status }: { status: Status }) => <i className={cx(s.dot, s[status])} />
+const Dot = ({ status }: { status: Task['status'] }) => <i className={cx(s.dot, s[status])} />
 
-type SelectProps = { selected: string; onSelect: (id: string) => void; onOpenTerminal: (machineId: string) => void }
+type Props = {
+  selected: string
+  onSelect: (taskId: string) => void
+  onOpenTerminal: (machineId: string) => void
+}
 
-function MachineTree({ m, selected, onSelect, onOpenTerminal }: SelectProps & { m: Machine }) {
-  const projects = m.projects ?? []
-  const count = projects.flatMap(p => p.worktrees.flatMap(w => w.sessions)).length
+function MachineTree({ m, tasks, selected, onSelect, onOpenTerminal }: Props & { m: MachineState; tasks: Task[] }) {
+  const repos = Map.groupBy(tasks, t => t.repo)
   return (
     <>
       <button
@@ -35,35 +38,26 @@ function MachineTree({ m, selected, onSelect, onOpenTerminal }: SelectProps & { 
         title={`Open a terminal on ${m.id}`}
         onClick={() => onOpenTerminal(m.id)}
       >
-        <Monitor /> {m.id} <span className={s.meta}>{m.online ? count : 'offline'}</span>
+        <Monitor /> {m.id} <span className={s.meta}>{m.online ? tasks.length : 'offline'}</span>
         {m.online && m.cpu.length > 1 && <Spark values={m.cpu} />}
       </button>
-      {projects.map(p => (
-        <div key={p.name}>
-          <div className={cx(s.row, s.project)}>
-            <FolderGit2 /> {p.name}
+      {[...repos].map(([repo, list]) => (
+        <div key={repo}>
+          <div className={cx(s.row, s.project)} title={repo}>
+            <FolderGit2 /> {repo.split('/').pop()}
           </div>
-          {p.worktrees.map(w => (
-            <div key={w.branch}>
-              <div className={cx(s.row, s.worktree)}>
-                <GitBranch /> {w.branch}
-              </div>
-              {w.sessions.map(x => (
-                <button
-                  type="button"
-                  key={x.id}
-                  className={cx(s.row, s.session, x.id === selected && s.selected)}
-                  onClick={() => onSelect(x.id)}
-                >
-                  <Dot status={x.status} />
-                  {x.agent === 'command' ? <SquareTerminal /> : <AgentLogo agent={x.agent} />}
-                  <span className={s.title}>{x.title}</span>
-                  <span className={s.meta}>
-                    {x.model} {x.age}
-                  </span>
-                </button>
-              ))}
-            </div>
+          {list.map(t => (
+            <button
+              type="button"
+              key={t.id}
+              className={cx(s.row, s.session, t.id === selected && s.selected)}
+              onClick={() => onSelect(t.id)}
+            >
+              <Dot status={t.status} />
+              <AgentLogo agent="claude" />
+              <span className={s.title}>{t.prompt}</span>
+              <span className={s.meta}>{t.id}</span>
+            </button>
           ))}
         </div>
       ))}
@@ -71,7 +65,7 @@ function MachineTree({ m, selected, onSelect, onOpenTerminal }: SelectProps & { 
   )
 }
 
-export function Sidebar({ machines, ...props }: SelectProps & { machines: Machine[] }) {
+export function Sidebar({ machines, tasks, ...props }: Props & { machines: MachineState[]; tasks: Task[] }) {
   return (
     <nav className={s.nav}>
       <div className={s.row}>
@@ -93,7 +87,7 @@ export function Sidebar({ machines, ...props }: SelectProps & { machines: Machin
         </button>
       </div>
       {machines.map(m => (
-        <MachineTree key={m.id} m={m} {...props} />
+        <MachineTree key={m.id} m={m} tasks={tasks.filter(t => t.machineId === m.id)} {...props} />
       ))}
     </nav>
   )

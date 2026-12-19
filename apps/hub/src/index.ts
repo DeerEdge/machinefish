@@ -6,6 +6,7 @@ import {
   HUB_PORT,
   type HubMessage,
   type MachineState,
+  type TaskState,
   unframe,
 } from '@fleet/protocol'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
@@ -15,15 +16,18 @@ const machines = new Map<string, MachineState>()
 const agentSockets = new Map<string, WebSocket>()
 const streams = new Map<number, { client: WebSocket; agent: WebSocket }>()
 let nextStream = 1
+const tasks = new Map<string, TaskState>()
+const MAX_EVENTS = 2000
 
 const agents = new WebSocketServer({ noServer: true })
 const clients = new WebSocketServer({ noServer: true })
 
 const json = (ws: WebSocket, msg: ClientMessage | HubMessage) =>
   ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(msg))
-const broadcast = (machine: MachineState) => {
-  for (const ws of clients.clients) json(ws, { t: 'machine', machine })
+const broadcast = (msg: ClientMessage) => {
+  for (const ws of clients.clients) json(ws, msg)
 }
+const taskOnly = ({ events, ...task }: TaskState) => task
 const streamOf = (data: RawData) => streams.get(unframe(data as Buffer).stream)
 
 function endStreams(match: (s: { client: WebSocket; agent: WebSocket }) => boolean, notify: 'client' | 'agent') {
@@ -48,6 +52,16 @@ agents.on('connection', ws => {
       machine = { ...msg.machine, online: true, cpu: prev?.cpu ?? [], memUsed: 0 }
       machines.set(machine.id, machine)
       agentSockets.set(machine.id, ws)
+    } else if (msg.t === 'task.event') {
+      const task = tasks.get(msg.id)
+      if (!task || task.machineId !== machine?.id) return
+      task.events = [...task.events, msg.event].slice(-MAX_EVENTS)
+      return broadcast(msg)
+    } else if (msg.t === 'task.exit') {
+      const task = tasks.get(msg.id)
+      if (!task || task.machineId !== machine?.id) return
+      task.status = msg.ok ? 'done' : 'failed'
+      return broadcast({ t: 'task', task: taskOnly(task) })
     } else if (msg.t === 'term.exit') {
       const s = streams.get(msg.stream)
       streams.delete(msg.stream)
@@ -57,19 +71,19 @@ agents.on('connection', ws => {
       machine.cpu = [...machine.cpu, msg.cpu].slice(-HISTORY)
       machine.memUsed = msg.memUsed
     }
-    if (machine) broadcast(machine)
+    if (machine) broadcast({ t: 'machine', machine })
   })
   ws.on('close', () => {
     endStreams(s => s.agent === ws, 'client')
     if (!machine) return
     if (agentSockets.get(machine.id) === ws) agentSockets.delete(machine.id)
     machine.online = false
-    broadcast(machine)
+    broadcast({ t: 'machine', machine })
   })
 })
 
 clients.on('connection', ws => {
-  json(ws, { t: 'snapshot', machines: [...machines.values()] })
+  json(ws, { t: 'snapshot', machines: [...machines.values()], tasks: [...tasks.values()] })
   ws.on('message', (data, binary) => {
     if (binary) {
       const s = streamOf(data)
@@ -77,7 +91,15 @@ clients.on('connection', ws => {
       return
     }
     const msg = JSON.parse(String(data)) as ClientRequest
-    if (msg.t === 'term.open') {
+    if (msg.t === 'task.start') {
+      const agent = agentSockets.get(msg.machineId)
+      if (!agent) return
+      const { t, ...fields } = msg
+      const task = { ...fields, id: crypto.randomUUID().slice(0, 8), status: 'running' as const }
+      tasks.set(task.id, { ...task, events: [] })
+      json(agent, { t: 'task.start', task })
+      broadcast({ t: 'task', task })
+    } else if (msg.t === 'term.open') {
       const agent = agentSockets.get(msg.machineId)
       if (!agent) return
       const stream = nextStream++

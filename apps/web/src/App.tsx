@@ -1,7 +1,9 @@
-import { Bell, Plus, SunMoon } from 'lucide-react'
+import { Bell, SunMoon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import s from './App.module.css'
+import { NewTask } from './NewTask'
 import { Sidebar } from './Sidebar'
+import { TaskView } from './TaskView'
 import { Terminal } from './Terminal'
 import { useFleet } from './useFleet'
 
@@ -19,7 +21,8 @@ export function App() {
   const [theme, setTheme] = useState(initialTheme)
   const [selected, setSelected] = useState('')
   const [terminal, setTerminal] = useState('')
-  const machines = useFleet()
+  const { machines, tasks } = useFleet()
+  const task = tasks.find(t => t.id === selected)
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -41,16 +44,28 @@ export function App() {
         <button type="button">
           <Bell /> 3 need you
         </button>
-        <button type="button">
-          <Plus /> Task
-        </button>
+        <NewTask machines={machines} />
         <button type="button" aria-label="Toggle theme" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
           <SunMoon />
         </button>
       </header>
-      <Sidebar machines={machines} selected={selected} onSelect={setSelected} onOpenTerminal={setTerminal} />
+      <Sidebar
+        machines={machines}
+        tasks={tasks}
+        selected={selected}
+        onSelect={id => {
+          setSelected(id)
+          setTerminal('')
+        }}
+        onOpenTerminal={id => {
+          setTerminal(id)
+          setSelected('')
+        }}
+      />
       <main className={s.main}>
-        {terminal ? (
+        {task ? (
+          <TaskView task={task} />
+        ) : terminal ? (
           <Terminal key={terminal} machineId={terminal} />
         ) : (
           <span className={s.empty}>{view} view lands in a later PR.</span>

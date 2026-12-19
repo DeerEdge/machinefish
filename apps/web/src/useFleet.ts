@@ -1,17 +1,27 @@
-import type { MachineState } from '@fleet/protocol'
+import type { MachineState, TaskState } from '@fleet/protocol'
 import { useEffect, useState } from 'react'
 import { hub } from './hub'
 
-/** Live machines from the hub. */
+/** Live machines and tasks from the hub. */
 export function useFleet() {
   const [machines, setMachines] = useState<MachineState[]>([])
+  const [tasks, setTasks] = useState<Record<string, TaskState>>({})
   useEffect(
     () =>
       hub.on(msg => {
-        if (msg.t === 'snapshot') setMachines(msg.machines)
-        else if (msg.t === 'machine') setMachines(ms => [...ms.filter(m => m.id !== msg.machine.id), msg.machine])
+        if (msg.t === 'snapshot') {
+          setMachines(msg.machines)
+          setTasks(Object.fromEntries(msg.tasks.map(t => [t.id, t])))
+        } else if (msg.t === 'machine') setMachines(ms => [...ms.filter(m => m.id !== msg.machine.id), msg.machine])
+        else if (msg.t === 'task')
+          setTasks(ts => ({ ...ts, [msg.task.id]: { ...msg.task, events: ts[msg.task.id]?.events ?? [] } }))
+        else if (msg.t === 'task.event')
+          setTasks(ts => {
+            const task = ts[msg.id]
+            return task ? { ...ts, [msg.id]: { ...task, events: [...task.events, msg.event] } } : ts
+          })
       }),
     [],
   )
-  return machines.toSorted((a, b) => a.id.localeCompare(b.id))
+  return { machines: machines.toSorted((a, b) => a.id.localeCompare(b.id)), tasks: Object.values(tasks) }
 }
