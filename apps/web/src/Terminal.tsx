@@ -1,6 +1,7 @@
 import type { AccountCommand } from '@machinefish/protocol'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
+import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal as XTerm } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { useEffect, useRef, useState } from 'react'
@@ -47,6 +48,12 @@ export function Terminal({ machineId, shellKey, cwd, command, focus }: Props) {
     // A plain click only places the cursor; Cmd/Ctrl+click asks which browser to open the link in.
     xterm.loadAddon(new WebLinksAddon((e, uri) => (e.metaKey || e.ctrlKey) && setLink(uri)))
     xterm.open(el.current as HTMLDivElement)
+    // Drawn on the GPU so heavy output stays smooth; without WebGL, or once its context is lost, xterm uses the DOM.
+    try {
+      const webgl = new WebglAddon()
+      webgl.onContextLoss(() => webgl.dispose())
+      xterm.loadAddon(webgl)
+    } catch {}
     term.current = xterm
     fit.fit()
 

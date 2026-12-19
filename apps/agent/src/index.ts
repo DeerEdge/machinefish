@@ -1,4 +1,5 @@
 import { type ChildProcess, execFile, execFileSync, spawn as spawnProcess } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   appendFileSync,
   existsSync,
@@ -6,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -63,8 +65,17 @@ for (const key of Object.keys(process.env))
 Object.assign(process.env, { TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'machinefish' })
 // Shells outlive the hub connection and the page, so a reload or hub restart reattaches to them by key; each keeps
 // its recent output to replay. Detached shells beyond MAX_DETACHED are closed, oldest first. `command`: a sign-in or
-// sign-out run in place of a shell, which isn't restored.
-type Shell = { pty: IPty; stream?: number; scrollback: string; cwd?: string; command?: AccountCommand }
+// sign-out run in place of a shell, which isn't restored. `unsaved`: output not yet in its file (see OUTPUT), and
+// `written`: that file's size.
+type Shell = {
+  pty: IPty
+  stream?: number
+  scrollback: string
+  unsaved: string
+  written?: number
+  cwd?: string
+  command?: AccountCommand
+}
 const shells = new Map<string, Shell>()
 const streamShells = new Map<number, Shell>()
 const SCROLLBACK = 256 * 1024
@@ -88,11 +99,42 @@ const EOL_MARK = new RegExp(`(%(?:${ESC}\\[[\\d;]*m)*) +\r \r`, 'g')
 const DATA =
   process.env.MACHINEFISH_DATA ?? path.join(os.homedir(), '.machinefish', HUB_PORT === 7070 ? '' : `hub-${HUB_PORT}`)
 const TERMINALS = path.join(DATA, 'terminals.json')
+// Each shell's output goes to its own file a moment after it arrives, so a crash loses at most that moment and no save
+// rewrites every shell's. Past twice the scrollback, a file is rewritten as just the scrollback.
+const OUTPUT = path.join(DATA, 'terminals')
+const outputFile = (key: string) => path.join(OUTPUT, createHash('sha256').update(key).digest('hex'))
+const FLUSH_MS = 100
+let flushing: NodeJS.Timeout | undefined
+function flushOutput() {
+  clearTimeout(flushing)
+  flushing = undefined
+  for (const [key, s] of shells) {
+    if (!s.unsaved) continue
+    const file = outputFile(key)
+    try {
+      if (s.written === undefined || s.written + s.unsaved.length > 2 * SCROLLBACK) {
+        // A shell's first write replaces what a previous one left.
+        writeFileSync(`${file}.tmp`, s.scrollback, { mode: 0o600 })
+        renameSync(`${file}.tmp`, file)
+        s.written = s.scrollback.length
+      } else {
+        appendFileSync(file, s.unsaved, { mode: 0o600 })
+        s.written += s.unsaved.length
+      }
+    } catch (e) {
+      // Rewritten whole next time, so what this write missed isn't lost for good.
+      s.written = undefined
+      console.error("couldn't save terminal output:", e)
+    }
+    s.unsaved = ''
+  }
+}
 // Run by a hub to share this computer (as Node, from the desktop app's binary), it ends with that hub, and the shells
 // and runs it starts are ordinary ones, not pointed at that hub.
 process.on('disconnect', () => process.exit())
 for (const name of ['ELECTRON_RUN_AS_NODE', 'MACHINEFISH_HUB', 'MACHINEFISH_DATA']) delete process.env[name]
-type Saved = { cwd?: string; scrollback: string; sessionId?: string }
+// `scrollback`: the output, as an older version saved it in place of a file.
+type Saved = { cwd?: string; sessionId?: string; scrollback?: string }
 // Saved shells not yet reopened.
 const saved = new Map<string, Saved>()
 try {
@@ -118,6 +160,14 @@ function restoredOutput(out: string) {
     out = out.slice(0, i)
   return `${out.replaceAll(FOCUS, '')}${out.lastIndexOf(ALT_ON) > out.lastIndexOf(ALT_OFF) ? ALT_OFF : ''}${RESTORED}`
 }
+function savedOutput(key: string, s: Saved) {
+  if (s.scrollback !== undefined) return s.scrollback
+  try {
+    return readFileSync(outputFile(key), 'utf8').slice(-SCROLLBACK)
+  } catch {
+    return ''
+  }
+}
 let dirty = false
 
 /** Writes every shell's state now; the desktop app calls it as it quits. */
@@ -125,11 +175,15 @@ export function saveTerminals(cwds = true) {
   // Ones not reopened since are kept, as many as there may be detached shells.
   const state = Object.fromEntries([...saved].slice(-MAX_DETACHED))
   if (cwds) refreshCwds()
-  for (const [key, { cwd, scrollback, command }] of shells)
-    if (!command) state[key] = { cwd, scrollback, sessionId: sessions.find(s => s.key === key)?.sessionId }
+  for (const [key, { cwd, command }] of shells)
+    if (!command) state[key] = { cwd, sessionId: sessions.find(s => s.key === key)?.sessionId }
   try {
-    mkdirSync(path.dirname(TERMINALS), { recursive: true })
+    mkdirSync(OUTPUT, { recursive: true, mode: 0o700 })
+    flushOutput()
     writeFileSync(TERMINALS, JSON.stringify(state), { mode: 0o600 })
+    // Files of shells closed for good go; a saved shell dropped from the list keeps its file until a restart.
+    const kept = new Set([...Object.keys(state), ...saved.keys()].map(key => path.basename(outputFile(key))))
+    for (const name of readdirSync(OUTPUT)) if (!kept.has(name.split('.')[0])) rmSync(path.join(OUTPUT, name))
   } catch (e) {
     console.error("couldn't save terminals:", e)
   }
@@ -1331,14 +1385,13 @@ function connect(attempt = 0) {
         // Claude in a terminal keeps a task list on any model, for the Tasks view; the user's own setting wins.
         const env = { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', ...process.env }
         const pty = spawn(file, args, { cols: msg.cols, rows: msg.rows, cwd, env })
-        const s: Shell = {
-          pty,
-          scrollback: restored ? restoredOutput(restored.scrollback) : '',
-          cwd,
-          command: msg.command,
-        }
+        const scrollback = restored ? restoredOutput(savedOutput(msg.key, restored)) : ''
+        // Written out by the save below, so output an older version kept in the saved list isn't lost with it.
+        const s: Shell = { pty, scrollback, unsaved: scrollback, cwd, command: msg.command }
         shell = s
         shells.set(msg.key, s)
+        // Saved at once, so a crash keeps even a shell just opened.
+        if (!msg.command) saveTerminals(false)
         // Typed once the shell has started and gone quiet (its prompt drawn); typed sooner, the terminal would echo it
         // ahead of the prompt. The id comes from the saved file, so only a UUID is typed.
         const id = restored?.sessionId
@@ -1346,6 +1399,10 @@ function connect(attempt = 0) {
         let typing: NodeJS.Timeout | undefined
         pty.onData(d => {
           s.scrollback = (s.scrollback + d).slice(-SCROLLBACK)
+          if (!s.command) {
+            s.unsaved += d
+            flushing ??= setTimeout(flushOutput, FLUSH_MS)
+          }
           dirty = true
           if (s.stream !== undefined && hub?.readyState === WebSocket.OPEN) hub.send(frame(s.stream, Buffer.from(d)))
           if (!resume) return
