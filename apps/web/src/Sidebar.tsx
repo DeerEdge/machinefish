@@ -1,8 +1,9 @@
 import type { MachineState, Settings, Task, TaskState } from '@machinefish/protocol'
-import { FolderGit2, Gauge, ListChecks, Monitor, Search } from 'lucide-react'
+import { FolderGit2, Gauge, ListChecks, Monitor, Search, X } from 'lucide-react'
 import { AddMachine } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
 import { now } from './activity'
+import { hub } from './hub'
 import { NewTask } from './NewTask'
 import s from './Sidebar.module.css'
 
@@ -24,6 +25,10 @@ function Spark({ values }: { values: number[] }) {
 
 export const Dot = ({ status }: { status: Task['status'] }) => <i className={cx(s.dot, s[status])} />
 
+// The hub closes a task with the agents it started, once none of them runs.
+const finished = (t: TaskState, all: TaskState[]): boolean =>
+  t.status !== 'running' && all.filter(c => c.parentId === t.id).every(c => finished(c, all))
+
 type Props = {
   selected: string
   onSelect: (taskId: string) => void
@@ -33,36 +38,59 @@ type Props = {
 type RowProps = {
   task: TaskState
   all: TaskState[]
+  /** Whether its machine is there to clean up its worktree. */
+  online: boolean
   host?: string
   selected: string
   onSelect: (taskId: string) => void
 }
 
 /** An agent and, indented under it, the agents it started, wherever they run. */
-function AgentRow({ task: t, all, host = t.machineId, selected, onSelect }: RowProps) {
+function AgentRow({ task: t, all, online, host = t.machineId, selected, onSelect }: RowProps) {
   const children = all.filter(c => c.parentId === t.id)
   return (
     <>
-      <button
-        type="button"
-        className={cx(s.row, s.session, t.id === selected && s.selected)}
-        onClick={() => onSelect(t.id)}
-      >
-        <Dot status={t.status} />
-        <AgentLogo agent={t.cli ?? 'claude'} />
-        <span className={s.text}>
-          <span className={s.title}>{t.prompt}</span>
-          {t.status === 'running' && <span className={s.now}>{now(t, all)}</span>}
-        </span>
-        {/* One short label so the title keeps its room: where it runs if not with its parent, else what it is. */}
-        <span className={s.meta}>
-          {t.machineId !== host ? `@${t.machineId}` : t.role === 'orchestrator' ? t.id : t.role}
-        </span>
-      </button>
+      <div className={s.item}>
+        <button
+          type="button"
+          className={cx(s.row, s.session, t.id === selected && s.selected)}
+          onClick={() => onSelect(t.id)}
+        >
+          <Dot status={t.status} />
+          <AgentLogo agent={t.cli ?? 'claude'} />
+          <span className={s.text}>
+            <span className={s.title}>{t.prompt}</span>
+            {t.status === 'running' && <span className={s.now}>{now(t, all)}</span>}
+          </span>
+          {/* One short label so the title keeps its room: where it runs if not with its parent, else what it is. */}
+          <span className={s.meta}>
+            {t.machineId !== host ? `@${t.machineId}` : t.role === 'orchestrator' ? t.id : t.role}
+          </span>
+        </button>
+        {online && finished(t, all) && (
+          <button
+            type="button"
+            className={s.close}
+            aria-label={`Close ${t.role} ${t.id}`}
+            title="Close: removes its worktree, and its branch once merged"
+            onClick={() => hub.send({ t: 'task.close', id: t.id })}
+          >
+            <X />
+          </button>
+        )}
+      </div>
       {children.length > 0 && (
         <div className={s.children}>
           {children.map(c => (
-            <AgentRow key={c.id} task={c} all={all} host={t.machineId} selected={selected} onSelect={onSelect} />
+            <AgentRow
+              key={c.id}
+              task={c}
+              all={all}
+              online={online}
+              host={t.machineId}
+              selected={selected}
+              onSelect={onSelect}
+            />
           ))}
         </div>
       )}
@@ -94,7 +122,7 @@ function MachineTree({ m, all, selected, onSelect, onOpenTerminal }: Props & { m
             <FolderGit2 /> {repo.split('/').pop()}
           </div>
           {list.map(t => (
-            <AgentRow key={t.id} task={t} all={all} selected={selected} onSelect={onSelect} />
+            <AgentRow key={t.id} task={t} all={all} online={m.online} selected={selected} onSelect={onSelect} />
           ))}
         </div>
       ))}

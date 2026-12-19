@@ -78,7 +78,8 @@ for (const id of await readdir(TASKS).catch(() => [])) {
   }
 }
 
-// Retention: finished tasks whose chat has been idle longer than retentionDays are deleted, checked every few hours.
+// Retention: finished tasks whose chat has been idle longer than retentionDays are closed, checked every few hours
+// and whenever a machine connects; a machine's tasks wait for it, so it can clean up their worktrees.
 const SETTINGS = path.join(DATA, 'settings.json')
 let settings: Settings = await readFile(SETTINGS, 'utf8')
   .then(JSON.parse)
@@ -86,20 +87,16 @@ let settings: Settings = await readFile(SETTINGS, 'utf8')
 async function sweep() {
   if (!settings.retentionDays) return
   const cutoff = Date.now() - settings.retentionDays * 86_400_000
-  const ids: string[] = []
+  const old: TaskState[] = []
   for (const task of tasks.values()) {
-    if (task.status === 'running') continue
+    if (task.status === 'running' || !agentSockets.has(task.machineId)) continue
     const dir = path.join(TASKS, task.id)
     const idle = await stat(path.join(dir, 'events.jsonl')).catch(() => stat(path.join(dir, 'task.json')))
-    if (idle.mtimeMs > cutoff) continue
-    await rm(dir, { recursive: true, force: true })
-    tasks.delete(task.id)
-    ids.push(task.id)
+    if (idle.mtimeMs <= cutoff) old.push(task)
   }
-  if (ids.length) broadcast({ t: 'tasks.removed', ids })
+  forget(old.filter(t => tasks.has(t.id)))
 }
 const sweeping = () => sweep().catch(e => console.error('retention:', e))
-sweeping()
 setInterval(sweeping, 6 * 3_600_000)
 
 /** Saves and broadcasts a new or changed task. */
@@ -164,6 +161,34 @@ function sendPrompt(task: TaskState, prompt: string) {
 function stopTask(task: TaskState) {
   const agent = agentSockets.get(task.machineId)
   if (agent && task.status === 'running') json(agent, { t: 'task.stop', id: task.id })
+}
+
+// Closed tasks whose agent hasn't reported its cleanup yet.
+const closing = new Map<string, Task>()
+/** Forgets tasks and has their agents remove their worktrees, and their branches once merged. */
+function forget(list: TaskState[]) {
+  for (const task of list) {
+    const agent = agentSockets.get(task.machineId)
+    if (agent) {
+      closing.set(task.id, taskOnly(task))
+      json(agent, { t: 'task.close', task: taskOnly(task) })
+    }
+    tasks.delete(task.id)
+    tokens.delete(tokenOf(task.id) ?? '')
+    persist(() => rm(path.join(TASKS, task.id), { recursive: true, force: true }))
+  }
+  if (list.length) broadcast({ t: 'tasks.removed', ids: list.map(t => t.id) })
+}
+// A task and the agents it started, theirs first so each branch is checked against its parent's before that goes.
+const family = (task: TaskState): TaskState[] => [
+  ...[...tasks.values()].filter(t => t.parentId === task.id).flatMap(family),
+  task,
+]
+/** Closes a finished task with the agents it started; not while any runs or sits on a machine that can't clean up. */
+function closeTask(task: TaskState) {
+  const all = family(task)
+  if (all.some(t => t.status === 'running' || !agentSockets.has(t.machineId))) return
+  forget(all)
 }
 
 // Pending handshakes, and machine pairs ("from>to") the user always allows.
@@ -258,7 +283,7 @@ function shareConfig(from: WebSocket) {
   for (const ws of targets) json(ws, { t: 'config', config: union })
 }
 
-const hub: Hub = { machines, tasks, start: startTask, send: sendPrompt, stop: stopTask, permit }
+const hub: Hub = { machines, tasks, start: startTask, send: sendPrompt, stop: stopTask, close: closeTask, permit }
 
 const streamOf = (data: RawData) => streams.get(unframe(data as Buffer).stream)
 
@@ -292,6 +317,7 @@ agents.on('connection', ws => {
           task.status = 'failed'
           taskChanged(task)
         }
+      sweeping()
     } else if (msg.t === 'task.event') {
       const task = tasks.get(msg.id)
       if (!task || task.machineId !== machine?.id) return
@@ -306,6 +332,17 @@ agents.on('connection', ws => {
       if (!task || task.machineId !== machine?.id) return
       task.status = msg.ok ? 'done' : 'failed'
       return taskChanged(task)
+    } else if (msg.t === 'task.closed') {
+      const task = closing.get(msg.id)
+      if (!task || task.machineId !== machine?.id) return
+      closing.delete(msg.id)
+      const branch = `machinefish/${task.id}`
+      const text = msg.error
+        ? `Couldn't clean up ${task.role} ${task.id}: ${msg.error}`
+        : `Closed ${task.role} ${task.id}: ${msg.kept ? `kept ${branch}, not merged yet` : `deleted ${branch}, merged`}`
+      // Said in its parent's chat, which still has its answer; a top-level task has nowhere left to say it.
+      const parent = tasks.get(task.parentId ?? '')
+      return parent ? addEvent(parent, { type: 'closed', text, uuid: crypto.randomUUID() }) : console.log(text)
     } else if (msg.t === 'term.exit') {
       const s = streams.get(msg.stream)
       streams.delete(msg.stream)
@@ -382,7 +419,10 @@ clients.on('connection', ws => {
       task.effort = known(EFFORTS, msg.effort)
       taskChanged(task)
     } else if (msg.t === 'request.answer') pending.get(msg.id)?.decide(msg.answer)
-    else if (msg.t === 'task.diff' || msg.t === 'task.pr' || msg.t === 'task.send' || msg.t === 'task.stop') {
+    else if (msg.t === 'task.close') {
+      const task = tasks.get(msg.id)
+      if (task) closeTask(task)
+    } else if (msg.t === 'task.diff' || msg.t === 'task.pr' || msg.t === 'task.send' || msg.t === 'task.stop') {
       const task = tasks.get(msg.id)
       const agent = task && agentSockets.get(task.machineId)
       if (!agent) return
