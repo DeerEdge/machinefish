@@ -1,9 +1,9 @@
 import { execFile, execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { HUB_PORT } from '@machinefish/protocol'
-import { app, BrowserWindow, ipcMain, Menu, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, screen, shell } from 'electron'
 import { checkUpdate, installUpdate, type Update } from './update.ts'
 
 const mac = process.platform === 'darwin'
@@ -52,23 +52,50 @@ ipcMain.handle('dictate', () => mac && Menu.sendActionToFirstResponder('startDic
 // The UI asks; only the latest check's release can be installed, so the page can't pick what gets downloaded.
 let update: Update | undefined
 ipcMain.handle('update.check', async () => (update = await checkUpdate().catch(() => update)))
-ipcMain.handle('update.install', () => {
+ipcMain.handle('update.install', e => {
   if (!update) return
   if (!mac) return shell.openExternal(update.page)
-  return installUpdate(update)
+  let percent = -1
+  return installUpdate(update, done => {
+    if (Math.floor(done * 100) === percent) return
+    percent = Math.floor(done * 100)
+    e.sender.send('update.progress', percent)
+  })
 })
 
+// The window comes back where it was after a restart (an update included); the UI restores its own layout.
+const BOUNDS = path.join(app.getPath('userData'), 'window.json')
+const savedBounds = () => {
+  try {
+    const bounds = JSON.parse(readFileSync(BOUNDS, 'utf8')) as Electron.Rectangle & { maximized?: boolean }
+    // Skip a spot on a display that's no longer attached.
+    const { x, y, width, height } = screen.getDisplayMatching(bounds).workArea
+    const inside = bounds.x >= x && bounds.y >= y && bounds.x < x + width && bounds.y < y + height
+    return inside ? bounds : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function createWindow() {
+  const bounds = savedBounds()
   const win = new BrowserWindow({
     width: 1440,
     height: 900,
+    ...bounds,
     minWidth: 900,
     minHeight: 600,
     show: false,
     titleBarStyle: mac ? 'hiddenInset' : 'default',
     webPreferences: { preload: path.join(import.meta.dirname, '../src/preload.cjs') },
   })
-  win.once('ready-to-show', () => win.show())
+  win.once('ready-to-show', () => {
+    if (bounds?.maximized) win.maximize()
+    win.show()
+  })
+  win.on('close', () =>
+    writeFileSync(BOUNDS, JSON.stringify({ ...win.getNormalBounds(), maximized: win.isMaximized() })),
+  )
   // Links such as a PR URL open in the browser; the app window only ever shows the UI.
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://')) shell.openExternal(url)

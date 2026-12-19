@@ -37,12 +37,20 @@ export async function checkUpdate(): Promise<Update | undefined> {
   return { version, current: app.getVersion(), page: release.html_url, dmg }
 }
 
-/** Swaps this app bundle for the release's and restarts (macOS). */
-export async function installUpdate({ dmg }: Update) {
+/** Swaps this app bundle for the release's and restarts (macOS), reporting the download's progress (0–1). */
+export async function installUpdate({ dmg }: Update, progress: (done: number) => void) {
   if (process.platform !== 'darwin' || !dmg) throw new Error('No macOS download in this release')
   const res = await fetch(dmg.url)
   if (!res.ok) throw new Error(`Download failed: ${res.status}`)
-  const bytes = Buffer.from(await res.arrayBuffer())
+  const total = Number(res.headers.get('content-length'))
+  const chunks: Buffer[] = []
+  let got = 0
+  for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+    chunks.push(Buffer.from(chunk))
+    got += chunk.length
+    if (total) progress(got / total)
+  }
+  const bytes = Buffer.concat(chunks)
   if (dmg.digest && dmg.digest !== `sha256:${createHash('sha256').update(bytes).digest('hex')}`)
     throw new Error("The download doesn't match the release's checksum")
   const dir = await mkdtemp(path.join(os.tmpdir(), 'machinefish-update-'))
@@ -66,5 +74,5 @@ export async function installUpdate({ dmg }: Update) {
     await remove(`${bundle}.new`)
   }
   app.relaunch()
-  app.exit()
+  app.quit()
 }

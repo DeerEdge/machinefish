@@ -14,6 +14,8 @@ declare global {
       checkUpdate(): Promise<{ version: string; current: string; page: string } | undefined>
       /** Installs it and restarts (macOS); elsewhere opens the release page. */
       installUpdate(): Promise<void>
+      /** Download progress of an update being installed, 0–100; returns an unsubscribe. */
+      onUpdateProgress(listener: (percent: number) => void): () => void
     }
   }
 }

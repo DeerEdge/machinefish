@@ -6,5 +6,10 @@ contextBridge.exposeInMainWorld('machinefish', {
   openIn: (url, browser) => ipcRenderer.invoke('open-in', url, browser),
   checkUpdate: () => ipcRenderer.invoke('update.check'),
   installUpdate: () => ipcRenderer.invoke('update.install'),
+  onUpdateProgress: listener => {
+    const forward = (_e, percent) => listener(percent)
+    ipcRenderer.on('update.progress', forward)
+    return () => ipcRenderer.off('update.progress', forward)
+  },
   ...(process.platform === 'darwin' && { dictate: () => ipcRenderer.invoke('dictate') }),
 })
