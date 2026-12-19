@@ -73,7 +73,11 @@ function BlockView({ block, layout, tasks, machines }: Props & { block: Block })
           />
         ) : task ? (
           <Workspace value={{ tasks, open: id => layout.open('task', id) }}>
-            <TaskView task={task} focus={layout.focused === block.id} />
+            <TaskView
+              task={task}
+              branch={machines.find(m => m.id === task.machineId && m.online)?.branches?.find(b => b.id === task.id)}
+              focus={layout.focused === block.id}
+            />
           </Workspace>
         ) : (
           <p className={s.empty}>This task is no longer on the hub.</p>

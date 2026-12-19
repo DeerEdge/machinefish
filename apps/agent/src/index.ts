@@ -19,6 +19,7 @@ import {
   type AccountCommand,
   type Accounts,
   type AgentMessage,
+  type Branch,
   type Cli,
   type Config,
   DEFAULT_FOLDER,
@@ -357,6 +358,10 @@ async function sample(n: number) {
 }
 
 const expandHome = (p: string) => p.replace(/^~(?=$|\/)/, os.homedir())
+const shown = (p: string) => {
+  const home = os.homedir()
+  return p === home || p.startsWith(home + path.sep) ? `~${p.slice(home.length)}` : p
+}
 
 // The browser may only start a shell inside a task's worktree; any other folder it names gets home instead.
 function shellDir(dir = '') {
@@ -472,11 +477,17 @@ async function taskDiff(id: string) {
 // (as husky's does), where an agent could have written them.
 const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null']
 
-/** Commits whatever the worktree holds, titled with the prompt's first line. */
+/** Commits whatever the worktree holds: the prompt's first line as the subject, cut at a word to 72 characters, and
+ * the rest (all of it when the subject was cut) as the body. */
 async function commitAll(dir: string, prompt: string) {
   await run('git', ['add', '--all'], dir)
-  const title = prompt.trim().split('\n')[0].slice(0, 72)
-  if (await run('git', ['status', '--porcelain'], dir)) await run('git', [...NO_HOOKS, 'commit', '-m', title], dir)
+  const [first, ...rest] = prompt.trim().split('\n')
+  const line = first.trim()
+  const cut = line.length > 72
+  const subject = cut ? `${line.slice(0, 71).replace(/\s+\S*$/, '')}…` : line
+  const body = (cut ? prompt : rest.join('\n')).trim()
+  if (await run('git', ['status', '--porcelain'], dir))
+    await run('git', [...NO_HOOKS, 'commit', '-m', subject, ...(body ? ['-m', body] : [])], dir)
 }
 
 async function openPr(task: Task) {
@@ -545,6 +556,7 @@ function spawnRun(
       )
     children.delete(id)
     deliver({ t: 'task.exit', id, ok })
+    reportBranches()
   })
 }
 
@@ -651,6 +663,7 @@ async function runTask(task: Task, token?: string) {
     const start = task.ref ? ['--end-of-options', dir, task.ref] : [dir]
     await gitWrite(['worktree', 'add', '-b', `machinefish/${task.id}`, ...start], repo)
     await gitWrite(['config', baseKey(task.id), base], repo)
+    reportBranches()
     if (task.cli === 'codex') codex(task, task.prompt)
     else claude(task.id, ['-p', task.prompt, ...(await claudeArgs(task, token))])
   } catch (e) {
@@ -703,8 +716,12 @@ async function readImage(id: string, asked: string) {
 }
 
 /** Removes a finished task's worktree, committing what it left uncommitted, then its branch if that is merged into
- * the repo's HEAD or its parent's branch; returns whether the branch was kept, so no work is lost. */
-async function closeTask({ id, parentId, repo, prompt }: Task) {
+ * the repo's HEAD or its parent's branch; returns whether the branch was kept, so no work is lost. `discard`: the
+ * worktree's changes and the branch go, merged or not. */
+async function closeTask(
+  { id, parentId, repo, prompt }: Pick<Task, 'id' | 'parentId' | 'repo' | 'prompt'>,
+  discard = false,
+) {
   if (!TASK_ID.test(id) || (parentId !== undefined && !TASK_ID.test(parentId))) throw new Error('not a task id')
   if (children.has(id)) throw new Error('still running')
   const dir = path.join(WORKTREES, id)
@@ -712,7 +729,7 @@ async function closeTask({ id, parentId, repo, prompt }: Task) {
   shells.get(id)?.pty.kill()
   rmSync(outboxFile(id), { force: true })
   if (await stat(dir).catch(() => undefined)) {
-    await commitAll(dir, prompt)
+    if (!discard) await commitAll(dir, prompt)
     await gitWrite(['worktree', 'remove', '--force', dir], cwd)
   }
   await gitWrite(['worktree', 'prune'], cwd)
@@ -722,9 +739,86 @@ async function closeTask({ id, parentId, repo, prompt }: Task) {
     run('git', ['merge-base', '--is-ancestor', branch, into], cwd)
       .then(() => true)
       .catch(() => false)
-  if (!(await merged('HEAD')) && !(parentId && (await merged(`machinefish/${parentId}`)))) return true
+  if (!discard && !(await merged('HEAD')) && !(parentId && (await merged(`machinefish/${parentId}`)))) {
+    keepRepo(repo)
+    return true
+  }
   await gitWrite(['branch', '-D', branch], cwd)
   return false
+}
+
+// Repositories that kept a closed task's branch, so it's still listed once no worktree leads to it.
+const REPOS = path.join(path.dirname(TERMINALS), 'repos.json')
+const keptIn = new Set<string>()
+try {
+  for (const repo of JSON.parse(readFileSync(REPOS, 'utf8'))) keptIn.add(String(repo))
+} catch {} // none kept yet
+function keepRepo(repo: string) {
+  if (keptIn.has(repo)) return
+  keptIn.add(repo)
+  mkdir(path.dirname(REPOS), { recursive: true })
+    .then(() => writeFile(REPOS, JSON.stringify([...keptIn])))
+    .catch(e => console.error("couldn't save repos:", e))
+}
+
+/** The task branches in the repositories of the open worktrees, of closed tasks' kept branches and the default
+ * folders, with how far each is ahead of what its repository has checked out. */
+async function readBranches() {
+  const dirs = [
+    ...(await readdir(WORKTREES).catch(() => [])).map(id => path.join(WORKTREES, id)),
+    ...keptIn,
+    DEFAULT_FOLDER,
+    settings.folders?.[info.id] ?? DEFAULT_FOLDER,
+  ]
+  const gitDirs = await Promise.all(
+    dirs.map(d =>
+      run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], expandHome(d)).catch(() => ''),
+    ),
+  )
+  const branches: Branch[] = []
+  for (const gitDir of new Set(gitDirs.filter(d => path.basename(d) === '.git'))) {
+    const cwd = path.dirname(gitDir)
+    const base = await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], cwd).catch(() => 'HEAD')
+    const refs = await run('git', ['for-each-ref', '--format=%(refname:lstrip=3)', 'refs/heads/machinefish/'], cwd)
+    for (const id of refs.split('\n').filter(id => TASK_ID.test(id))) {
+      const ahead = Number(await run('git', ['rev-list', '--count', `HEAD..machinefish/${id}`], cwd))
+      const dir = path.join(WORKTREES, id)
+      const worktree = existsSync(dir)
+      const changes =
+        worktree && !!(await run('git', ['--no-optional-locks', 'status', '--porcelain'], dir).catch(() => ''))
+      branches.push({ id, repo: shown(cwd), base, ahead, worktree, changes })
+    }
+  }
+  return branches
+}
+const reportBranches = () =>
+  readBranches().then(
+    branches => send({ t: 'branches', branches }),
+    e => console.error('branches:', errorText(e)),
+  )
+
+/** Merges a task's branch into the branch its repository has checked out, committing its worktree's changes first;
+ * not over uncommitted changes there, and never forced: a conflict leaves both as they were. */
+async function mergeBranch(repo: string, id: string, prompt = 'Work in progress') {
+  if (!TASK_ID.test(id)) throw new Error('not a task id')
+  if (children.has(id)) throw new Error('still running')
+  const cwd = expandHome(repo)
+  const branch = `machinefish/${id}`
+  const base = await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], cwd).catch(() => '')
+  if (!base) throw new Error(`${repo} has no branch checked out to merge ${branch} into`)
+  if (await run('git', ['status', '--porcelain', '--untracked-files=no'], cwd))
+    throw new Error(`${repo} has uncommitted changes on ${base}; commit or stash them, then merge again`)
+  const dir = path.join(WORKTREES, id)
+  if (existsSync(dir)) await commitAll(dir, prompt)
+  try {
+    await gitWrite([...NO_HOOKS, 'merge', '--no-edit', branch], cwd)
+  } catch (e) {
+    const conflicts = await run('git', ['diff', '--name-only', '--diff-filter=U'], cwd).catch(() => '')
+    if (!conflicts) throw e
+    await gitWrite(['merge', '--abort'], cwd)
+    throw new Error(`${branch} conflicts with ${base} in ${conflicts.split('\n').join(', ')}; nothing was merged`)
+  }
+  return `Merged ${branch} into ${base} in ${repo}`
 }
 
 const SKILLS = path.join(os.homedir(), '.claude', 'skills')
@@ -893,8 +987,6 @@ async function readFolder(asked: string): Promise<Folder | undefined> {
   ).split('\n')
   const git = !!top
   const empty = git && !(await run('git', ['rev-parse', '--verify', '-q', 'HEAD'], dir, 5000).catch(() => ''))
-  const home = os.homedir()
-  const shown = (p: string) => (p === home || p.startsWith(home + path.sep) ? `~${p.slice(home.length)}` : p)
   return { path: shown(dir), dirs, git, empty, root: prefix ? shown(top) : undefined }
 }
 
@@ -1058,6 +1150,7 @@ function connect(attempt = 0) {
     reportAccounts()
     reportMcp()
     send({ t: 'terminal.sessions', sessions })
+    reportBranches()
     readConfig().then(
       config => send({ t: 'config', config }),
       e => console.error('config:', errorText(e)),
@@ -1120,10 +1213,22 @@ function connect(attempt = 0) {
     else if (msg.t === 'task.stop') children.get(msg.id)?.kill()
     else if (msg.t === 'task.pr') openPr(msg.task)
     else if (msg.t === 'task.close')
-      closeTask(msg.task).then(
-        kept => send({ t: 'task.closed', id: msg.task.id, kept }),
-        e => send({ t: 'task.closed', id: msg.task.id, kept: true, error: errorText(e) }),
+      closeTask(msg.task, msg.discard)
+        .then(
+          kept => send({ t: 'task.closed', id: msg.task.id, kept }),
+          e => send({ t: 'task.closed', id: msg.task.id, kept: true, error: errorText(e) }),
+        )
+        .then(reportBranches)
+    else if (msg.t === 'branch.merge' || msg.t === 'branch.delete')
+      (msg.t === 'branch.merge'
+        ? mergeBranch(msg.repo, msg.id, msg.prompt)
+        : closeTask({ id: msg.id, repo: msg.repo, prompt: '' }, true).then(() => `Deleted machinefish/${msg.id}`)
       )
+        .then(
+          text => send({ t: 'notice', text }),
+          e => send({ t: 'notice', text: errorText(e).replace(/^Error: /, '') }),
+        )
+        .then(reportBranches)
     else if (msg.t === 'task.diff')
       taskDiff(msg.id).then(
         diff => send({ t: 'task.diff', id: msg.id, diff }),
@@ -1233,3 +1338,5 @@ pollSessions()
 persist()
 setInterval(reportUsage, 60_000)
 setInterval(reportAccounts, 5 * 60_000)
+// The user's own commits change how far ahead a branch is; anything machinefish does reports them at once.
+setInterval(reportBranches, 5 * 60_000)
