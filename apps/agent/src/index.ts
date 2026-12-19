@@ -89,10 +89,10 @@ const restoredOutput = (out: string) =>
 let dirty = false
 
 /** Writes every shell's state now; the desktop app calls it as it quits. */
-export function saveTerminals() {
+export function saveTerminals(cwds = true) {
   // Ones not reopened since are kept, as many as there may be detached shells.
   const state = Object.fromEntries([...saved].slice(-MAX_DETACHED))
-  refreshCwds()
+  if (cwds) refreshCwds()
   for (const [key, { cwd, scrollback, command }] of shells)
     if (!command) state[key] = { cwd, scrollback, sessionId: sessions.find(s => s.key === key)?.sessionId }
   try {
@@ -103,37 +103,46 @@ export function saveTerminals() {
   }
 }
 
-/** Each shell's working folder: shells don't report it unless their rc files emit OSC 7, so ask the system. It's
- * synchronous because the app saves as it quits, right after a `cd` perhaps; one lsof for every shell, with a short
- * timeout, keeps that fast. */
-function refreshCwds() {
+/** Each shell's working folder: shells don't report it unless their rc files emit OSC 7, so ask the system, with one
+ * lsof for every shell. Synchronously when the app saves as it quits (right after a `cd`, perhaps), with a short
+ * timeout; in the background otherwise, as the agent shares the app's main process. */
+function refreshCwds(): void
+function refreshCwds(async: true): Promise<void>
+function refreshCwds(async?: true) {
   const own = [...shells.values()].filter(s => !s.command)
   if (process.platform === 'linux')
     for (const s of own)
       try {
         s.cwd = realpathSync(`/proc/${s.pty.pid}/cwd`)
       } catch {} // the shell has just exited
-  if (process.platform !== 'darwin' || !own.length) return
-  let out = ''
-  try {
-    const args = ['-a', '-d', 'cwd', '-Fpn', '-p', own.map(s => s.pty.pid).join(',')]
-    out = execFileSync('lsof', args, { encoding: 'utf8', timeout: LSOF_MS })
-  } catch (e) {
-    // lsof exits 1 when any pid has gone, still listing the others.
-    out = (e as { stdout?: string }).stdout ?? ''
-  }
+  if (process.platform !== 'darwin' || !own.length) return async && Promise.resolve()
+  const args = ['-a', '-d', 'cwd', '-Fpn', '-p', own.map(s => s.pty.pid).join(',')]
   // Each `p` line names a pid, and the `n` line after it that pid's folder.
-  let shell: Shell | undefined
-  for (const line of out.split('\n'))
-    if (line[0] === 'p') shell = own.find(s => s.pty.pid === Number(line.slice(1)))
-    else if (line[0] === 'n' && shell) shell.cwd = line.slice(1)
+  const read = (out = '') => {
+    let shell: Shell | undefined
+    for (const line of out.split('\n'))
+      if (line[0] === 'p') shell = own.find(s => s.pty.pid === Number(line.slice(1)))
+      else if (line[0] === 'n' && shell) shell.cwd = line.slice(1)
+  }
+  // lsof exits 1 when any pid has gone, still listing the others.
+  const listed = (e: unknown) => read((e as { stdout?: string }).stdout)
+  if (async)
+    return new Promise<void>(done =>
+      execFile('lsof', args, { encoding: 'utf8', timeout: LSOF_MS }, (e, out) => done(e ? listed(e) : read(out))),
+    )
+  try {
+    read(execFileSync('lsof', args, { encoding: 'utf8', timeout: LSOF_MS }))
+  } catch (e) {
+    listed(e)
+  }
 }
 
-// Saved every few seconds while there's new output, so a crash loses little.
-function persist() {
+// Saved every few seconds while there's new output, so a crash loses little; each save finishes before the next.
+async function persist() {
   if (dirty) {
     dirty = false
-    saveTerminals()
+    await refreshCwds(true)
+    saveTerminals(false)
   }
   setTimeout(persist, SAVE_MS)
 }
