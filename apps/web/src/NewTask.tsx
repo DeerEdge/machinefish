@@ -1,6 +1,6 @@
 import type { MachineState } from '@machinefish/protocol'
 import { Plus } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import s from './Dialog.module.css'
 import { hub } from './hub'
 import { ModelOptions } from './ModelOptions'
@@ -10,6 +10,7 @@ type Props = { machines: MachineState[]; onStart: () => void }
 /** Machine, repository and prompt; Enter starts the task (Shift+Enter for a new line). */
 function TaskForm({ machines, onStart, onCancel }: Props & { onCancel?: () => void }) {
   const online = machines.filter(m => m.online)
+  const [choice, setChoice] = useState<{ model?: string; effort?: string }>({})
 
   function submit(form: FormData) {
     const repo = String(form.get('repo'))
@@ -19,7 +20,7 @@ function TaskForm({ machines, onStart, onCancel }: Props & { onCancel?: () => vo
       machineId: String(form.get('machine')),
       repo,
       prompt: String(form.get('prompt')),
-      model: String(form.get('model')) || undefined,
+      ...choice,
     })
     onStart()
   }
@@ -39,12 +40,6 @@ function TaskForm({ machines, onStart, onCancel }: Props & { onCancel?: () => vo
         <input name="repo" required placeholder="~/code/project" defaultValue={localStorage.getItem('repo') ?? ''} />
       </label>
       <label>
-        Model
-        <select name="model">
-          <ModelOptions />
-        </select>
-      </label>
-      <label>
         Prompt
         <textarea
           name="prompt"
@@ -59,6 +54,9 @@ function TaskForm({ machines, onStart, onCancel }: Props & { onCancel?: () => vo
         />
       </label>
       <footer>
+        <span className={s.choices}>
+          <ModelOptions {...choice} onChange={(model, effort) => setChoice({ model, effort })} />
+        </span>
         {onCancel && (
           <button type="button" onClick={onCancel}>
             Cancel

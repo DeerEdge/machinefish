@@ -10,6 +10,7 @@ import {
   type ClientRequest,
   type Config,
   type DirectoryEntry,
+  EFFORTS,
   type Handshake,
   HUB_PORT,
   type HubMessage,
@@ -119,8 +120,8 @@ function addEvent(task: TaskState, event: TaskEvent) {
 }
 // The agent's stream has only Claude's side of the conversation.
 const addPrompt = (task: TaskState, text: string) => addEvent(task, { type: 'prompt', text, uuid: crypto.randomUUID() })
-// The model reaches claude's command line, so only a known alias passes; anything else means the default.
-const knownModel = (model?: string) => (model && MODELS.includes(model) ? model : undefined)
+// These reach the CLI's command line, so only known values pass; anything else means the default.
+const known = (list: string[], value?: string) => (value && list.includes(value) ? value : undefined)
 // An orchestrator's key to the hub's MCP tools, naming it; it goes only to its agent, never to browsers.
 const tokens = new Map<string, string>()
 const tokenOf = (id: string) => [...tokens].find(([, task]) => task === id)?.[0]
@@ -364,7 +365,8 @@ clients.on('connection', ws => {
     const msg = JSON.parse(String(data)) as ClientRequest
     if (msg.t === 'task.start') {
       const { machineId, repo, prompt, parentId, cli } = msg
-      startTask({ machineId, repo, prompt, parentId, cli, model: knownModel(msg.model) })
+      const [model, effort] = [known(MODELS[cli ?? 'claude'], msg.model), known(EFFORTS, msg.effort)]
+      startTask({ machineId, repo, prompt, parentId, cli, model, effort })
     } else if (msg.t === 'join') {
       const addresses = Object.values(networkInterfaces())
         .flatMap(list => list ?? [])
@@ -374,7 +376,8 @@ clients.on('connection', ws => {
     } else if (msg.t === 'task.model') {
       const task = tasks.get(msg.id)
       if (!task) return
-      task.model = knownModel(msg.model)
+      task.model = known(MODELS[task.cli ?? 'claude'], msg.model)
+      task.effort = known(EFFORTS, msg.effort)
       taskChanged(task)
     } else if (msg.t === 'request.answer') pending.get(msg.id)?.decide(msg.answer)
     else if (msg.t === 'task.diff' || msg.t === 'task.pr' || msg.t === 'task.send' || msg.t === 'task.stop') {

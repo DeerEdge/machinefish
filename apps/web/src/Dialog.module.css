@@ -65,6 +65,12 @@
   gap: var(--space-3);
 }
 
+.choices {
+  display: flex;
+  gap: var(--space-2);
+  margin-right: auto;
+}
+
 .primary {
   background: var(--text);
   color: var(--raised);

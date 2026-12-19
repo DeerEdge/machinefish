@@ -48,24 +48,6 @@
   gap: var(--space-2);
 }
 
-/* A quiet chip, like other chat apps' model switch; a native select keeps it keyboard friendly. */
-.model {
-  padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--hover);
-  border-radius: var(--radius-md);
-  background: none;
-  color: var(--muted);
-  font: inherit;
-  font-size: var(--text-xs);
-  field-sizing: content;
-  cursor: pointer;
-}
-
-.model:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
 .hint {
   flex: 1;
   min-width: 0;
