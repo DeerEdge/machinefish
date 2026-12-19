@@ -1,9 +1,12 @@
 import type { Cli, Goal, MachineState, Task, TaskState } from '@machinefish/protocol'
-import { Circle, CircleCheck, CircleDot } from 'lucide-react'
+import { Circle, CircleCheck, CircleDot, GitBranch } from 'lucide-react'
+import { useState } from 'react'
 import { AgentLogo } from './AgentLogo'
-import { firstLine } from './activity'
+import { firstLine, now } from './activity'
+import { hub } from './hub'
 import { Dot } from './Sidebar'
 import s from './Tasks.module.css'
+import { BranchActions, whereIs } from './TaskView'
 
 const MARKS = {
   completed: [CircleCheck, 'done'],
@@ -41,6 +44,8 @@ type Orchestrator = {
   /** Its last activity. */
   last?: number
   open: () => void
+  /** The agents a task chat started. */
+  workers: TaskState[]
 }
 
 type Props = {
@@ -50,8 +55,15 @@ type Props = {
   onOpenSession: (machineId: string, key: string) => void
 }
 
-/** Every orchestrator, task chats and terminal Claude sessions alike, with the goals it set itself, newest first. */
+/** Every orchestrator, task chats and terminal Claude sessions alike, with the goals it set itself and the agents it
+ * started, newest first; then the branches closed tasks kept. On one machine or all; one that's offline can be
+ * forgotten. */
 export function Tasks({ tasks, machines, onOpen, onOpenSession }: Props) {
+  const [picked, setPicked] = useState('')
+  const ids = [...new Set([...machines.map(m => m.id), ...tasks.map(t => t.machineId)])].sort()
+  // A machine that's been forgotten shows all again.
+  const only = ids.includes(picked) ? picked : ''
+  const offline = only && !machines.some(m => m.id === only && m.online)
   const list: Orchestrator[] = [
     // A terminal session is live, so it comes first.
     ...machines
@@ -67,6 +79,7 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession }: Props) {
           at: Number.POSITIVE_INFINITY,
           last: t.at,
           open: () => onOpenSession(m.id, t.key),
+          workers: [],
         })),
       ),
     ...tasks
@@ -81,10 +94,35 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession }: Props) {
         at: t.events[0]?.at ?? 0, // its first prompt's
         last: t.events.at(-1)?.at ?? 0,
         open: () => onOpen(t.id),
+        workers: tasks.filter(w => w.parentId === t.id),
       })),
-  ].sort((a, b) => b.at - a.at)
+  ]
+    .filter(o => !only || o.machine === only)
+    .sort((a, b) => b.at - a.at)
+  const kept = machines.flatMap(m =>
+    m.online && (!only || m.id === only) ? (m.branches ?? []).filter(b => !b.worktree).map(b => ({ m: m.id, b })) : [],
+  )
   return (
     <div className={s.tasks}>
+      <div className={s.filter}>
+        <select aria-label="Machine" value={only} onChange={e => setPicked(e.target.value)}>
+          <option value="">All machines</option>
+          {ids.map(id => (
+            <option key={id}>{id}</option>
+          ))}
+        </select>
+        {offline && (
+          <button
+            type="button"
+            onClick={() =>
+              confirm(`Forget ${only}? Its tasks' records go from machinefish; it comes back if it connects again.`) &&
+              hub.send({ t: 'machine.forget', id: only })
+            }
+          >
+            Forget this machine
+          </button>
+        )}
+      </div>
       {list.map(o => (
         <section key={o.key} className={s.orchestrator}>
           <button type="button" className={s.row} onClick={o.open}>
@@ -95,8 +133,32 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession }: Props) {
             <span className={s.meta}>{o.goals.length ? progress(o.goals) : 'no goal list'}</span>
           </button>
           {o.goals.length > 0 && <GoalList goals={o.goals} />}
+          {o.workers.map(w => (
+            <button type="button" key={w.id} className={`${s.row} ${s.worker}`} onClick={() => onOpen(w.id)}>
+              <Dot status={w.status} at={w.events.at(-1)?.at} />
+              <AgentLogo agent={w.cli ?? 'claude'} />
+              <span className={s.title}>{firstLine(w.prompt)}</span>
+              <span className={`${s.meta} ${s.clip}`}>{w.status === 'running' ? now(w, tasks) : w.role}</span>
+              {w.machineId !== o.machine && <span className={s.meta}>@{w.machineId}</span>}
+            </button>
+          ))}
         </section>
       ))}
+      {kept.length > 0 && (
+        <section className={s.orchestrator}>
+          <h3 className={s.heading}>Branches kept from closed tasks</h3>
+          {kept.map(({ m, b }) => (
+            <div key={b.id} className={s.branch}>
+              <GitBranch />
+              machinefish/{b.id}
+              <span className={`${s.meta} ${s.clip}`} title={`${m}:${b.repo}`}>
+                {whereIs(b)} · {m}:{b.repo}
+              </span>
+              <BranchActions machineId={m} branch={b} />
+            </div>
+          ))}
+        </section>
+      )}
     </div>
   )
 }

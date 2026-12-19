@@ -101,14 +101,28 @@ for (const id of await readdir(TASKS).catch(() => [])) {
 }
 
 // Retention: finished tasks whose chat has been idle longer than retentionDays are closed, checked every few hours
-// and whenever a machine connects; a machine's tasks wait for it, so it can clean up their worktrees.
+// and whenever a machine connects; a machine's tasks wait for it, so it can clean up their worktrees, unless it has
+// been offline that long too: then it's forgotten with them.
 const SETTINGS = path.join(DATA, 'settings.json')
 let settings: Settings = await readFile(SETTINGS, 'utf8')
   .then(JSON.parse)
   .catch(() => ({}))
+// When each machine was last connected; one known only from its tasks counts from when this hub first ran.
+const SEEN = path.join(DATA, 'seen.json')
+const seen: Record<string, number> = await readFile(SEEN, 'utf8')
+  .then(JSON.parse)
+  .catch(() => ({}))
+const saveSeen = () =>
+  persist(async () => {
+    await mkdir(DATA, { recursive: true })
+    await writeFile(SEEN, JSON.stringify(seen))
+  })
+for (const { machineId } of tasks.values()) seen[machineId] ??= Date.now()
+saveSeen()
 async function sweep() {
   if (!settings.retentionDays) return
   const cutoff = Date.now() - settings.retentionDays * 86_400_000
+  for (const [id, at] of Object.entries(seen)) if (at <= cutoff && !agentSockets.has(id)) forgetMachine(id)
   const old: TaskState[] = []
   for (const task of tasks.values()) {
     // A closed agent goes with the orchestrator whose chat shows it.
@@ -251,6 +265,16 @@ function forget(list: TaskState[], discarded?: TaskState) {
     persist(() => rm(path.join(TASKS, task.id), { recursive: true, force: true }))
   }
   if (list.length) broadcast({ t: 'tasks.removed', ids: list.map(t => t.id) })
+}
+/** Forgets an offline machine and its tasks, with the agents they started. */
+function forgetMachine(id: string) {
+  if (agentSockets.has(id)) return
+  machines.delete(id)
+  delete seen[id]
+  saveSeen()
+  const own = [...tasks.values()].filter(t => t.machineId === id)
+  forget([...new Set(own.flatMap(family))])
+  broadcast({ t: 'machine.removed', id })
 }
 // A task and the agents it started, theirs first so each branch is checked against its parent's before that goes.
 const family = (task: TaskState): TaskState[] => [
@@ -483,6 +507,8 @@ agents.on('connection', ws => {
       machine = { cpu: [], mem: [], netRx: [], netTx: [], ...prev, ...msg.machine, online: true }
       machines.set(machine.id, machine)
       agentSockets.set(machine.id, ws)
+      seen[machine.id] = Date.now()
+      saveSeen()
       // They'd change the paired computer's own Claude Code setup.
       if (!key) json(ws, { t: 'settings', settings })
       // What happened while it was away first: a run that ended meanwhile ends as it did.
@@ -592,6 +618,8 @@ agents.on('connection', ws => {
     for (const [id, w] of watches) if (w.agent === ws) watches.delete(id)
     if (!machine) return
     if (agentSockets.get(machine.id) === ws) agentSockets.delete(machine.id)
+    seen[machine.id] = Date.now()
+    saveSeen()
     machine.online = false
     broadcast({ t: 'machine', machine })
   })
@@ -657,7 +685,8 @@ clients.on('connection', ws => {
       // An open task's worktree goes with its branch, so it closes; a worker's, only with its orchestrator.
       if (!task || task.closed) json(agent, { t: 'branch.delete', repo, id })
       else if (!task.parentId) closeTask(task, false, true)
-    } else if (msg.t === 'task.diff' || msg.t === 'task.pr' || msg.t === 'task.send' || msg.t === 'task.stop') {
+    } else if (msg.t === 'machine.forget') forgetMachine(String(msg.id))
+    else if (msg.t === 'task.diff' || msg.t === 'task.pr' || msg.t === 'task.send' || msg.t === 'task.stop') {
       const task = tasks.get(msg.id)
       // A closed task's worktree is gone.
       const agent = task && !task.closed && agentSockets.get(task.machineId)

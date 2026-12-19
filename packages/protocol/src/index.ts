@@ -360,6 +360,8 @@ export type ClientRequest =
   /** One of the machine's `branches`; deleting an open top-level task's discards the task with it. */
   | { t: 'branch.merge'; machineId: string; repo: string; id: string }
   | { t: 'branch.delete'; machineId: string; repo: string; id: string }
+  /** Removes an offline machine and its tasks from the hub. */
+  | { t: 'machine.forget'; id: string }
   /** Picks the model and effort for the task's next run; unset goes back to the default. */
   | { t: 'task.model'; id: string; model?: string; effort?: string }
   /** On `machineId`, or on every online machine when unset; `repo` needs a machine. */
@@ -408,6 +410,7 @@ export type ClientMessage =
   | { t: 'notice'; text: string }
   | { t: 'requests'; requests: Handshake[] }
   | { t: 'machine'; machine: MachineState }
+  | { t: 'machine.removed'; id: string }
   | { t: 'term.opened'; ref: string; stream: number }
   /** `lost`: the machine went away, but the shell may still be there to reattach to. */
   | { t: 'term.exit'; stream: number; lost?: boolean }

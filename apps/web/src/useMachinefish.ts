@@ -26,6 +26,7 @@ export function useMachinefish() {
         else if (msg.t === 'notice') setNotice(msg.text)
         else if (msg.t === 'tasks.removed')
           setTasks(ts => Object.fromEntries(Object.entries(ts).filter(([id]) => !msg.ids.includes(id))))
+        else if (msg.t === 'machine.removed') setMachines(ms => ms.filter(m => m.id !== msg.id))
         else if (msg.t === 'machine') setMachines(ms => [...ms.filter(m => m.id !== msg.machine.id), msg.machine])
         else if (msg.t === 'task')
           setTasks(ts => {

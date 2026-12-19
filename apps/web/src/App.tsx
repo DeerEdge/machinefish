@@ -1,6 +1,5 @@
 import { History, Plus, SquareTerminal, SunMoon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { Agents } from './Agents'
 import s from './App.module.css'
 import { Blocks } from './Blocks'
 import { network } from './hub'
@@ -20,7 +19,7 @@ import { Usage } from './Usage'
 import { sessionBlock, useLayout } from './useLayout'
 import { useMachinefish } from './useMachinefish'
 
-const views = ['Workspace', 'Machines', 'Agents', 'Plugins', 'Settings'] as const
+const views = ['Workspace', 'Machines', 'Plugins', 'Settings'] as const
 type Theme = 'light' | 'dark'
 
 // This hub's own view, from another hub's.
@@ -183,14 +182,6 @@ export function App() {
           )
         ) : view === 'Machines' ? (
           <Machines machines={machines} />
-        ) : view === 'Agents' ? (
-          <Agents
-            tasks={listed}
-            onOpen={id => {
-              layout.open('task', id)
-              setView('Workspace')
-            }}
-          />
         ) : view === 'Plugins' ? (
           <Plugins machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
         ) : view === 'Settings' ? (
