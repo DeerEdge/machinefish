@@ -1,4 +1,4 @@
-import type { MachineState, Settings as SettingsType } from '@machinefish/protocol'
+import { DEFAULT_FOLDER, type MachineState, type Settings as SettingsType } from '@machinefish/protocol'
 import s from './Dialog.module.css'
 import { hub } from './hub'
 
@@ -60,11 +60,7 @@ export function Settings({ settings, machines }: { settings: SettingsType; machi
         {machines.map(m => (
           <label key={m.id}>
             Default folder on {m.id}
-            <input
-              name={`folder:${m.id}`}
-              defaultValue={settings.folders?.[m.id]}
-              placeholder="The folder it worked in last"
-            />
+            <input name={`folder:${m.id}`} defaultValue={settings.folders?.[m.id]} placeholder={DEFAULT_FOLDER} />
           </label>
         ))}
         <footer>

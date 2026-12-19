@@ -1,4 +1,4 @@
-import type { Folder, MachineState, Settings, TaskState } from '@machinefish/protocol'
+import { DEFAULT_FOLDER, type Folder, type MachineState, type Settings, type TaskState } from '@machinefish/protocol'
 import { FolderOpen, Plus } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -51,9 +51,9 @@ function TaskForm({
   const [picked, setPicked] = useState(start?.machine)
   const machine = online.find(m => m.id === picked)?.id ?? online[0]?.id ?? ''
   const recent = recentFolders(tasks, machine)
-  // Until one is typed or picked: the machine's default folder, else the one it worked in last.
+  // Until one is typed or picked: the machine's default folder, so a task can start with just a prompt.
   const [typed, setTyped] = useState(start?.folder)
-  const repo = typed ?? settings.folders?.[machine] ?? recent[0] ?? ''
+  const repo = typed ?? settings.folders?.[machine] ?? DEFAULT_FOLDER
   const [browsing, setBrowsing] = useState(start && !start.folder ? '~' : undefined)
   const folder = useFolders()
   const checked = folder(machine, repo)
@@ -93,18 +93,24 @@ function TaskForm({
     else if (native.path) setTyped(native.path)
   }
 
+  // The agent creates the default folder on first use; any other must be there.
+  const creates = checked === null && repo === DEFAULT_FOLDER
   const problem =
-    checked === null
+    checked === null && !creates
       ? `No folder ${repo} on ${machine}`
-      : checked?.git === false
-        ? `${repo} isn't a git repository, which tasks need for their worktrees`
-        : checked?.empty
-          ? `${checked.path} has no commits yet; tasks branch from one`
-          : undefined
+      : checked?.path === '~' && !checked.git
+        ? "Pick a folder in your home folder; machinefish won't make it a git repository"
+        : undefined
   const note = unanswered
     ? `Couldn't check this folder on ${machine}; it may run an older machinefish`
-    : checked?.root && `Tasks work on the whole repository, ${checked.root}`
-  const ready = !problem && (!!checked || unanswered)
+    : creates
+      ? `No folder ${repo} yet; machinefish will create it`
+      : checked?.git === false
+        ? 'Not a git repository yet; machinefish will start one with the files here'
+        : checked?.empty
+          ? 'No commits yet; machinefish will commit the files here first'
+          : checked?.root && `Tasks work on the whole repository, ${checked.root}`
+  const ready = !problem && (checked !== undefined || unanswered)
 
   function submit(form: FormData) {
     hub.send({

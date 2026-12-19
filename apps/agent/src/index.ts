@@ -12,6 +12,7 @@ import {
   type AgentMessage,
   type Cli,
   type Config,
+  DEFAULT_FOLDER,
   type DirectoryEntry,
   type Folder,
   frame,
@@ -542,16 +543,38 @@ async function runTask(task: Task, token?: string) {
   const dir = path.join(WORKTREES, task.id)
   try {
     const repo = expandHome(task.repo)
+    if (task.repo === DEFAULT_FOLDER) await mkdir(repo, { recursive: true })
     // Otherwise git fails to start in it and reports "spawn git ENOENT", which reads as if git were missing.
     if (!existsSync(repo)) throw new Error(`There's no folder ${task.repo} on this machine`)
+    // Any folder can take a task: one that isn't a repository yet becomes one, and a worktree needs a commit to
+    // branch from, so a repository without one gets a first commit of the files already there, which the task's
+    // worktree then has too (by machinefish if no one is configured).
+    if (!task.ref && !(await run('git', ['rev-parse', '--verify', '-q', 'HEAD'], repo).catch(() => ''))) {
+      const repository = await run('git', ['rev-parse', '--git-dir'], repo).then(
+        () => true,
+        // Any other failure (such as a repository owned by someone else) is git's to report below.
+        e => !/not a git repository/.test(errorText(e)),
+      )
+      if (!repository) {
+        // Every folder under a home that's a repository would seem to be in it.
+        if (path.resolve(repo) === os.homedir())
+          throw new Error("Pick a folder in your home folder; machinefish won't make it a git repository")
+        await gitWrite(['init'], repo)
+      }
+      // A folder this big is likely not a project (a home or downloads folder), so it's left for the user to set up.
+      const files = (await run('git', ['ls-files', '--others', '--exclude-standard'], repo)).split('\n').length
+      if (files > MAX_FIRST_COMMIT)
+        throw new Error(`${task.repo} has over ${MAX_FIRST_COMMIT} files; make it a git repository yourself first`)
+      const named = await run('git', ['config', 'user.email'], repo).catch(() => '')
+      const author = named ? [] : ['-c', 'user.name=machinefish', '-c', 'user.email=machinefish@localhost']
+      await gitWrite(['add', '-A'], repo)
+      await gitWrite([...author, 'commit', '--allow-empty', '-m', 'Initial commit'], repo)
+    }
     const base =
       task.ref ??
       (await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], repo).catch(() =>
         run('git', ['rev-parse', 'HEAD'], repo),
       ))
-    // Git names an empty repository's branch, but finds no HEAD to start a worktree from.
-    if (!task.ref && !(await run('git', ['rev-parse', '--verify', '-q', 'HEAD'], repo).catch(() => '')))
-      throw new Error(`${task.repo} has no commits yet; tasks branch from one`)
     // --end-of-options: a ref is data, never a flag.
     const start = task.ref ? ['--end-of-options', dir, task.ref] : [dir]
     await gitWrite(['worktree', 'add', '-b', `machinefish/${task.id}`, ...start], repo)
@@ -594,6 +617,7 @@ async function continueTask(task: Task, prompt: string, token?: string, images?:
 const TASK_ID = /^[0-9a-f]{8}$/
 
 const MAX_IMAGE = 10e6
+const MAX_FIRST_COMMIT = 5000
 /** An image file its chat may show: one in the task's worktree or images folder, after resolving links so none leads
  * elsewhere; relative paths are the worktree's. */
 async function readImage(id: string, asked: string) {
