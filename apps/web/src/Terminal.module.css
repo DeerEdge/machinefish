@@ -5,3 +5,9 @@
   padding: 0 var(--space-3) var(--space-3);
   overflow: hidden;
 }
+
+.dropping {
+  outline: var(--rule) dashed var(--info);
+  outline-offset: calc(-1 * var(--rule));
+  border-radius: var(--radius-lg); /* the block's bottom corners */
+}

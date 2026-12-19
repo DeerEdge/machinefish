@@ -16,6 +16,8 @@ const themeFromTokens = () => ({
   cursor: token('--text'),
   selectionBackground: token('--hover'),
 })
+// Bare when safe, else single-quoted, like the paths other terminals type for dropped files.
+const shellQuote = (path: string) => (/^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`)
 
 type Props = { machineId: string; shellKey: string; cwd?: string; command?: AccountCommand }
 
@@ -23,7 +25,11 @@ type Props = { machineId: string; shellKey: string; cwd?: string; command?: Acco
  * until killed with that key. */
 export function Terminal({ machineId, shellKey, cwd, command }: Props) {
   const el = useRef<HTMLDivElement>(null)
+  const term = useRef<XTerm>(null)
   const [link, setLink] = useState<string>()
+  const [dropping, setDropping] = useState(false)
+  // Only the desktop app can tell a dropped file's path; a browser keeps its default.
+  const pathForFile = window.machinefish?.pathForFile
 
   useEffect(() => {
     const xterm = new XTerm({
@@ -36,6 +42,7 @@ export function Terminal({ machineId, shellKey, cwd, command }: Props) {
     // A plain click only places the cursor; Cmd/Ctrl+click asks which browser to open the link in.
     xterm.loadAddon(new WebLinksAddon((e, uri) => (e.metaKey || e.ctrlKey) && setLink(uri)))
     xterm.open(el.current as HTMLDivElement)
+    term.current = xterm
     fit.fit()
 
     const ref = crypto.randomUUID()
@@ -95,7 +102,25 @@ export function Terminal({ machineId, shellKey, cwd, command }: Props) {
 
   return (
     <>
-      <div ref={el} className={s.terminal} />
+      {/* A terminal takes every key itself, and files can be dropped on it. */}
+      <div
+        ref={el}
+        role="application"
+        className={dropping ? `${s.terminal} ${s.dropping}` : s.terminal}
+        onDragOver={e => {
+          if (!pathForFile || !e.dataTransfer.types.includes('Files')) return
+          e.preventDefault()
+          setDropping(true)
+        }}
+        onDragLeave={e => e.currentTarget.contains(e.relatedTarget as Node) || setDropping(false)}
+        onDrop={e => {
+          e.preventDefault()
+          setDropping(false)
+          const paths = [...e.dataTransfer.files].map(f => pathForFile?.(f) ?? '').filter(Boolean)
+          // Pasted, as other terminals do, so Claude Code attaches dropped images.
+          if (paths.length) term.current?.paste(`${paths.map(shellQuote).join(' ')} `)
+        }}
+      />
       {link && <LinkPicker url={link} onClose={() => setLink(undefined)} />}
     </>
   )
