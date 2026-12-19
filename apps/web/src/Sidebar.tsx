@@ -3,6 +3,7 @@ import { FolderGit2, Gauge, ListChecks, Monitor, Search } from 'lucide-react'
 import { AddMachine } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
 import { now } from './activity'
+import { NewTask } from './NewTask'
 import s from './Sidebar.module.css'
 
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
@@ -106,18 +107,22 @@ type SidebarProps = Props & {
   tasks: TaskState[]
   settings: Settings
   onShowTasks: () => void
+  onStartTask: () => void
   onUsage: () => void
 }
 
-export function Sidebar({ machines, tasks, settings, onShowTasks, onUsage, ...props }: SidebarProps) {
+export function Sidebar({ machines, tasks, settings, onShowTasks, onStartTask, onUsage, ...props }: SidebarProps) {
   return (
     <nav className={s.nav}>
       <div className={s.row}>
         <Search /> Search <span className={s.meta}>⌘K</span>
       </div>
-      <button type="button" className={cx(s.row, s.link)} onClick={onShowTasks}>
-        <ListChecks /> Tasks <span className={s.meta}>{tasks.length}</span>
-      </button>
+      <div className={s.tasks}>
+        <button type="button" className={cx(s.row, s.link)} onClick={onShowTasks}>
+          <ListChecks /> Tasks <span className={s.meta}>{tasks.length}</span>
+        </button>
+        <NewTask className={s.add} machines={machines} onStart={onStartTask} />
+      </div>
       <button type="button" className={cx(s.row, s.link)} onClick={onUsage}>
         <Gauge /> Usage
       </button>

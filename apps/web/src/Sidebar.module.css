@@ -30,6 +30,24 @@ button.row:enabled:hover,
   color: inherit;
 }
 
+.tasks {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.add {
+  flex: none;
+  padding: var(--space-2);
+  background: none;
+  color: var(--muted);
+}
+
+.add:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
 .meta {
   margin-left: auto;
   color: var(--muted);

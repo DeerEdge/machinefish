@@ -6,7 +6,7 @@ import { Blocks } from './Blocks'
 import { Logo } from './Logo'
 import { Machines } from './Machines'
 import { NeedsYou } from './NeedsYou'
-import { NewTask, StartTask } from './NewTask'
+import { StartTask } from './NewTask'
 import { Plugins } from './Plugins'
 import { Settings } from './Settings'
 import { Sidebar } from './Sidebar'
@@ -81,7 +81,6 @@ export function App() {
         </div>
         <span className={s.spacer} />
         <NeedsYou requests={requests} tasks={tasks} />
-        <NewTask machines={machines} onStart={startingTask} />
         <button type="button" aria-label="Toggle theme" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
           <SunMoon />
         </button>
@@ -102,6 +101,7 @@ export function App() {
             setView('Workspace')
           }}
           onShowTasks={() => setView('Agents')}
+          onStartTask={startingTask}
           onUsage={() => setView('Usage')}
         />
       )}
