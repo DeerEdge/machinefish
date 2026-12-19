@@ -65,6 +65,16 @@ export type Account = { method: 'subscription' | 'api-key' | 'other' | 'none'; p
 /** A CLI the machine lacks, or whose status couldn't be read, has no entry. */
 export type Accounts = { claude?: Account; codex?: Account }
 
+/** What a terminal may run instead of a shell: the CLIs' own sign-in and sign-out flows, so credentials stay with them. */
+export type AccountCommand =
+  | 'claude auth login'
+  | 'claude auth login --console'
+  | 'claude auth logout'
+  | 'codex login'
+  | 'codex login --device-auth'
+  | 'codex login --with-api-key'
+  | 'codex logout'
+
 export type Size = { cols: number; rows: number }
 
 /** Orchestrators are the chats you start; they run workers (and verifiers) as their children. */
@@ -128,7 +138,7 @@ export type PluginInstall = { plugin: string; repo?: string }
 /** Hub → agent. Stream ids are assigned by the hub and unique across machines. */
 export type HubMessage =
   /** `key` names the shell: opening an existing key reattaches to it (replaying its scrollback). */
-  | ({ t: 'term.open'; stream: number; key: string; cwd?: string } & Size)
+  | ({ t: 'term.open'; stream: number; key: string; cwd?: string; command?: AccountCommand } & Size)
   | ({ t: 'term.resize'; stream: number } & Size)
   /** Detaches the stream; the shell keeps running until `term.kill`. */
   | { t: 'term.close'; stream: number }
@@ -147,7 +157,7 @@ export type HubMessage =
 /** Browser → hub. */
 export type ClientRequest =
   /** `cwd` may be a task's worktree; the agent opens anything else in the home folder. */
-  | ({ t: 'term.open'; ref: string; machineId: string; key: string; cwd?: string } & Size)
+  | ({ t: 'term.open'; ref: string; machineId: string; key: string; cwd?: string; command?: AccountCommand } & Size)
   | ({ t: 'term.resize'; stream: number } & Size)
   | { t: 'term.close'; stream: number }
   | { t: 'term.kill'; machineId: string; key: string }

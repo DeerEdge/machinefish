@@ -376,7 +376,8 @@ clients.on('connection', ws => {
       if (!agent) return json(ws, { t: 'term.exit', stream: 0, lost: true })
       const stream = nextStream++
       streams.set(stream, { client: ws, agent })
-      json(agent, { t: 'term.open', stream, key: msg.key, cwd: msg.cwd, cols: msg.cols, rows: msg.rows })
+      const { key, cwd, command, cols, rows } = msg
+      json(agent, { t: 'term.open', stream, key, cwd, command, cols, rows })
       json(ws, { t: 'term.opened', ref: msg.ref, stream })
     } else if (msg.t === 'term.kill') {
       const agent = agentSockets.get(msg.machineId)

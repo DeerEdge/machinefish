@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import {
   type Account,
+  type AccountCommand,
   type Accounts,
   type AgentMessage,
   type Cli,
@@ -647,6 +648,21 @@ async function readAccounts(): Promise<Accounts> {
   else if (/Logged in/.test(codex)) accounts.codex = { method: 'other' }
   return accounts
 }
+// The commands a terminal may run instead of a shell; the browser names one, and anything else is refused.
+const ACCOUNT_COMMANDS: Record<AccountCommand, string[]> = {
+  'claude auth login': ['claude', 'auth', 'login'],
+  'claude auth login --console': ['claude', 'auth', 'login', '--console'],
+  'claude auth logout': ['claude', 'auth', 'logout'],
+  'codex login': ['codex', 'login'],
+  'codex login --device-auth': ['codex', 'login', '--device-auth'],
+  // Codex takes a key only on stdin; reading it unechoed keeps it out of the terminal's output and scrollback.
+  'codex login --with-api-key': [
+    'sh',
+    '-c',
+    'printf "Paste your OpenAI API key, then press Enter: "; stty -echo; read -r key; stty echo; echo; printf %s "$key" | codex login --with-api-key',
+  ],
+  'codex logout': ['codex', 'logout'],
+}
 const reportAccounts = () => readAccounts().then(accounts => send({ t: 'accounts', accounts }))
 
 function connect(attempt = 0) {
@@ -705,9 +721,12 @@ function connect(attempt = 0) {
         shell.pty.resize(msg.cols, msg.rows)
         if (shell.scrollback) ws.send(frame(msg.stream, Buffer.from(shell.scrollback)))
       } else {
+        const allowed = typeof msg.command === 'string' && Object.hasOwn(ACCOUNT_COMMANDS, msg.command)
+        if (msg.command !== undefined && !allowed) return send({ t: 'term.exit', stream: msg.stream })
         const detached = [...shells.entries()].filter(([, s]) => s.stream === undefined)
         if (detached.length >= MAX_DETACHED) detached[0][1].pty.kill()
-        const pty = spawn(SHELL, [], { cols: msg.cols, rows: msg.rows, cwd: shellDir(msg.cwd), env: process.env })
+        const [file, ...args] = msg.command ? ACCOUNT_COMMANDS[msg.command] : [SHELL]
+        const pty = spawn(file, args, { cols: msg.cols, rows: msg.rows, cwd: shellDir(msg.cwd), env: process.env })
         const s: Shell = { pty, scrollback: '' }
         shell = s
         shells.set(msg.key, s)
@@ -717,6 +736,7 @@ function connect(attempt = 0) {
         })
         pty.onExit(() => {
           shells.delete(msg.key)
+          if (msg.command) reportAccounts()
           if (s.stream === undefined) return
           streamShells.delete(s.stream)
           send({ t: 'term.exit', stream: s.stream })
