@@ -113,7 +113,9 @@ function taskChanged(task: Task) {
   })
   broadcast({ t: 'task', task: saved })
 }
-function addEvent(task: TaskState, event: TaskEvent) {
+function addEvent(task: TaskState, received: TaskEvent) {
+  // Stamped on arrival: prompts, Codex's events and the agent's own (a PR, an error) carry no time of their own.
+  const event = { ...received, at: Date.now() }
   task.events = [...task.events, event].slice(-MAX_EVENTS)
   persist(() => appendFile(path.join(TASKS, task.id, 'events.jsonl'), `${JSON.stringify(event)}\n`))
   broadcast({ t: 'task.event', id: task.id, event })
