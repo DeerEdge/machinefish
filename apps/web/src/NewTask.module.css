@@ -19,10 +19,18 @@
   white-space: nowrap;
 }
 
-.problem {
+.problem,
+.note {
   margin: 0;
-  color: var(--danger);
   font-size: var(--text-sm);
+}
+
+.problem {
+  color: var(--danger);
+}
+
+.note {
+  color: var(--muted);
 }
 
 /* The folders on a machine, browsed through its agent: names only, one level at a time. */

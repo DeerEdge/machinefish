@@ -163,6 +163,7 @@ const info: MachineInfo = {
   cpuModel: os.cpus()[0]?.model ?? 'unknown',
   cores: os.availableParallelism(),
   memTotal: os.totalmem(),
+  home: os.homedir(),
 }
 
 // CPU % is busy time over total time since the previous sample, per core and across all of them.
@@ -517,6 +518,9 @@ async function runTask(task: Task, token?: string) {
       (await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], repo).catch(() =>
         run('git', ['rev-parse', 'HEAD'], repo),
       ))
+    // Git names an empty repository's branch, but finds no HEAD to start a worktree from.
+    if (!task.ref && !(await run('git', ['rev-parse', '--verify', '-q', 'HEAD'], repo).catch(() => '')))
+      throw new Error(`${task.repo} has no commits yet; tasks branch from one`)
     // --end-of-options: a ref is data, never a flag.
     const start = task.ref ? ['--end-of-options', dir, task.ref] : [dir]
     await gitWrite(['worktree', 'add', '-b', `machinefish/${task.id}`, ...start], repo)
@@ -721,26 +725,36 @@ async function installPlugin(plugin: string, repo?: string) {
 
 const MAX_DIRS = 500
 /** What the start form may know about a folder: whether it's there and in a git work tree, and the names of the
- * folders in it to browse. Never file names or contents; links aren't listed, so browsing doesn't follow them. */
+ * folders in it to browse. Never file names or contents; a link is listed by its own name when it leads to a folder,
+ * and only opened when the user browses into it. */
 async function readFolder(asked: string): Promise<Folder | undefined> {
   const full = expandHome(asked)
   // A relative path would resolve against wherever the agent happens to run.
   if (!path.isAbsolute(full)) return
   const dir = path.resolve(full)
   if (!(await stat(dir).catch(() => undefined))?.isDirectory()) return
-  const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+  const entries = (await readdir(dir, { withFileTypes: true }).catch(() => [])).filter(e => !e.name.startsWith('.'))
+  const isDir = await Promise.all(
+    entries.map(
+      async e =>
+        e.isDirectory() ||
+        (e.isSymbolicLink() && (await stat(path.join(dir, e.name)).catch(() => undefined))?.isDirectory()),
+    ),
+  )
   const dirs = entries
-    .filter(e => e.isDirectory() && !e.name.startsWith('.'))
+    .filter((_, i) => isDir[i])
     .map(e => e.name)
     .sort((a, b) => a.localeCompare(b))
     .slice(0, MAX_DIRS)
-  const git = await run('git', ['rev-parse', '--is-inside-work-tree'], dir, 5000).then(
-    out => out === 'true',
-    () => false,
-  )
+  // Fails outside a work tree; the top level comes back with links resolved, so it's only used below it.
+  const [top, prefix] = (
+    await run('git', ['rev-parse', '--show-toplevel', '--show-prefix'], dir, 5000).catch(() => '')
+  ).split('\n')
+  const git = !!top
+  const empty = git && !(await run('git', ['rev-parse', '--verify', '-q', 'HEAD'], dir, 5000).catch(() => ''))
   const home = os.homedir()
-  const shown = dir === home || dir.startsWith(home + path.sep) ? `~${dir.slice(home.length)}` : dir
-  return { path: shown, dirs, git }
+  const shown = (p: string) => (p === home || p.startsWith(home + path.sep) ? `~${p.slice(home.length)}` : p)
+  return { path: shown(dir), dirs, git, empty, root: prefix ? shown(top) : undefined }
 }
 
 type Output = { code?: unknown; stdout?: string; stderr?: string }

@@ -10,6 +10,8 @@ export type MachineInfo = {
   cpuModel: string
   cores: number
   memTotal: number
+  /** The agent's home folder, which task folders may name as `~`. */
+  home?: string
 }
 
 /** A process on the machine. `cpu` is percent of one core (can exceed 100); `mem` is resident bytes. */
@@ -148,8 +150,10 @@ export type Settings = {
 }
 
 /** A folder on a machine as its agent found it: the resolved path (home as `~`), the names of the folders in it (not
- * hidden ones, capped) and whether it is inside a git work tree, which a task needs for its worktree. */
-export type Folder = { path: string; dirs: string[]; git: boolean }
+ * hidden ones, capped) and whether it is inside a git work tree, which a task needs for its worktree; `empty`: that
+ * repository has no commit yet for a worktree to branch from; `root`: its work tree's top level, when the folder is
+ * below it, since a task's worktree is of the whole repository. */
+export type Folder = { path: string; dirs: string[]; git: boolean; empty?: boolean; root?: string }
 
 /** What another computer needs to join: the token its agent sends, and this hub's port and IPv4 addresses. */
 export type Join = { token: string; port: number; addresses: string[] }

@@ -69,12 +69,18 @@ function TaskForm({
   }
   const ids = useId()
 
-  // Asked once typing pauses; Start waits for the answer.
+  // Asked once typing pauses; Start waits for the answer, but an agent from before folder checks never answers.
+  const [late, setLate] = useState<string>()
   useEffect(() => {
     if (!machine || !repo) return
     const timer = setTimeout(() => hub.send({ t: 'folder', machineId: machine, path: repo }), 300)
-    return () => clearTimeout(timer)
+    const giveUp = setTimeout(() => setLate(JSON.stringify([machine, repo])), 4300)
+    return () => {
+      clearTimeout(timer)
+      clearTimeout(giveUp)
+    }
   }, [machine, repo])
+  const unanswered = checked === undefined && late === JSON.stringify([machine, repo])
   useEffect(() => {
     if (browsing !== undefined) hub.send({ t: 'folder', machineId: machine, path: browsing })
   }, [machine, browsing])
@@ -92,13 +98,20 @@ function TaskForm({
       ? `No folder ${repo} on ${machine}`
       : checked?.git === false
         ? `${repo} isn't a git repository, which tasks need for their worktrees`
-        : undefined
+        : checked?.empty
+          ? `${checked.path} has no commits yet; tasks branch from one`
+          : undefined
+  const note = unanswered
+    ? `Couldn't check this folder on ${machine}; it may run an older machinefish`
+    : checked?.root && `Tasks work on the whole repository, ${checked.root}`
+  const ready = !problem && (!!checked || unanswered)
 
   function submit(form: FormData) {
     hub.send({
       t: 'task.start',
       machineId: machine,
-      repo,
+      // As the agent resolved it (home as `~`, a subfolder as its repository), so equal folders group as one.
+      repo: checked?.root ?? checked?.path ?? repo,
       prompt: String(form.get('prompt')),
       ...choice,
     })
@@ -134,7 +147,7 @@ function TaskForm({
             value={repo}
             onChange={e => setTyped(e.target.value)}
             aria-invalid={!!problem}
-            aria-describedby={problem && `${ids}problem`}
+            aria-describedby={(problem || note) && `${ids}problem`}
           />
           <button type="button" aria-expanded={browsing !== undefined} onClick={openFolder}>
             <FolderOpen /> Open folder…
@@ -145,9 +158,9 @@ function TaskForm({
             <option key={r} value={r} />
           ))}
         </datalist>
-        {problem && (
-          <p id={`${ids}problem`} className={f.problem}>
-            {problem}
+        {(problem || note) && (
+          <p id={`${ids}problem`} className={problem ? f.problem : f.note}>
+            {problem ?? note}
           </p>
         )}
         {listing && (
@@ -187,7 +200,7 @@ function TaskForm({
             if (e.key !== 'Enter' || e.shiftKey) return
             e.preventDefault()
             // requestSubmit doesn't wait for Start, so it checks the folder itself.
-            if (checked?.git) e.currentTarget.form?.requestSubmit()
+            if (ready) e.currentTarget.form?.requestSubmit()
           }}
         />
       </label>
@@ -200,7 +213,7 @@ function TaskForm({
             Cancel
           </button>
         )}
-        <button type="submit" className={s.primary} disabled={!checked?.git}>
+        <button type="submit" className={s.primary} disabled={!ready}>
           Start
         </button>
       </footer>
