@@ -21,17 +21,23 @@ function Spark({ values }: { values: number[] }) {
 
 const Dot = ({ status }: { status: Status }) => <i className={cx(s.dot, s[status])} />
 
-type SelectProps = { selected: string; onSelect: (id: string) => void }
+type SelectProps = { selected: string; onSelect: (id: string) => void; onOpenTerminal: (machineId: string) => void }
 
-function MachineTree({ m, selected, onSelect }: SelectProps & { m: Machine }) {
+function MachineTree({ m, selected, onSelect, onOpenTerminal }: SelectProps & { m: Machine }) {
   const projects = m.projects ?? []
   const count = projects.flatMap(p => p.worktrees.flatMap(w => w.sessions)).length
   return (
     <>
-      <div className={cx(s.row, s.machine, !m.online && s.offline)}>
+      <button
+        type="button"
+        className={cx(s.row, s.machine, !m.online && s.offline)}
+        disabled={!m.online}
+        title={`Open a terminal on ${m.id}`}
+        onClick={() => onOpenTerminal(m.id)}
+      >
         <Monitor /> {m.id} <span className={s.meta}>{m.online ? count : 'offline'}</span>
         {m.online && m.cpu.length > 1 && <Spark values={m.cpu} />}
-      </div>
+      </button>
       {projects.map(p => (
         <div key={p.name}>
           <div className={cx(s.row, s.project)}>

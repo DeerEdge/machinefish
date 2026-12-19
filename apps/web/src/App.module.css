@@ -43,9 +43,13 @@
 
 .main {
   display: grid;
-  place-items: center;
   min-width: 0;
-  overflow: auto;
+  min-height: 0;
+  padding: 0 var(--space-3) var(--space-3);
+}
+
+.empty {
+  place-self: center;
   color: var(--muted);
 }
 

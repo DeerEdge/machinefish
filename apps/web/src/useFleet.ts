@@ -1,29 +1,17 @@
-import type { ClientMessage, MachineState } from '@fleet/protocol'
+import type { MachineState } from '@fleet/protocol'
 import { useEffect, useState } from 'react'
+import { hub } from './hub'
 
-/** Live machines from the hub; reconnects when the hub restarts. */
+/** Live machines from the hub. */
 export function useFleet() {
   const [machines, setMachines] = useState<MachineState[]>([])
-  useEffect(() => {
-    let ws: WebSocket
-    let retry: number
-    const connect = () => {
-      ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/client`)
-      ws.onmessage = e => {
-        const msg = JSON.parse(e.data) as ClientMessage
+  useEffect(
+    () =>
+      hub.on(msg => {
         if (msg.t === 'snapshot') setMachines(msg.machines)
-        else setMachines(ms => [...ms.filter(m => m.id !== msg.machine.id), msg.machine])
-      }
-      ws.onclose = () => {
-        retry = window.setTimeout(connect, 2000)
-      }
-    }
-    connect()
-    return () => {
-      clearTimeout(retry)
-      ws.onclose = null
-      ws.close()
-    }
-  }, [])
+        else if (msg.t === 'machine') setMachines(ms => [...ms.filter(m => m.id !== msg.machine.id), msg.machine])
+      }),
+    [],
+  )
   return machines.toSorted((a, b) => a.id.localeCompare(b.id))
 }
