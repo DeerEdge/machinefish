@@ -34,13 +34,14 @@
   --num-col: 64px;
 
   /* The logo is a sprite, so it keeps one palette in both themes. */
-  --fish-outline: #1b2a4a;
-  --fish-shade: #2f5fa8;
-  --fish-body: #3f86d9;
-  --fish-light: #8cc8ff;
-  --fish-belly: #c4e8ff;
-  --fish-fin: #f08a4b;
+  --fish-outline: #1f2d4d;
+  --fish-body: #4f9cf0;
+  --fish-light: #b3dcff;
+  --fish-belly: #d9f0ff;
+  --fish-fin: #ff9b54;
   --fish-eye: #ffffff;
+  --fish-blush: #ff8fab;
+  --logo-wag: 900ms;
 
   --bg: #f5f5f4;
   --surface: #ececea;

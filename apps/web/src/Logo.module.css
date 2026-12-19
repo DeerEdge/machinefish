@@ -5,9 +5,6 @@
 .o {
   fill: var(--fish-outline);
 }
-.d {
-  fill: var(--fish-shade);
-}
 .b {
   fill: var(--fish-body);
 }
@@ -22,4 +19,28 @@
 }
 .w {
   fill: var(--fish-eye);
+}
+.p {
+  fill: var(--fish-blush);
+}
+
+/* The frames take turns, wagging the tail. */
+.frame {
+  animation: wag var(--logo-wag) steps(1, end) infinite;
+}
+.frame + .frame {
+  animation-delay: calc(var(--logo-wag) / -2);
+}
+@keyframes wag {
+  50% {
+    visibility: hidden;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .frame {
+    animation: none;
+  }
+  .frame + .frame {
+    visibility: hidden;
+  }
 }
