@@ -1,8 +1,9 @@
 import type { DirectoryEntry, MachineState } from '@machinefish/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { type CatalogItem, catalog } from './catalog'
 import { hub } from './hub'
 import s from './Plugins.module.css'
+import { indexDirectory, search } from './pluginSearch'
 
 type Result = { pending?: boolean; repo?: string; error?: string }
 
@@ -13,27 +14,13 @@ function describe(machine: string, r: Result) {
 }
 
 const MAX_RESULTS = 50
-const plain = (text: string) => text.toLowerCase().replaceAll('-', ' ').trim()
 
 type Row = CatalogItem & { source?: string }
 
-/** Directory plugins matching `query`: exact name, then name, then description matches, each most installed first. */
-function search(directory: DirectoryEntry[], query: string) {
-  const q = plain(query)
-  const rank = ({ id, description }: DirectoryEntry) => {
-    const name = plain(id.split('@')[0])
-    return name === q ? 0 : name.includes(q) ? 1 : plain(description).includes(q) ? 2 : 3
-  }
-  return directory
-    .map(p => ({ ...p, rank: rank(p) }))
-    .filter(p => p.rank < 3)
-    .sort((a, b) => a.rank - b.rank || (b.installs ?? 0) - (a.installs ?? 0))
-    .slice(0, MAX_RESULTS)
-    .map(({ id, description, installs }): Row => {
-      const [name, marketplace] = id.split('@')
-      const source = installs ? `${marketplace} · ${installs.toLocaleString()} installs` : marketplace
-      return { id, name, description, plugin: id, source }
-    })
+const toRow = ({ id, description, installs }: DirectoryEntry): Row => {
+  const [name, marketplace] = id.split('@')
+  const source = installs ? `${marketplace} · ${installs.toLocaleString()} installs` : marketplace
+  return { id, name, description, plugin: id, source }
 }
 
 /** The curated plugins, or a search of every marketplace plugin; where each is installed, and installs on one
@@ -59,8 +46,14 @@ export function Plugins({ machines }: { machines: MachineState[] }) {
     hub.send({ t: 'plugins.directory' })
     return off
   }, [])
-  const searching = query.trim() !== ''
-  const rows: Row[] = searching ? search(directory ?? [], query) : catalog
+  const index = useMemo(() => indexDirectory(directory ?? []), [directory])
+  // Typing stays responsive while the results catch up.
+  const deferred = useDeferredValue(query)
+  const searching = deferred.trim() !== ''
+  const rows: Row[] = useMemo(
+    () => (searching ? search(index, deferred, MAX_RESULTS).map(toRow) : catalog),
+    [index, deferred, searching],
+  )
   const table = useRef<HTMLDivElement>(null)
 
   function install(plugin: string) {
