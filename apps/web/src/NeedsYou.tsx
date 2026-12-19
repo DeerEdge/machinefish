@@ -31,7 +31,7 @@ export function NeedsYou({ requests, tasks }: { requests: Handshake[]; tasks: Ta
               </h3>
               <p>{r.action}</p>
               <p className={s.muted}>
-                Asked by {tasks.find(t => t.id === r.taskId)?.prompt.split('\n')[0] ?? r.taskId}
+                Asked by {tasks.find(t => t.id === r.taskId)?.prompt.split('\n')[0] ?? 'a terminal'}
               </p>
               <footer>
                 <button type="button" onClick={() => answer(r.id, 'deny')}>

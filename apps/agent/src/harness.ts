@@ -215,7 +215,7 @@ export function modelArgs({ model, effort, cli = 'claude' }: Task) {
 }
 
 // A `-c` value in TOML: JSON strings and booleans are valid TOML, and objects become inline tables.
-const toml = (v: unknown): string =>
+export const toml = (v: unknown): string =>
   v && typeof v === 'object'
     ? `{${Object.entries(v)
         .map(([k, x]) => `${JSON.stringify(k)}=${toml(x)}`)

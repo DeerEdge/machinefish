@@ -1,5 +1,5 @@
 import { type ChildProcess, execFile, execFileSync, spawn as spawnProcess } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import {
   appendFileSync,
   existsSync,
@@ -49,7 +49,7 @@ import {
 } from '@machinefish/protocol'
 import { type IPty, spawn } from 'node-pty'
 import { WebSocket } from 'ws'
-import { type CodexOrchestrator, codexArgs, codexEvents, modelArgs, roleArgs, UNSANDBOXED } from './harness.ts'
+import { type CodexOrchestrator, codexArgs, codexEvents, modelArgs, roleArgs, toml, UNSANDBOXED } from './harness.ts'
 import { follow, sessionFile, terminalSessions } from './sessions.ts'
 import { claudeRateLimit, readUsage } from './usage.ts'
 
@@ -75,6 +75,7 @@ type Shell = {
   written?: number
   cwd?: string
   command?: AccountCommand
+  token?: string
 }
 const shells = new Map<string, Shell>()
 const streamShells = new Map<number, Shell>()
@@ -132,7 +133,8 @@ function flushOutput() {
 // Run by a hub to share this computer (as Node, from the desktop app's binary), it ends with that hub, and the shells
 // and runs it starts are ordinary ones, not pointed at that hub.
 process.on('disconnect', () => process.exit())
-for (const name of ['ELECTRON_RUN_AS_NODE', 'MACHINEFISH_HUB', 'MACHINEFISH_DATA']) delete process.env[name]
+for (const name of ['ELECTRON_RUN_AS_NODE', 'MACHINEFISH_HUB', 'MACHINEFISH_DATA', 'MACHINEFISH_MCP_TOKEN'])
+  delete process.env[name]
 // `scrollback`: the output, as an older version saved it in place of a file.
 type Saved = { cwd?: string; sessionId?: string; scrollback?: string }
 // Saved shells not yet reopened.
@@ -576,6 +578,73 @@ async function openPr(task: Task) {
 
 const MCP_URL = HUB_URL.replace(/^ws/, 'http').replace(/\/agent$/, '/mcp')
 
+// Each shell gets the hub's tools under a token of its own, which the hub takes only from agents on its computer: mf
+// on its PATH, and for zsh and bash, claude and codex defined to add the hub's MCP server after the user's own rc
+// files have run. They read the token from the environment, never a command line, and it's kept from saved state.
+const SHELL_DIR = path.join(DATA, 'shell')
+const MF = ['mf.js', 'mf.ts'].map(f => path.join(import.meta.dirname, f)).find(f => existsSync(f))
+const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`
+const sendTokens = () =>
+  send({
+    t: 'terminal.tokens',
+    tokens: Object.fromEntries([...shells].flatMap(([key, s]) => (s.token ? [[key, s.token]] : []))),
+  })
+if (process.platform !== 'win32' && MF)
+  try {
+    const at = (f: string) => path.join(SHELL_DIR, f)
+    // Each CLI reads the token, and the folder it runs in (where the agents it starts begin), from its environment.
+    const codex = {
+      url: MCP_URL,
+      bearer_token_env_var: 'MACHINEFISH_MCP_TOKEN',
+      env_http_headers: { 'X-Machinefish-Repo': 'PWD' },
+      tool_timeout_sec: 660,
+    }
+    const rc = `function claude { command claude --mcp-config=${quote(at('claude.json'))} "$@"; }
+function codex { command codex -c ${quote(`mcp_servers.machinefish=${toml(codex)}`)} "$@"; }
+`
+    const files = {
+      'claude.json': JSON.stringify({
+        mcpServers: {
+          machinefish: {
+            type: 'http',
+            url: MCP_URL,
+            headers: { Authorization: `Bearer \${MACHINEFISH_MCP_TOKEN}`, 'X-Machinefish-Repo': `\${PWD}` },
+          },
+        },
+      }),
+      'bin/mf': `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ${quote(process.execPath)} ${quote(MF)} "$@"\n`,
+      bashrc: `[ -r ~/.bashrc ] && . ~/.bashrc\n${rc}`,
+      // zsh reads its rc files from ZDOTDIR: these run the user's from where they'd be, then put it back.
+      'zsh/.zshenv': `ZDOTDIR=\${MACHINEFISH_ZDOTDIR:-$HOME}
+[[ -r "$ZDOTDIR/.zshenv" ]] && . "$ZDOTDIR/.zshenv"
+MACHINEFISH_ZDOTDIR=$ZDOTDIR ZDOTDIR=${quote(at('zsh'))}
+`,
+      'zsh/.zshrc': `ZDOTDIR=$MACHINEFISH_ZDOTDIR
+unset MACHINEFISH_ZDOTDIR
+[[ $HISTFILE = ${quote(at('zsh/.zsh_history'))} ]] && HISTFILE=$ZDOTDIR/.zsh_history
+[[ -r "$ZDOTDIR/.zshrc" ]] && . "$ZDOTDIR/.zshrc"
+${rc}`,
+    }
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(at(file)), { recursive: true })
+      writeFileSync(at(file), text, { mode: 0o755 })
+    }
+  } catch (e) {
+    console.error("couldn't set up mf:", e)
+  }
+/** A new shell's token, and the arguments and environment that give it the tools. */
+function shellTools() {
+  const token = randomBytes(32).toString('base64url')
+  const shell = path.basename(SHELL)
+  const env = {
+    PATH: `${path.join(SHELL_DIR, 'bin')}:${process.env.PATH}`,
+    MACHINEFISH_MCP_URL: MCP_URL,
+    MACHINEFISH_MCP_TOKEN: token,
+    ...(shell === 'zsh' && { ZDOTDIR: path.join(SHELL_DIR, 'zsh'), MACHINEFISH_ZDOTDIR: process.env.ZDOTDIR ?? '' }),
+  }
+  return { token, env, args: shell === 'bash' ? ['--rcfile', path.join(SHELL_DIR, 'bashrc')] : [] }
+}
+
 const fail = (id: string, message: string) => {
   report(id, { type: 'error', message })
   deliver({ t: 'task.exit', id, ok: false })
@@ -813,7 +882,9 @@ async function closeTask(
   { id, parentId, repo, prompt }: Pick<Task, 'id' | 'parentId' | 'repo' | 'prompt'>,
   discard = false,
 ) {
-  if (!TASK_ID.test(id) || (parentId !== undefined && !TASK_ID.test(parentId))) throw new Error('not a task id')
+  if (!TASK_ID.test(id)) throw new Error('not a task id')
+  // A terminal's agents have the terminal for a parent, which has no branch.
+  const parent = parentId && TASK_ID.test(parentId) ? parentId : undefined
   if (children.has(id)) throw new Error('still running')
   const dir = path.join(WORKTREES, id)
   const cwd = expandHome(repo)
@@ -830,7 +901,7 @@ async function closeTask(
     run('git', ['merge-base', '--is-ancestor', branch, into], cwd)
       .then(() => true)
       .catch(() => false)
-  if (!discard && !(await merged('HEAD')) && !(parentId && (await merged(`machinefish/${parentId}`)))) {
+  if (!discard && !(await merged('HEAD')) && !(parent && (await merged(`machinefish/${parent}`)))) {
     keepRepo(repo)
     return true
   }
@@ -1273,6 +1344,7 @@ function connect(attempt = 0) {
     reportAccounts()
     reportMcp()
     send({ t: 'terminal.sessions', sessions })
+    sendTokens()
     reportBranches()
     readConfig().then(
       config => send({ t: 'config', config }),
@@ -1377,19 +1449,21 @@ function connect(attempt = 0) {
         if (msg.command !== undefined && !command) return send({ t: 'term.exit', stream: msg.stream })
         const detached = [...shells.entries()].filter(([, s]) => s.stream === undefined)
         if (detached.length >= MAX_DETACHED) detached[0][1].pty.kill()
-        const [file, ...args] = command ?? [SHELL]
+        const tools = command || process.platform === 'win32' || !MF ? undefined : shellTools()
+        const [file, ...args] = command ?? [SHELL, ...(tools?.args ?? [])]
         const restored = msg.command ? undefined : saved.get(msg.key)
         saved.delete(msg.key)
         // The saved folder is the agent's own record, so unlike one the browser names it needn't be a worktree.
         const cwd = restored?.cwd && existsSync(restored.cwd) ? restored.cwd : shellDir(msg.cwd)
         // Claude in a terminal keeps a task list on any model, for the Tasks view; the user's own setting wins.
-        const env = { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', ...process.env }
+        const env = { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', ...process.env, ...tools?.env }
         const pty = spawn(file, args, { cols: msg.cols, rows: msg.rows, cwd, env })
         const scrollback = restored ? restoredOutput(savedOutput(msg.key, restored)) : ''
         // Written out by the save below, so output an older version kept in the saved list isn't lost with it.
-        const s: Shell = { pty, scrollback, unsaved: scrollback, cwd, command: msg.command }
+        const s: Shell = { pty, scrollback, unsaved: scrollback, cwd, command: msg.command, token: tools?.token }
         shell = s
         shells.set(msg.key, s)
+        sendTokens()
         // Saved at once, so a crash keeps even a shell just opened.
         if (!msg.command) saveTerminals(false)
         // Typed once the shell has started and gone quiet (its prompt drawn); typed sooner, the terminal would echo it
@@ -1414,6 +1488,7 @@ function connect(attempt = 0) {
         })
         pty.onExit(() => {
           shells.delete(msg.key)
+          sendTokens()
           dirty = true
           clearTimeout(typing)
           if (msg.command) {

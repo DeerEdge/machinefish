@@ -270,11 +270,19 @@ function tokenFor({ id, role }: Task) {
   tokens.set(token, id)
   return token
 }
+// Terminals' keys to the same tools, by key: a stand-in caller named by the terminal, so the agents it starts are its
+// children. Only agents on this computer may register them, as shells open and close and on reconnecting; they go when
+// their shell does or its agent disconnects.
+const terminals = new Map<string, TaskState>()
+const dropTerminals = (machineId: string) => {
+  for (const [token, caller] of terminals) if (caller.machineId === machineId) terminals.delete(token)
+}
 
 /** Starts an agent run: an orchestrator, or a worker or verifier when it has a parent. */
 function startTask({ role, ...fields }: StartFields) {
   const agent = agentSockets.get(fields.machineId)
-  if (!agent || (fields.parentId && !tasks.has(fields.parentId))) return
+  const parent = fields.parentId
+  if (!agent || (parent && !tasks.has(parent) && ![...terminals.values()].some(c => c.id === parent))) return
   role = fields.parentId ? (role ?? 'worker') : 'orchestrator'
   const task: Task = {
     ...fields,
@@ -479,7 +487,8 @@ const hub: Hub = {
   start: startTask,
   send: sendPrompt,
   stop: stopTask,
-  close: t => closeTask(t, true),
+  // A terminal has no chat to show its closed agents in, so they go.
+  close: t => closeTask(t, tasks.has(t.parentId ?? '')),
   permit,
   budget: (p: Provider) => {
     const limit = settings.budgets?.[p]
@@ -681,6 +690,22 @@ agents.on('connection', ws => {
       return
     } else if (msg.t === 'terminal.sessions') {
       if (machine) machine.sessions = msg.sessions
+    } else if (msg.t === 'terminal.tokens') {
+      // A remote agent's terminals can't reach /mcp, and a paired computer's mustn't act on this hub.
+      if (!machine || remote.has(ws) || via.has(ws)) return
+      dropTerminals(machine.id)
+      for (const [id, token] of Object.entries(msg.tokens ?? {}))
+        if (typeof token === 'string' && token.length >= 32)
+          terminals.set(token, {
+            id,
+            machineId: machine.id,
+            repo: '~',
+            prompt: '',
+            role: 'orchestrator',
+            status: 'running',
+            events: [],
+          })
+      return
     } else if (msg.t === 'plugins.directory') {
       if (!Array.isArray(msg.plugins) || via.has(ws)) return
       directory = msg.plugins
@@ -701,7 +726,10 @@ agents.on('connection', ws => {
     endStreams(s => s.agent === ws, 'client')
     for (const [id, w] of watches) if (w.agent === ws) watches.delete(id)
     if (!machine) return
-    if (agentSockets.get(machine.id) === ws) agentSockets.delete(machine.id)
+    if (agentSockets.get(machine.id) === ws) {
+      agentSockets.delete(machine.id)
+      dropTerminals(machine.id)
+    }
     seen[machine.id] = Date.now()
     saveSeen()
     machine.online = false
@@ -936,7 +964,13 @@ const server = createServer(async (req, res) => {
   // The network may only reach /agent (an upgrade, not handled here); the UI and /mcp stay on this computer.
   if (!local(req)) return res.writeHead(403).end()
   if (req.url === '/mcp') {
-    const caller = tasks.get(tokens.get(req.headers.authorization?.replace(/^Bearer /, '') ?? '') ?? '')
+    const token = req.headers.authorization?.replace(/^Bearer /, '') ?? ''
+    // A terminal's agents start in the folder its CLI runs in, which claude and codex send as a header.
+    const terminal = terminals.get(token)
+    const repo = req.headers['x-machinefish-repo']
+    const caller = terminal
+      ? { ...terminal, repo: typeof repo === 'string' && repo ? repo : terminal.repo }
+      : tasks.get(tokens.get(token) ?? '')
     return caller && req.method === 'POST' ? serveMcp(hub, caller, req, res) : res.writeHead(401).end()
   }
   const file = path.join(UI_DIR, path.normalize(new URL(req.url ?? '/', 'http://hub').pathname))
