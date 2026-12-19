@@ -25,7 +25,21 @@ function Spark({ values }: { values: number[] }) {
   )
 }
 
-export const Dot = ({ status }: { status: Task['status'] }) => <i className={cx(s.dot, s[status])} />
+// Red and green tell what happened lately: a chat or session idle this long sleeps instead, whatever it last did.
+const SLEEPY = 60 * 60_000
+/** How a status shows, given `at`, its last activity: `idle` once that's long ago, unless it still runs. */
+export const look = (status: Task['status'], at = Date.now()) =>
+  status !== 'running' && Date.now() - at > SLEEPY ? 'idle' : status
+
+type DotProps = { status: Task['status']; at?: number; title?: string }
+export const Dot = ({ status, at, title }: DotProps) =>
+  look(status, at) === 'idle' ? (
+    <span className={s.idle} role="img" aria-label="idle" title="idle">
+      zᶻ
+    </span>
+  ) : (
+    <i className={cx(s.dot, s[status])} title={title} />
+  )
 
 // How long a finished agent its orchestrator hasn't closed stays listed under it; its chat still shows it.
 const LINGER = 5 * 60_000
@@ -65,7 +79,7 @@ function AgentRow({ task: t, all, online, host = t.machineId, selected, onSelect
           className={cx(s.row, s.session, t.id === selected && s.selected)}
           onClick={() => onSelect(t.id)}
         >
-          <Dot status={t.status} />
+          <Dot status={t.status} at={t.events.at(-1)?.at ?? 0} />
           <AgentLogo agent={t.cli ?? 'claude'} />
           <span className={s.text}>
             <span className={s.title}>{t.prompt}</span>
@@ -126,8 +140,9 @@ function SessionRow({
         onClick={() => onOpen()}
       >
         {/* Claude reports `shell` while it waits on a background command, which is working too. */}
-        <i
-          className={cx(s.dot, (t.status === 'busy' || t.status === 'shell') && s.running)}
+        <Dot
+          status={t.status === 'busy' || t.status === 'shell' ? 'running' : 'done'}
+          at={t.at}
           title={t.status === 'shell' ? 'running a background command' : t.status}
         />
         <AgentLogo agent={t.cli} />

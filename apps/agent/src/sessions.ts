@@ -42,7 +42,13 @@ async function subagents(dir: string): Promise<Worker[]> {
 
 // Background commands show up only in the session's transcript, which can run to tens of megabytes, so each is read
 // once and then only from where the last read stopped.
-type Transcript = { offset: number; described: Map<string, string>; jobs: Map<string, Worker>; goals: Goal[] }
+type Transcript = {
+  offset: number
+  at: number
+  described: Map<string, string>
+  jobs: Map<string, Worker>
+  goals: Goal[]
+}
 const transcripts = new Map<string, Transcript>()
 
 function scan(t: Transcript, line: string) {
@@ -78,9 +84,11 @@ function scan(t: Transcript, line: string) {
 }
 
 async function read(file: string) {
-  const t: Transcript = transcripts.get(file) ?? { offset: 0, described: new Map(), jobs: new Map(), goals: [] }
+  const t: Transcript = transcripts.get(file) ?? { offset: 0, at: 0, described: new Map(), jobs: new Map(), goals: [] }
   transcripts.set(file, t)
-  const size = (await stat(file).catch(() => undefined))?.size ?? 0
+  const st = await stat(file).catch(() => undefined)
+  t.at = st?.mtimeMs ?? t.at
+  const size = st?.size ?? 0
   if (size <= t.offset) return t
   // A line still being written is left for the next read.
   let rest = ''
@@ -132,6 +140,7 @@ export async function terminalSessions(shells: Map<string, number>): Promise<Ter
       status: text(s.status),
       sessionId: s.sessionId,
       cwd: s.cwd,
+      at: Math.round(t.at),
       workers,
       goals: t.goals.map(g => ({ ...g, text: text(g.text) })),
     })

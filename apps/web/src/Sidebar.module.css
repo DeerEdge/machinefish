@@ -196,3 +196,9 @@ button.row:enabled:hover,
 .item:is(:hover, :focus-within) .close {
   opacity: 1;
 }
+
+.idle {
+  flex: none;
+  color: var(--muted);
+  font: var(--text-xs) / 1 var(--font-mono);
+}

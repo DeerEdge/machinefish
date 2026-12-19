@@ -65,6 +65,8 @@ export type TerminalSession = {
   status: string
   sessionId: string
   cwd: string
+  /** When its transcript last changed, in ms since the epoch. */
+  at?: number
   /** Its subagents and, as `job`s, its background commands: running first, then the ones that just finished. */
   workers: { id: string; description: string; status: 'running' | 'done'; job?: true }[]
   goals?: Goal[]
