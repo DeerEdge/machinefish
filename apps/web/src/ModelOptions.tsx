@@ -14,8 +14,9 @@ const capital = (word: string) => word[0].toUpperCase() + word.slice(1)
 const ACCESS: Record<Access, string> = { subscription: 'subscription', api: 'API key', local: 'local' }
 const CLIS: Record<Cli, string> = { claude: 'Claude Code', codex: 'Codex' }
 
-/** The catalog by provider and how it's paid for, each with what it's best for and takes in; what `machine` can't run
- * is greyed with why, as is, in a chat on `cli`, any other CLI's model, since its session is that CLI's. */
+/** The catalog by provider and how it's paid for, by name only (what each is best for is for chats picking workers);
+ * what `machine` can't run is greyed with why, as is, in a chat on `cli`, any other CLI's model, since its session is
+ * that CLI's. */
 export function modelOptions(machine?: MachineState, cli?: Cli): Option[] {
   return [
     ['', 'Default model'],
@@ -27,7 +28,6 @@ export function modelOptions(machine?: MachineState, cli?: Cli): Option[] {
         m.label,
         {
           group: `${PROVIDERS[m.provider].label} · ${m.access.map(a => ACCESS[a]).join(' or ')}`,
-          hint: `${m.bestFor} Takes ${m.modalities.in.join(', ')}.`,
           off: off ? capital(off) : undefined,
         },
       ]
