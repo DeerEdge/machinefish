@@ -29,6 +29,51 @@
   border-color: var(--muted);
 }
 
+.composer.dropping {
+  border: var(--rule) dashed var(--info);
+}
+
+.images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.image {
+  position: relative;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--hover);
+  border-radius: var(--radius-md);
+  background: none;
+  cursor: pointer;
+}
+
+.image img {
+  display: block;
+  width: var(--thumb);
+  height: var(--thumb);
+  object-fit: cover;
+}
+
+/* Remove, shown over the image on hover or focus. */
+.image svg {
+  position: absolute;
+  top: var(--space-1);
+  right: var(--space-1);
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  color: var(--text);
+  opacity: 0;
+}
+
+.image:hover svg,
+.image:focus-visible svg {
+  opacity: 1;
+}
+
 .composer textarea {
   max-height: 200px;
   padding: 0;

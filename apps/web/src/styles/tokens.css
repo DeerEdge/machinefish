@@ -33,6 +33,7 @@
   --chart-height: 84px;
   --chart-height-sm: 48px;
   --swatch: 8px;
+  --thumb: 56px; /* an image attached to a chat message */
   --limit-label: 3ch; /* a limit window's name: 5h, 7d */
   --meter-height: 8px;
   --core-height: 10px;

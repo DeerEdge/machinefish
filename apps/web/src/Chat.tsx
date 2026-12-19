@@ -1,5 +1,5 @@
-import type { TaskEvent, TaskState } from '@machinefish/protocol'
-import { ArrowUp, Mic, Square } from 'lucide-react'
+import type { Image, TaskEvent, TaskState } from '@machinefish/protocol'
+import { ArrowUp, Mic, Square, X } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -217,27 +217,85 @@ function Rows({ rows, running }: { rows: Row[]; running: boolean }) {
   )
 }
 
+// What the hub passes on: 5 images of up to 10 MB each.
+const MAX_IMAGES = 5
+const MAX_BYTES = 10e6
+
 function Composer({ task }: { task: TaskState }) {
   const [text, setText] = useState('')
+  const [images, setImages] = useState<(Image & { url: string })[]>([])
+  const [dropping, setDropping] = useState(false)
+  const [note, setNote] = useState('')
   const field = useRef<HTMLTextAreaElement>(null)
   const mic = useDictation(setText)
   const running = task.status === 'running'
   // Each run's init event names the model it actually got, which the default (or an alias) leaves unsaid.
   const used = task.events.findLast(e => e.type === 'system' && e.subtype === 'init')?.model
+  const attach = (files: FileList) => {
+    const picked = [...files].filter(f => f.type.startsWith('image/'))
+    setNote(picked.length < files.length ? 'Only images can be attached' : '')
+    for (const file of picked) {
+      if (file.size > MAX_BYTES) {
+        setNote(`${file.name} is over 10 MB`)
+        continue
+      }
+      const reader = new FileReader()
+      reader.onload = () => {
+        const url = String(reader.result)
+        setImages(list =>
+          [...list, { name: file.name, data: url.slice(url.indexOf(',') + 1), url }].slice(0, MAX_IMAGES),
+        )
+      }
+      reader.readAsDataURL(file)
+    }
+  }
   const send = () => {
-    if (!text.trim() || !hub.send({ t: 'task.send', id: task.id, prompt: text })) return
+    const sent = images.map(({ name, data }) => ({ name, data }))
+    if ((!text.trim() && !sent.length) || !hub.send({ t: 'task.send', id: task.id, prompt: text, images: sent })) return
     mic.cancel()
     setText('')
+    setImages([])
+    setNote('')
   }
   return (
     <form
-      className={s.composer}
+      className={dropping ? `${s.composer} ${s.dropping}` : s.composer}
+      onDragOver={e => {
+        if (!e.dataTransfer.types.includes('Files')) return
+        e.preventDefault()
+        setDropping(true)
+      }}
+      onDragLeave={e => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false)
+      }}
+      onDrop={e => {
+        e.preventDefault()
+        setDropping(false)
+        attach(e.dataTransfer.files)
+      }}
       onSubmit={e => {
         e.preventDefault()
         if (running) hub.send({ t: 'task.stop', id: task.id })
         else send()
       }}
     >
+      {images.length > 0 && (
+        <div className={s.images}>
+          {images.map((image, i) => (
+            <button
+              key={image.url}
+              type="button"
+              className={s.image}
+              aria-label={`Remove ${image.name}`}
+              title={`Remove ${image.name}`}
+              onClick={() => setImages(list => list.filter((_, j) => j !== i))}
+            >
+              <img src={image.url} alt={image.name} />
+              <X />
+            </button>
+          ))}
+        </div>
+      )}
       <textarea
         ref={field}
         value={text}
@@ -246,6 +304,11 @@ function Composer({ task }: { task: TaskState }) {
           mic.listening ? 'Listening…' : running ? 'Working… you can type the next message' : 'Ask for changes'
         }
         onChange={e => setText(e.target.value)}
+        onPaste={e => {
+          if (!e.clipboardData.files.length) return
+          e.preventDefault()
+          attach(e.clipboardData.files)
+        }}
         onKeyDown={e => {
           if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return
           e.preventDefault()
@@ -260,7 +323,7 @@ function Composer({ task }: { task: TaskState }) {
           onChange={(model, effort) => hub.send({ t: 'task.model', id: task.id, model, effort })}
         />
         <span className={s.hint} title={mic.error ? undefined : 'The model the last run used'}>
-          {mic.error || (typeof used === 'string' && used)}
+          {mic.error || note || (typeof used === 'string' && used)}
         </span>
         {mic.supported && (
           <button
