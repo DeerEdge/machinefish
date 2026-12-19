@@ -85,7 +85,7 @@ const tools = {
     "The models each online machine can run now, to pick a worker's: what each is best for, what it takes in, how it's paid for there (subscription, api or local), how much of its subscription's plan limits are used (where the machine knows) or of its provider's monthly budget is left in USD (where it's paid by API key and has one), its price in USD per million input and output tokens (null: unknown or free) and the efforts it takes, then the models each local server has. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
   ),
   start_worker: tool(
-    'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, on this machine and repo unless you name others; another machine asks the user first. Returns its id.',
+    'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, from the last commit on your branch (so commit what it needs first), on this machine and repo unless you name others; another machine asks the user first. Returns its id.',
     {
       prompt: { ...str, description: 'Everything the worker needs to know; it sees nothing else.' },
       machine: str,
@@ -187,7 +187,10 @@ async function startChild(
   const repo = String(args.repo ?? caller.repo)
   const what = `${fields.role === 'orchestrator' ? 'an' : 'a'} ${fields.role} in ${repo}`
   await hub.permit(caller, machineId, `Start ${what}: ${fields.prompt.split('\n')[0].slice(0, 200)}`)
+  // A chat's agents in its own repo build on what it has committed: its branch, not the checkout.
+  const own = hub.tasks.has(caller.id) && machineId === caller.machineId && repo === caller.repo
   const task = hub.start({
+    ref: own ? `machinefish/${caller.id}` : undefined,
     ...fields,
     machineId,
     repo,
