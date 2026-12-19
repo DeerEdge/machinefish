@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "electron src/main.ts --dev",
     "start": "electron src/main.ts",
-    "bundle": "esbuild src/main.ts --bundle --platform=node --format=esm --target=node24 --outfile=dist/main.js --external:electron --external:node-pty --external:bufferutil --external:utf-8-validate --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
+    "bundle": "esbuild main=src/main.ts agent=../agent/src/index.ts --bundle --platform=node --format=esm --target=node24 --outdir=dist --external:electron --external:node-pty --external:hyperdht --external:bufferutil --external:utf-8-validate --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
     "package": "pnpm -C ../web build && pnpm bundle && electron-builder",
     "typecheck": "tsc"
   },
@@ -21,6 +21,7 @@
     "typescript": "^7.1.2"
   },
   "dependencies": {
+    "hyperdht": "^6.37.0",
     "node-pty": "1.2.0-beta.19"
   },
   "build": {

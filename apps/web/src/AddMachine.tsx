@@ -1,4 +1,4 @@
-import type { Join, Settings } from '@machinefish/protocol'
+import type { Join, Peer, Settings } from '@machinefish/protocol'
 import { Plus } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -26,7 +26,94 @@ function Copyable({ text, token, shown }: { text: string; token: string; shown: 
   )
 }
 
-/** Connects another computer: let it reach this hub, then run the agent there with the hub's address and token. */
+/** Access codes: this hub makes them for other computers, and joins the hubs whose codes it's given. */
+function Pairing() {
+  const [code, setCode] = useState<{ code: string; expires: number }>()
+  const [lists, setLists] = useState<{ peers: Peer[]; networks: Peer[] }>({ peers: [], networks: [] })
+  const [entered, setEntered] = useState('')
+  const [joining, setJoining] = useState<{ error?: string; busy?: true }>({})
+  useEffect(() => {
+    const off = hub.on(msg => {
+      if (msg.t === 'peers') setLists(msg)
+      else if (msg.t === 'code') setCode(msg)
+      else if (msg.t === 'network.join') {
+        setJoining({ error: msg.error })
+        if (!msg.error) setEntered('')
+      }
+    })
+    hub.send({ t: 'peers' })
+    return off
+  }, [])
+  const until = code && new Date(code.expires).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+
+  return (
+    <>
+      <h3>With an access code</h3>
+      <p className={d.muted}>
+        On a computer with the machinefish app, enter the code under Join a network. It works once, until it expires,
+        and connects the two computers directly, end-to-end encrypted, even on different networks.
+      </p>
+      {code && (
+        <>
+          <Copyable text={code.code} token="" shown />
+          <p className={d.muted}>Valid until {until}.</p>
+        </>
+      )}
+      <button type="button" className={s.action} onClick={() => hub.send({ t: 'code' })}>
+        Create an access code
+      </button>
+      {lists.peers.length > 0 && (
+        <ul className={s.peers}>
+          {lists.peers.map(p => (
+            <li key={p.key}>
+              <span>{p.name}</span>
+              <button type="button" onClick={() => hub.send({ t: 'peer', key: p.key })}>
+                Revoke
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <h3>Join a network</h3>
+      <p className={d.muted}>
+        Enter the access code another computer&apos;s machinefish made, to lend it this computer: it can run terminals
+        and agents here.
+      </p>
+      <form
+        className={s.join}
+        onSubmit={e => {
+          e.preventDefault()
+          setJoining({ busy: true })
+          hub.send({ t: 'network.join', code: entered, permission: 'share' })
+        }}
+      >
+        <input aria-label="Access code" placeholder="MF-…" value={entered} onChange={e => setEntered(e.target.value)} />
+        <button type="submit" className={d.primary} disabled={!entered.trim() || joining.busy}>
+          {joining.busy ? 'Joining…' : 'Join'}
+        </button>
+      </form>
+      {joining.error && <p className={s.error}>{joining.error}</p>}
+      {lists.networks.length > 0 && (
+        <ul className={s.peers}>
+          {lists.networks.map(n => (
+            <li key={n.key}>
+              <span>
+                {n.name}
+                {n.error && <span className={s.error}>{n.error}</span>}
+              </span>
+              <button type="button" onClick={() => hub.send({ t: 'network.leave', key: n.key })}>
+                Leave
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  )
+}
+
+/** Connects another computer: with an access code, or by running the agent there with this hub's address and token. */
 export function AddMachine({ className, settings }: { className?: string; settings: Settings }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [join, setJoin] = useState<Join>()
@@ -62,8 +149,13 @@ export function AddMachine({ className, settings }: { className?: string; settin
           <div className={d.form}>
             <h2>Add a machine</h2>
             <p className={d.muted}>
-              Run the machinefish agent on another Mac, Linux or Windows computer. It connects to this one, and its
-              terminals and agents show up here.
+              Connect another Mac, Linux or Windows computer: its terminals and agents show up here.
+            </p>
+            <Pairing />
+
+            <h3>Or run the agent from source</h3>
+            <p className={d.muted}>
+              On a computer without the app, run the machinefish agent, which connects to this one.
             </p>
 
             <h3>1. Let other computers connect</h3>

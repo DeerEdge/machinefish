@@ -24,11 +24,16 @@ if (app.isPackaged && process.platform !== 'win32') {
 }
 let agent: typeof import('../../agent/src/index.ts') | undefined
 if (!dev) {
-  // Packaged builds ship the UI as a resource; from source the hub finds apps/web/dist itself.
-  if (app.isPackaged) process.env.MACHINEFISH_UI_DIR ??= path.join(process.resourcesPath, 'ui')
+  // Packaged builds ship the UI as a resource and, beside this file, the agent the hub runs to share this computer
+  // with a network it joined; from source the hub finds both itself.
+  if (app.isPackaged) {
+    process.env.MACHINEFISH_UI_DIR ??= path.join(process.resourcesPath, 'ui')
+    process.env.MACHINEFISH_AGENT ??= path.join(import.meta.dirname, 'agent.js')
+  }
   await import('../../hub/src/index.ts')
-  // The hub has read it; terminals the agent opens must not inherit it, or a hub started there serves this UI.
+  // The hub has read them; terminals the agent opens must not inherit them, or a hub started there serves this UI.
   delete process.env.MACHINEFISH_UI_DIR
+  delete process.env.MACHINEFISH_AGENT
   agent = await import('../../agent/src/index.ts')
 }
 

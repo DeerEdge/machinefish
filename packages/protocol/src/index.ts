@@ -227,6 +227,14 @@ export type Folder = { path: string; dirs: string[]; git: boolean; empty?: boole
 /** What another computer needs to join: the token its agent sends, and this hub's port and IPv4 addresses. */
 export type Join = { token: string; port: number; addresses: string[] }
 
+/** What a computer that joined a hub with an access code may do there: view it (`read`), lend it this computer
+ * (`share`: the hub runs terminals and agents on it), or both. */
+export type Permission = 'read' | 'share' | 'both'
+export const PERMISSIONS: Record<Permission, string> = { read: 'Read', share: 'Share', both: 'Read & share' }
+/** A computer paired with this hub, or a hub this computer joined, by its public key (hex); `error`: why this
+ * computer can't reach that hub now. */
+export type Peer = { key: string; name: string; permission: Permission; error?: string }
+
 /** A run's event or end, numbered per task by its agent, which keeps it until the hub acknowledges it (`task.acked`)
  * and resends it on reconnecting, so the hub gets each at least once and in order. Partial replies, which the hub
  * doesn't keep, are neither numbered nor resent. */
@@ -344,6 +352,15 @@ export type ClientRequest =
   | { t: 'mcp.list' }
   | { t: 'settings'; settings: Settings }
   | { t: 'join' }
+  /** The computers paired with this hub and the hubs it joined; answered with `peers`. */
+  | { t: 'peers' }
+  /** A new access code, for one computer to join within 10 minutes; answered with `code`. */
+  | { t: 'code' }
+  /** Changes what a paired computer may do; no `permission` revokes it. */
+  | { t: 'peer'; key: string; permission?: Permission }
+  /** Joins the hub an access code is from; answered with `network.join`. */
+  | { t: 'network.join'; code: string; permission: Permission }
+  | { t: 'network.leave'; key: string }
   /** Checks a folder on a machine and lists its subfolders; answered with `folder` to this browser only. */
   | { t: 'folder'; machineId: string; path: string }
   /** An image a task's chat shows: a file in its worktree or images folder, or (`sent`) one the hub kept from a
@@ -362,6 +379,11 @@ export type ClientMessage =
   | { t: 'snapshot'; machines: MachineState[]; tasks: TaskState[]; requests: Handshake[]; settings: Settings }
   | { t: 'settings'; settings: Settings }
   | ({ t: 'join' } & Join)
+  | { t: 'peers'; peers: Peer[]; networks: Peer[] }
+  /** `expires`: in ms since the epoch. */
+  | { t: 'code'; code: string; expires: number }
+  /** `error`: why joining failed. */
+  | { t: 'network.join'; error?: string }
   | { t: 'tasks.removed'; ids: string[] }
   /** Something to tell the user that no chat can show, such as how closing a top-level task went. */
   | { t: 'notice'; text: string }

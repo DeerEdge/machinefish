@@ -28,6 +28,7 @@ import {
 } from '@machinefish/protocol'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
 import { type Hub, type StartFields, serveMcp } from './mcp.ts'
+import { claim, createCode, join, leave, lists, may, named, openP2p, peerKey, setPeer } from './p2p.ts'
 
 const HISTORY = 60
 const machines = new Map<string, MachineState>()
@@ -316,8 +317,10 @@ const joins = (req: IncomingMessage) => {
 }
 // The hub listens on IPv4 only, so this is the one loopback address a connection can come from.
 const local = (req: IncomingMessage) => req.socket.remoteAddress === '127.0.0.1'
-// Agents that joined from another computer, cut off when network mode is turned off.
+// Agents that joined from another computer with the token, cut off when network mode is turned off.
 const remote = new WeakSet<WebSocket>()
+// Agents of computers paired over the DHT, by the computer's key.
+const via = new WeakMap<WebSocket, string>()
 
 /** Lets an orchestrator act on another machine once the user allows it; its tool call waits until then. */
 function permit(caller: TaskState, to: string, action: string) {
@@ -353,8 +356,9 @@ function shareConfig(from: WebSocket) {
     union.skills = { ...c.skills, ...union.skills }
   }
   const text = JSON.stringify(union)
-  // Unchanged, only the reporting agent needs it (it may have just connected); changed, every agent does.
-  const targets = text === shared ? [from] : agentSockets.values()
+  // Unchanged, only the reporting agent needs it (it may have just connected); changed, every agent does. Plugins and
+  // skills run code and may be private, so a paired computer's agent neither gets nor adds to them.
+  const targets = text === shared ? [from] : [...agentSockets.values()].filter(a => !via.has(a))
   shared = text
   for (const ws of targets) json(ws, { t: 'config', config: union })
 }
@@ -436,7 +440,16 @@ agents.on('connection', ws => {
     // A long run's reports are acknowledged now and then, so the agent's outbox stays small.
     if (msg.seq && (msg.t === 'task.exit' || msg.seq % 100 === 0)) ack({ [task.id]: msg.seq })
   }
+  // A malformed message closes its agent's connection rather than stopping the hub.
   ws.on('message', (data, binary) => {
+    try {
+      onMessage(data, binary)
+    } catch (e) {
+      console.error('hub: dropped an agent after a bad message:', e)
+      ws.close()
+    }
+  })
+  function onMessage(data: RawData, binary: boolean) {
     if (binary) {
       const s = streamOf(data)
       if (s?.agent === ws) s.client.send(data)
@@ -445,12 +458,20 @@ agents.on('connection', ws => {
     const msg = parse(data) as AgentMessage | undefined
     if (!msg) return
     if (msg.t === 'hello') {
+      const id = msg.machine?.id
+      const key = via.get(ws)
+      // A name gets a machine's tasks and terminals, so a paired computer keeps the one it first used, which isn't
+      // already known here, and no other agent may take it.
+      const known = machines.has(id) || [...tasks.values()].some(t => t.machineId === id)
+      if (typeof id !== 'string' || (machine && machine.id !== id) || (key ? !claim(key, id, known) : named(id)))
+        return ws.close()
       const prev = machines.get(msg.machine.id)
       // History and the last sample outlive a reconnect, so charts don't restart from empty.
       machine = { cpu: [], mem: [], netRx: [], netTx: [], ...prev, ...msg.machine, online: true }
       machines.set(machine.id, machine)
       agentSockets.set(machine.id, ws)
-      json(ws, { t: 'settings', settings })
+      // They'd change the paired computer's own Claude Code setup.
+      if (!key) json(ws, { t: 'settings', settings })
       // What happened while it was away first: a run that ended meanwhile ends as it did.
       for (const report of msg.outbox ?? []) onReport(report)
       // Runs the agent no longer has (it restarted) will never finish, so stop showing them as running.
@@ -509,10 +530,11 @@ agents.on('connection', ws => {
       return
     } else if (msg.t === 'term.exit') {
       const s = streams.get(msg.stream)
+      if (s?.agent !== ws) return
       streams.delete(msg.stream)
-      if (s) json(s.client, msg)
-      return
+      return json(s.client, msg)
     } else if (msg.t === 'config') {
+      if (via.has(ws)) return
       // Agents are trusted but not their messages: a malformed one mustn't throw out of the handler and stop the hub.
       if (machine && Array.isArray(msg.config?.plugins) && msg.config.plugins.every(p => typeof p === 'string')) {
         configs.set(machine.id, msg.config)
@@ -532,7 +554,7 @@ agents.on('connection', ws => {
     } else if (msg.t === 'terminal.sessions') {
       if (machine) machine.sessions = msg.sessions
     } else if (msg.t === 'plugins.directory') {
-      if (!Array.isArray(msg.plugins)) return
+      if (!Array.isArray(msg.plugins) || via.has(ws)) return
       directory = msg.plugins
       for (const client of directoryRequests) json(client, msg)
       return directoryRequests.clear()
@@ -546,7 +568,7 @@ agents.on('connection', ws => {
       machine.stats = stats
     }
     if (machine) broadcast({ t: 'machine', machine })
-  })
+  }
   ws.on('close', () => {
     endStreams(s => s.agent === ws, 'client')
     for (const [id, w] of watches) if (w.agent === ws) watches.delete(id)
@@ -583,7 +605,20 @@ clients.on('connection', ws => {
         .filter(i => i.family === 'IPv4' && !i.internal)
         .map(i => i.address)
       json(ws, { t: 'join', token: joinToken, port: HUB_PORT, addresses })
-    } else if (msg.t === 'task.model') {
+    } else if (msg.t === 'peers') json(ws, { t: 'peers', ...lists() })
+    else if (msg.t === 'code')
+      createCode().then(
+        code => json(ws, { t: 'code', ...code }),
+        e => json(ws, { t: 'notice', text: `Couldn't create an access code: ${e.message}` }),
+      )
+    else if (msg.t === 'peer') setPeer(msg.key, msg.permission)
+    else if (msg.t === 'network.join')
+      join(String(msg.code), msg.permission).then(
+        error => json(ws, { t: 'network.join', error }),
+        e => json(ws, { t: 'network.join', error: e.message }),
+      )
+    else if (msg.t === 'network.leave') leave(msg.key)
+    else if (msg.t === 'task.model') {
       const task = tasks.get(msg.id)
       if (!task) return
       task.model = known(MODELS[task.cli ?? 'claude'], msg.model)
@@ -644,7 +679,7 @@ clients.on('connection', ws => {
         .then(() => writeFile(SETTINGS, JSON.stringify(settings)))
         .catch(e => console.error("couldn't save settings:", e))
       broadcast({ t: 'settings', settings })
-      for (const agent of agentSockets.values()) json(agent, { t: 'settings', settings })
+      for (const agent of agentSockets.values()) if (!via.has(agent)) json(agent, { t: 'settings', settings })
       sweeping()
     } else if (msg.t === 'plugin.install') {
       const { machineId, plugin, repo } = msg
@@ -754,13 +789,18 @@ const server = createServer(async (req, res) => {
 server.on('upgrade', (req, socket, head) => {
   const wss = { '/agent': agents, '/client': clients }[req.url ?? '']
   // Browsers always send Origin, so this stops any web page you visit from driving the hub (terminals, pushes).
-  // Agents aren't browsers and send none.
+  // Agents aren't browsers and send none, nor do a paired computer's connections, so a page can't use its tunnel
+  // (through DNS rebinding) either.
   const origin = req.headers.origin
-  if (!wss || (origin && URL.parse(origin)?.host !== req.headers.host)) return socket.destroy()
-  // Another computer may only join as an agent, and only with the token.
-  if (!local(req) && !(wss === agents && joins(req))) return socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n')
+  if (!wss || (origin && (peerKey(req) || URL.parse(origin)?.host !== req.headers.host))) return socket.destroy()
+  // Another computer may only join as an agent: with the token, or paired over the DHT with permission to share.
+  if (!local(req) && !(wss === agents && (joins(req) || may(req, 'share'))))
+    return socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n')
   wss.handleUpgrade(req, socket, head, ws => {
-    if (!local(req)) remote.add(ws)
+    ws.on('error', () => {}) // a bad frame closes that connection; it mustn't stop the hub
+    const key = peerKey(req)
+    if (key) via.set(ws, key)
+    else if (!local(req)) remote.add(ws)
     wss.emit('connection', ws, req)
   })
 })
@@ -771,4 +811,5 @@ function listen() {
   server.close()
   server.listen(HUB_PORT, host, () => console.log(`hub listening on ${host}:${HUB_PORT}`))
 }
+await openP2p(DATA, server, () => broadcast({ t: 'peers', ...lists() }))
 listen()

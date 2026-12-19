@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@machinefish/protocol": "workspace:*",
+    "hyperdht": "^6.37.0",
     "ws": "^8.23.3"
   }
 }
