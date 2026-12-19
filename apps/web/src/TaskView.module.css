@@ -49,3 +49,33 @@
   color: var(--danger);
   font-size: var(--text-sm);
 }
+
+.actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.actions button[aria-pressed="true"] {
+  background: var(--hover);
+}
+
+.pr {
+  align-self: flex-start;
+}
+
+.diff {
+  margin: 0;
+  font: var(--text-sm) / 1.5 var(--font-mono);
+}
+
+.added {
+  color: var(--success);
+}
+
+.removed {
+  color: var(--danger);
+}
+
+.hunk {
+  color: var(--info);
+}

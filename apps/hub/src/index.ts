@@ -18,6 +18,8 @@ const streams = new Map<number, { client: WebSocket; agent: WebSocket }>()
 let nextStream = 1
 const tasks = new Map<string, TaskState>()
 const MAX_EVENTS = 2000
+// Diffs can be large, so each goes only to the browser that asked for it.
+const diffRequests = new Map<string, WebSocket>()
 
 const agents = new WebSocketServer({ noServer: true })
 const clients = new WebSocketServer({ noServer: true })
@@ -57,6 +59,11 @@ agents.on('connection', ws => {
       if (!task || task.machineId !== machine?.id) return
       task.events = [...task.events, msg.event].slice(-MAX_EVENTS)
       return broadcast(msg)
+    } else if (msg.t === 'task.diff') {
+      const client = diffRequests.get(msg.id)
+      diffRequests.delete(msg.id)
+      if (client && tasks.get(msg.id)?.machineId === machine?.id) json(client, msg)
+      return
     } else if (msg.t === 'task.exit') {
       const task = tasks.get(msg.id)
       if (!task || task.machineId !== machine?.id) return
@@ -99,6 +106,14 @@ clients.on('connection', ws => {
       tasks.set(task.id, { ...task, events: [] })
       json(agent, { t: 'task.start', task })
       broadcast({ t: 'task', task })
+    } else if (msg.t === 'task.diff' || msg.t === 'task.pr') {
+      const task = tasks.get(msg.id)
+      const agent = task && agentSockets.get(task.machineId)
+      if (!agent) return
+      if (msg.t === 'task.diff') {
+        diffRequests.set(msg.id, ws)
+        json(agent, msg)
+      } else if (task.status !== 'running') json(agent, { t: 'task.pr', task: taskOnly(task) })
     } else if (msg.t === 'term.open') {
       const agent = agentSockets.get(msg.machineId)
       if (!agent) return

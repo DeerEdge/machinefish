@@ -64,7 +64,7 @@ export function App() {
       />
       <main className={s.main}>
         {task ? (
-          <TaskView task={task} />
+          <TaskView key={task.id} task={task} />
         ) : terminal ? (
           <Terminal key={terminal} machineId={terminal} />
         ) : (
