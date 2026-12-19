@@ -3,13 +3,19 @@ import d from './Dialog.module.css'
 import s from './UpdateNotice.module.css'
 
 type Update = { version: string; current: string; page: string; staged?: boolean }
-type Busy = { runs: number }
+type Busy = { runs: number; terminals: string[] }
 const HOUR = 3_600_000
 const SKIPPED = 'machinefish.skippedUpdate'
 
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
-/** "2 agents are running", or '' when none is. */
-const running = ({ runs }: Busy) => (runs ? `${count(runs, 'agent')} ${runs > 1 ? 'are' : 'is'} running` : '')
+/** "2 agents and 1 terminal (claude) are running", or '' when nothing is. */
+function running({ runs, terminals }: Busy) {
+  const parts = [
+    runs > 0 && count(runs, 'agent'),
+    terminals.length > 0 && `${count(terminals.length, 'terminal')} (${[...new Set(terminals)].join(', ')})`,
+  ].filter(Boolean)
+  return parts.length ? `${parts.join(' and ')} ${runs + terminals.length > 1 ? 'are' : 'is'} running` : ''
+}
 
 /** A card at the top right when a newer release is out (desktop app only). */
 export function UpdateNotice() {
@@ -62,8 +68,8 @@ export function UpdateNotice() {
         <strong>machinefish {update.version} is ready</strong>
         <p>
           {what
-            ? `${what}. The app restarts into the update once they've finished; Restart now stops them. Terminals come back.`
-            : 'No agent is running, so the app restarts into the update shortly. Terminals come back.'}
+            ? `${what}. The app restarts into the update once everything has finished; Restart now stops it all.`
+            : 'Nothing is running, so the app restarts into the update shortly. Terminals come back.'}
         </p>
         <footer>
           <button
@@ -84,7 +90,7 @@ export function UpdateNotice() {
     <aside className={s.notice} aria-live="polite">
       <strong>machinefish {update.version} is available</strong>
       <p>
-        You have {update.current}. The app restarts into it once no agent is running; terminals come back.{' '}
+        You have {update.current}. The app restarts into it once no agent or terminal is running.{' '}
         <button type="button" className={s.link} onClick={() => window.machinefish?.openIn(update.page)}>
           What's new
         </button>

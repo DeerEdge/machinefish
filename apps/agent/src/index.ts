@@ -118,9 +118,17 @@ async function persist() {
   setTimeout(persist, SAVE_MS)
 }
 
-/** What restarting would interrupt: runs in progress (terminals come back). The desktop app asks this before it
- * restarts for an update. */
-export const busy = () => ({ runs: children.size })
+/** What restarting would interrupt: runs in progress, and the terminals whose foreground process isn't their shell
+ * (`vim`, a dev server, a working `claude`; Windows reports the shell). Terminals come back, and an idle Claude
+ * session resumes, so those don't count. The desktop app asks this before it restarts for an update. */
+export const busy = () => ({
+  runs: children.size,
+  terminals: [...shells]
+    .filter(
+      ([key, s]) => s.pty.process !== path.basename(SHELL) && sessions.find(t => t.key === key)?.status !== 'idle',
+    )
+    .map(([, s]) => s.pty.process),
+})
 function detach(stream: number) {
   const shell = streamShells.get(stream)
   streamShells.delete(stream)

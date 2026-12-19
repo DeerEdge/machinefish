@@ -110,14 +110,15 @@ app.on('will-quit', () => {
     console.error('update:', e)
   }
 })
-// A restart stops every run (terminals come back), so it waits until none has run for a while, telling the UI how many.
+// A restart stops every run and busy terminal (terminals come back), so it waits until nothing has run for a while,
+// telling the UI what's busy.
 const IDLE_MS = 30_000
 function restartWhenIdle() {
   let idleSince = Date.now()
   const tick = () => {
-    const busy = agent?.busy() ?? { runs: 0 }
+    const busy = agent?.busy() ?? { runs: 0, terminals: [] }
     for (const win of BrowserWindow.getAllWindows()) win.webContents.send('update.busy', busy)
-    if (busy.runs) idleSince = Date.now()
+    if (busy.runs || busy.terminals.length) idleSince = Date.now()
     else if (Date.now() - idleSince >= IDLE_MS) {
       clearInterval(timer)
       restart()

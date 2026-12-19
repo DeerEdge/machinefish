@@ -23,7 +23,7 @@ declare global {
       /** Restarts into the downloaded update now, stopping whatever runs. */
       restartUpdate(): Promise<void>
       /** What a restart would stop, every few seconds once an update is downloaded; returns an unsubscribe. */
-      onUpdateBusy(listener: (busy: { runs: number }) => void): () => void
+      onUpdateBusy(listener: (busy: { runs: number; terminals: string[] }) => void): () => void
     }
   }
 }
