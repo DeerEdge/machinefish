@@ -1,0 +1,25 @@
+.logo {
+  height: var(--logo-size);
+  width: auto;
+}
+.o {
+  fill: var(--fish-outline);
+}
+.d {
+  fill: var(--fish-shade);
+}
+.b {
+  fill: var(--fish-body);
+}
+.h {
+  fill: var(--fish-light);
+}
+.l {
+  fill: var(--fish-belly);
+}
+.f {
+  fill: var(--fish-fin);
+}
+.w {
+  fill: var(--fish-eye);
+}

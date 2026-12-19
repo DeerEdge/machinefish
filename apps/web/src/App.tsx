@@ -2,6 +2,7 @@ import { Bell, SunMoon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import s from './App.module.css'
 import { Blocks } from './Blocks'
+import { Logo } from './Logo'
 import { Machines } from './Machines'
 import { NewTask } from './NewTask'
 import { Sidebar } from './Sidebar'
@@ -32,7 +33,10 @@ export function App() {
   return (
     <div className={s.app}>
       <header className={s.header}>
-        <span className={s.brand}>machinefish</span>
+        <span className={s.brand}>
+          <Logo />
+          machinefish
+        </span>
         <div className={s.views}>
           {views.map(v => (
             <button type="button" key={v} aria-pressed={v === view} onClick={() => setView(v)}>
