@@ -78,7 +78,8 @@ for (const id of await readdir(TASKS).catch(() => [])) {
   }
 }
 
-// Retention: finished tasks whose chat has been idle longer than retentionDays are deleted, checked every few hours.
+// Retention: finished tasks whose chat has been idle longer than retentionDays are closed, checked every few hours
+// and whenever a machine connects; a machine's tasks wait for it, so it can clean up their worktrees.
 const SETTINGS = path.join(DATA, 'settings.json')
 let settings: Settings = await readFile(SETTINGS, 'utf8')
   .then(JSON.parse)
@@ -86,20 +87,16 @@ let settings: Settings = await readFile(SETTINGS, 'utf8')
 async function sweep() {
   if (!settings.retentionDays) return
   const cutoff = Date.now() - settings.retentionDays * 86_400_000
-  const ids: string[] = []
+  const old: TaskState[] = []
   for (const task of tasks.values()) {
-    if (task.status === 'running') continue
+    if (task.status === 'running' || !agentSockets.has(task.machineId)) continue
     const dir = path.join(TASKS, task.id)
     const idle = await stat(path.join(dir, 'events.jsonl')).catch(() => stat(path.join(dir, 'task.json')))
-    if (idle.mtimeMs > cutoff) continue
-    await rm(dir, { recursive: true, force: true })
-    tasks.delete(task.id)
-    ids.push(task.id)
+    if (idle.mtimeMs <= cutoff) old.push(task)
   }
-  if (ids.length) broadcast({ t: 'tasks.removed', ids })
+  forget(old.filter(t => tasks.has(t.id)))
 }
 const sweeping = () => sweep().catch(e => console.error('retention:', e))
-sweeping()
 setInterval(sweeping, 6 * 3_600_000)
 
 /** Saves and broadcasts a new or changed task. */
@@ -320,6 +317,7 @@ agents.on('connection', ws => {
           task.status = 'failed'
           taskChanged(task)
         }
+      sweeping()
     } else if (msg.t === 'task.event') {
       const task = tasks.get(msg.id)
       if (!task || task.machineId !== machine?.id) return
