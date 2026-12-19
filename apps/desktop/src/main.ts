@@ -1,8 +1,15 @@
+import { HUB_PORT } from '@fleet/protocol'
 import { app, BrowserWindow, shell } from 'electron'
 
-// The Vite dev server for now (hot reload); packaged builds will load the UI from the local hub.
-const UI_URL = process.env.FLEET_UI ?? 'http://127.0.0.1:5173'
 const mac = process.platform === 'darwin'
+// `pnpm dev` runs the hub, agent and Vite dev server itself, so --dev only opens a window on Vite (hot reload).
+// Otherwise the app is standalone: it runs the hub and this machine's agent, and the hub serves the built UI.
+const dev = process.argv.includes('--dev')
+const UI_URL = dev ? 'http://127.0.0.1:5173' : `http://127.0.0.1:${HUB_PORT}`
+if (!dev) {
+  await import('../../hub/src/index.ts')
+  await import('../../agent/src/index.ts')
+}
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -24,7 +31,7 @@ function createWindow() {
   })
   // The UI leaves room for the macOS traffic lights and makes its header draggable.
   const load = () => win.loadURL(mac ? `${UI_URL}/?titlebar=inset` : UI_URL)
-  // `pnpm dev` starts the UI server alongside this window, so it may not be listening yet.
+  // The UI server starts alongside this window, so it may not be listening yet.
   // -3 is an aborted navigation (e.g. one blocked above), which must not trigger a reload.
   win.webContents.on('did-fail-load', (_e, code, _desc, _url, mainFrame) => {
     if (mainFrame && code !== -3) setTimeout(load, 500)

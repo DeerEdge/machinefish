@@ -4,6 +4,7 @@
   "scripts": {
     "dev": "pnpm -r --parallel dev",
     "build": "pnpm -C apps/web build",
+    "start": "pnpm build && pnpm -C apps/desktop start",
     "typecheck": "pnpm -r typecheck",
     "lint": "biome check",
     "format": "biome check --write"
