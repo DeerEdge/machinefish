@@ -1,5 +1,5 @@
 import { SunMoon } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Agents } from './Agents'
 import s from './App.module.css'
 import { Blocks } from './Blocks'
@@ -23,9 +23,26 @@ function initialTheme(): Theme {
 export function App() {
   const [view, setView] = useState<(typeof views)[number]>('Workspace')
   const [theme, setTheme] = useState(initialTheme)
-  const { machines, tasks, requests } = useMachinefish()
+  const { machines, tasks, requests, loaded } = useMachinefish()
   const layout = useLayout()
   const focused = layout.columns.flatMap(c => c.blocks).find(b => b.id === layout.focused)
+
+  // The hub names a task only when it broadcasts it, so open the first new top-level task after starting one.
+  const known = useRef<Set<string>>(undefined)
+  const started = tasks.find(t => known.current && !t.parentId && !known.current.has(t.id))
+  useEffect(() => {
+    if (!started) return
+    known.current = undefined
+    layout.open('task', started.id)
+  }, [started, layout.open])
+
+  // Blocks of tasks the hub no longer has (it restarted) would only hold space.
+  const gone = loaded
+    ? layout.columns.flatMap(c => c.blocks).filter(b => b.kind === 'task' && !tasks.some(t => t.id === b.target))
+    : []
+  useEffect(() => {
+    for (const b of gone) layout.close(b.id)
+  }, [gone, layout.close])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -48,7 +65,7 @@ export function App() {
         </div>
         <span className={s.spacer} />
         <NeedsYou requests={requests} tasks={tasks} />
-        <NewTask machines={machines} />
+        <NewTask machines={machines} onStart={() => (known.current = new Set(tasks.map(t => t.id)))} />
         <button type="button" aria-label="Toggle theme" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
           <SunMoon />
         </button>

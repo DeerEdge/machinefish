@@ -152,6 +152,12 @@ agents.on('connection', ws => {
       machine = { cpu: [], mem: [], netRx: [], netTx: [], ...prev, ...msg.machine, online: true }
       machines.set(machine.id, machine)
       agentSockets.set(machine.id, ws)
+      // Runs the agent no longer has (it restarted) will never finish, so stop showing them as running.
+      for (const task of tasks.values())
+        if (task.machineId === machine.id && task.status === 'running' && !msg.running.includes(task.id)) {
+          task.status = 'failed'
+          broadcast({ t: 'task', task: taskOnly(task) })
+        }
     } else if (msg.t === 'task.event') {
       const task = tasks.get(msg.id)
       if (!task || task.machineId !== machine?.id) return
