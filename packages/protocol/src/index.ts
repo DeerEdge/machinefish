@@ -35,6 +35,8 @@ export type MachineState = MachineInfo & {
   netRx: number[]
   netTx: number[]
   stats?: Stats
+  /** User-scope marketplace plugin ids (`name@marketplace`) from the machine's last config. */
+  plugins?: string[]
 }
 
 export type Size = { cols: number; rows: number }
@@ -79,6 +81,10 @@ export type AgentMessage =
   | { t: 'task.exit'; id: string; ok: boolean }
   | { t: 'task.diff'; id: string; diff: string; error?: string }
   | { t: 'config'; config: Config }
+  | ({ t: 'plugin.result' } & PluginInstall & { error?: string })
+
+/** A plugin to install: user scope, or project scope in `repo` (a folder on that machine) when set. */
+export type PluginInstall = { plugin: string; repo?: string }
 
 /** Hub → agent. Stream ids are assigned by the hub and unique across machines. */
 export type HubMessage =
@@ -96,6 +102,7 @@ export type HubMessage =
   | { t: 'task.stop'; id: string }
   /** Everything any machine has; agents add what they lack. */
   | { t: 'config'; config: Config }
+  | ({ t: 'plugin.install' } & PluginInstall)
 
 /** Browser → hub. */
 export type ClientRequest =
@@ -110,6 +117,8 @@ export type ClientRequest =
   | { t: 'task.pr'; id: string }
   | { t: 'task.send'; id: string; prompt: string }
   | { t: 'task.stop'; id: string }
+  /** On `machineId`, or on every online machine when unset; `repo` needs a machine. */
+  | ({ t: 'plugin.install'; machineId?: string } & PluginInstall)
 
 /** Hub → browser. */
 export type ClientMessage =
@@ -122,6 +131,11 @@ export type ClientMessage =
   | { t: 'task'; task: Task }
   | { t: 'task.event'; id: string; event: TaskEvent }
   | { t: 'task.diff'; id: string; diff: string; error?: string }
+  /** One machine finished (or couldn't start) an install. */
+  | ({ t: 'plugin.result'; machineId: string } & PluginInstall & { error?: string })
+
+/** `name@marketplace`: letters, digits, `.`, `_`, `-`, never starting with `-`, so it can't pass as a flag. */
+export const PLUGIN_ID = /^[\w.][\w.-]*@[\w.][\w.-]*$/
 
 // MACHINEFISH_PORT lets a second instance (a dev build next to the app) run beside the first.
 export const HUB_PORT = Number(globalThis.process?.env.MACHINEFISH_PORT) || 7070
