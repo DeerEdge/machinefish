@@ -133,6 +133,12 @@ function transcript(events: TaskEvent[]) {
       else if (e.type === 'closed') out.push({ kind: 'note', key, text: String(e.text) })
       // One key for all of a reply's partials, so each just updates the row.
       else if (e.type === 'partial' && e.text) out.push({ kind: 'text', key: 'partial', text: String(e.text) })
+      // The hub's: the reply so far when its run ended.
+      else if (e.interrupted)
+        out.push(
+          { kind: 'text', key, text: String(contentOf(e)[0]?.text) },
+          { kind: 'note', key: `${key}stopped`, text: '(stopped)' },
+        )
       else if (e.type === 'result') {
         // Codex reports neither turns nor cost.
         const turns = typeof e.num_turns === 'number' ? ` · ${e.num_turns} turns` : ''

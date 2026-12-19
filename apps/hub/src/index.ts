@@ -121,6 +121,18 @@ function addEvent(task: TaskState, received: TaskEvent) {
   persist(() => appendFile(path.join(TASKS, task.id, 'events.jsonl'), `${JSON.stringify(event)}\n`))
   broadcast({ t: 'task.event', id: task.id, event })
 }
+// The reply each run is writing, until the complete message arrives: a run ending first keeps it as far as it got.
+const partials = new Map<string, string>()
+function runEnded(task: TaskState, ok: boolean) {
+  const text = partials.get(task.id)
+  partials.delete(task.id)
+  if (text) {
+    const message = { role: 'assistant', content: [{ type: 'text', text }] }
+    addEvent(task, { type: 'assistant', message, interrupted: true, uuid: crypto.randomUUID() })
+  }
+  task.status = ok ? 'done' : 'failed'
+  taskChanged(task)
+}
 // The agent's stream has only Claude's side of the conversation.
 const addPrompt = (task: TaskState, text: string) => addEvent(task, { type: 'prompt', text, uuid: crypto.randomUUID() })
 // These reach the CLI's command line, so only known values pass; anything else means the default.
@@ -325,20 +337,20 @@ agents.on('connection', ws => {
       json(ws, { t: 'settings', settings })
       // Runs the agent no longer has (it restarted) will never finish, so stop showing them as running.
       for (const task of tasks.values())
-        if (task.machineId === machine.id && task.status === 'running' && !msg.running.includes(task.id)) {
-          task.status = 'failed'
-          taskChanged(task)
-        }
+        if (task.machineId === machine.id && task.status === 'running' && !msg.running.includes(task.id))
+          runEnded(task, false)
       sweeping()
     } else if (msg.t === 'task.event') {
       const task = tasks.get(msg.id)
       if (!task || task.machineId !== machine?.id) return
-      // The reply so far, which the complete message supersedes: relayed, never kept. One arriving after its run
-      // ended would linger, so it's dropped.
+      // The reply so far, which the complete message supersedes: relayed, and kept only if the run ends first. One
+      // arriving after its run ended would linger, so it's dropped.
       if (msg.event.type === 'partial') {
-        if (task.status === 'running') broadcast({ t: 'task.event', id: task.id, event: msg.event })
-        return
+        if (task.status !== 'running') return
+        if (msg.event.text) partials.set(task.id, String(msg.event.text))
+        return broadcast({ t: 'task.event', id: task.id, event: msg.event })
       }
+      if (msg.event.type === 'assistant') partials.delete(task.id)
       return addEvent(task, msg.event)
     } else if (msg.t === 'task.diff') {
       const client = diffRequests.get(msg.id)
@@ -348,8 +360,7 @@ agents.on('connection', ws => {
     } else if (msg.t === 'task.exit') {
       const task = tasks.get(msg.id)
       if (!task || task.machineId !== machine?.id) return
-      task.status = msg.ok ? 'done' : 'failed'
-      return taskChanged(task)
+      return runEnded(task, msg.ok)
     } else if (msg.t === 'task.closed') {
       const task = closing.get(msg.id)
       if (!task || task.machineId !== machine?.id) return
