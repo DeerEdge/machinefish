@@ -15,6 +15,7 @@ import {
   unframe,
 } from '@machinefish/protocol'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
+import { type Hub, serveMcp } from './mcp.ts'
 
 const HISTORY = 60
 const machines = new Map<string, MachineState>()
@@ -41,6 +42,43 @@ function addEvent(task: TaskState, event: TaskEvent) {
 }
 // The agent's stream has only Claude's side of the conversation.
 const addPrompt = (task: TaskState, text: string) => addEvent(task, { type: 'prompt', text, uuid: crypto.randomUUID() })
+// An orchestrator's key to the hub's MCP tools, naming it; it goes only to its agent, never to browsers.
+const tokens = new Map<string, string>()
+const tokenOf = (id: string) => [...tokens].find(([, task]) => task === id)?.[0]
+
+/** Starts an agent run: an orchestrator, or a worker when it has a parent. */
+function startTask(fields: Pick<Task, 'machineId' | 'repo' | 'prompt' | 'parentId'>) {
+  const agent = agentSockets.get(fields.machineId)
+  if (!agent || (fields.parentId && !tasks.has(fields.parentId))) return
+  const role: Role = fields.parentId ? 'worker' : 'orchestrator'
+  const task: Task = { ...fields, role, id: crypto.randomUUID().slice(0, 8), status: 'running' }
+  const state = { ...task, events: [] }
+  tasks.set(task.id, state)
+  if (role === 'orchestrator') tokens.set(crypto.randomUUID(), task.id)
+  json(agent, { t: 'task.start', task, token: tokenOf(task.id) })
+  broadcast({ t: 'task', task })
+  addPrompt(state, task.prompt)
+  return task
+}
+
+/** Resumes a finished run with a follow-up; false while it runs or when its machine is offline. */
+function sendPrompt(task: TaskState, prompt: string) {
+  const agent = agentSockets.get(task.machineId)
+  if (!agent || task.status === 'running') return false
+  task.status = 'running'
+  broadcast({ t: 'task', task: taskOnly(task) })
+  addPrompt(task, prompt)
+  json(agent, { t: 'task.send', task: taskOnly(task), prompt, token: tokenOf(task.id) })
+  return true
+}
+
+function stopTask(task: TaskState) {
+  const agent = agentSockets.get(task.machineId)
+  if (agent && task.status === 'running') json(agent, { t: 'task.stop', id: task.id })
+}
+
+const hub: Hub = { machines, tasks, start: startTask, send: sendPrompt, stop: stopTask }
+
 const streamOf = (data: RawData) => streams.get(unframe(data as Buffer).stream)
 
 function endStreams(match: (s: { client: WebSocket; agent: WebSocket }) => boolean, notify: 'client' | 'agent') {
@@ -115,16 +153,8 @@ clients.on('connection', ws => {
     }
     const msg = JSON.parse(String(data)) as ClientRequest
     if (msg.t === 'task.start') {
-      const agent = agentSockets.get(msg.machineId)
-      if (!agent || (msg.parentId && !tasks.has(msg.parentId))) return
-      const { t, ...fields } = msg
-      const role: Role = msg.parentId ? 'worker' : 'orchestrator'
-      const task: Task = { ...fields, role, id: crypto.randomUUID().slice(0, 8), status: 'running' }
-      const state = { ...task, events: [] }
-      tasks.set(task.id, state)
-      json(agent, { t: 'task.start', task })
-      broadcast({ t: 'task', task })
-      addPrompt(state, task.prompt)
+      const { machineId, repo, prompt, parentId } = msg
+      startTask({ machineId, repo, prompt, parentId })
     } else if (msg.t === 'task.diff' || msg.t === 'task.pr' || msg.t === 'task.send' || msg.t === 'task.stop') {
       const task = tasks.get(msg.id)
       const agent = task && agentSockets.get(task.machineId)
@@ -132,16 +162,9 @@ clients.on('connection', ws => {
       if (msg.t === 'task.diff') {
         diffRequests.set(msg.id, ws)
         json(agent, msg)
-      } else if (msg.t === 'task.stop') {
-        if (task.status === 'running') json(agent, msg)
-      } else if (task.status === 'running') return
-      else if (msg.t === 'task.pr') json(agent, { t: 'task.pr', task: taskOnly(task) })
-      else {
-        task.status = 'running'
-        broadcast({ t: 'task', task: taskOnly(task) })
-        addPrompt(task, msg.prompt)
-        json(agent, msg)
-      }
+      } else if (msg.t === 'task.stop') stopTask(task)
+      else if (msg.t === 'task.send') sendPrompt(task, msg.prompt)
+      else if (task.status !== 'running') json(agent, { t: 'task.pr', task: taskOnly(task) })
     } else if (msg.t === 'term.open') {
       const agent = agentSockets.get(msg.machineId)
       if (!agent) return
@@ -171,6 +194,10 @@ const types: Record<string, string> = {
 }
 
 const server = createServer(async (req, res) => {
+  if (req.url === '/mcp') {
+    const caller = tasks.get(tokens.get(req.headers.authorization?.replace(/^Bearer /, '') ?? '') ?? '')
+    return caller && req.method === 'POST' ? serveMcp(hub, caller, req, res) : res.writeHead(401).end()
+  }
   const file = path.join(UI_DIR, path.normalize(new URL(req.url ?? '/', 'http://hub').pathname))
   // Anything that isn't a file inside the UI (including `..` escapes) gets the app shell.
   const target = file.startsWith(UI_DIR + path.sep) && path.extname(file) ? file : path.join(UI_DIR, 'index.html')

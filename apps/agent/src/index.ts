@@ -253,6 +253,32 @@ async function openPr(task: Task) {
   }
 }
 
+const MCP_URL = HUB_URL.replace(/^ws/, 'http').replace(/\/agent$/, '/mcp')
+const ORCHESTRATOR = `You are a machinefish orchestrator. Plan the work, then delegate independent parts to worker \
+agents with the machinefish tools: start_worker runs each in parallel in its own git worktree and branch, on this \
+machine or another one; use wait, read and send to follow up. Workers commit to their branches, so you can merge \
+them (git merge machinefish/<id>) into yours. Do small things yourself, review what workers return, and finish \
+with a summary.`
+const WORKER = `You are a machinefish worker: an orchestrator gave you this task and sees only your final \
+message. Work in your worktree, commit your changes to your branch with a clear message, and end with a short \
+summary of what you did and anything left undone.`
+
+/** Tells a run its role; orchestrators also get the hub's tools, under their own token. */
+function roleArgs(task: Task, token?: string) {
+  if (task.role !== 'orchestrator' || !token)
+    return ['--append-system-prompt', WORKER, '--allowedTools', 'Bash(git add:*)', 'Bash(git commit:*)']
+  const servers = { machinefish: { type: 'http', url: MCP_URL, headers: { Authorization: `Bearer ${token}` } } }
+  return [
+    '--append-system-prompt',
+    ORCHESTRATOR,
+    '--mcp-config',
+    JSON.stringify({ mcpServers: servers }),
+    '--allowedTools',
+    'mcp__machinefish',
+    'Bash(git merge:*)',
+  ]
+}
+
 const fail = (id: string, message: string) => {
   report(id, { type: 'error', message })
   send({ t: 'task.exit', id, ok: false })
@@ -286,7 +312,7 @@ function claude(id: string, args: string[]) {
   })
 }
 
-async function runTask(task: Task) {
+async function runTask(task: Task, token?: string) {
   const dir = path.join(WORKTREES, task.id)
   try {
     const repo = expandHome(task.repo)
@@ -298,15 +324,15 @@ async function runTask(task: Task) {
   } catch (e) {
     return fail(task.id, errorText(e))
   }
-  claude(task.id, ['-p', task.prompt])
+  claude(task.id, ['-p', task.prompt, ...roleArgs(task, token)])
 }
 
-async function continueTask(id: string, prompt: string) {
+async function continueTask(task: Task, prompt: string, token?: string) {
   try {
-    const session = await run('git', ['config', sessionKey(id)], path.join(WORKTREES, id))
-    claude(id, ['-p', prompt, '--resume', session])
+    const session = await run('git', ['config', sessionKey(task.id)], path.join(WORKTREES, task.id))
+    claude(task.id, ['-p', prompt, '--resume', session, ...roleArgs(task, token)])
   } catch (e) {
-    fail(id, errorText(e))
+    fail(task.id, errorText(e))
   }
 }
 
@@ -325,8 +351,8 @@ function connect(attempt = 0) {
       return terminals.get(stream)?.write(Buffer.from(bytes))
     }
     const msg = JSON.parse(String(data)) as HubMessage
-    if (msg.t === 'task.start') runTask(msg.task)
-    else if (msg.t === 'task.send') continueTask(msg.id, msg.prompt)
+    if (msg.t === 'task.start') runTask(msg.task, msg.token)
+    else if (msg.t === 'task.send') continueTask(msg.task, msg.prompt, msg.token)
     else if (msg.t === 'task.stop') children.get(msg.id)?.kill()
     else if (msg.t === 'task.pr') openPr(msg.task)
     else if (msg.t === 'task.diff')

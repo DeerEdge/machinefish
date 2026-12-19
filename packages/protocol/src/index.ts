@@ -72,10 +72,11 @@ export type HubMessage =
   | ({ t: 'term.open'; stream: number; cwd?: string } & Size)
   | ({ t: 'term.resize'; stream: number } & Size)
   | { t: 'term.close'; stream: number }
-  | { t: 'task.start'; task: Task }
+  /** `token` lets an orchestrator call the hub's MCP tools as itself. */
+  | { t: 'task.start'; task: Task; token?: string }
   | { t: 'task.diff'; id: string }
   | { t: 'task.pr'; task: Task }
-  | { t: 'task.send'; id: string; prompt: string }
+  | { t: 'task.send'; task: Task; prompt: string; token?: string }
   | { t: 'task.stop'; id: string }
 
 /** Browser → hub. */
