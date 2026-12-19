@@ -1,6 +1,7 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFile, chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
-import { homedir } from 'node:os'
+import { createServer, type IncomingMessage } from 'node:http'
+import { homedir, networkInterfaces } from 'node:os'
 import path from 'node:path'
 import {
   type AgentMessage,
@@ -186,6 +187,27 @@ const saveGrants = () => {
 }
 const requests = () => [...pending.values()].map(({ decide, ...r }) => r)
 
+// Other computers' agents join with this token. It's made once and, like grants, only the owner can read the file.
+const TOKEN = path.join(DATA, 'token')
+const joinToken = await readFile(TOKEN, 'utf8')
+  .then(token => token || Promise.reject(new Error('empty')))
+  .catch(async () => {
+    const token = randomBytes(32).toString('base64url')
+    await mkdir(DATA, { recursive: true })
+    await writeFile(TOKEN, token, { mode: 0o600 })
+    await chmod(TOKEN, 0o600)
+    return token
+  })
+const joins = (req: IncomingMessage) => {
+  const given = Buffer.from(req.headers.authorization?.replace(/^Bearer /, '') ?? '')
+  const want = Buffer.from(joinToken)
+  return given.length === want.length && timingSafeEqual(given, want)
+}
+// The hub listens on IPv4 only, so this is the one loopback address a connection can come from.
+const local = (req: IncomingMessage) => req.socket.remoteAddress === '127.0.0.1'
+// Agents that joined from another computer, cut off when network mode is turned off.
+const remote = new WeakSet<WebSocket>()
+
 /** Lets an orchestrator act on another machine once the user allows it; its tool call waits until then. */
 function permit(caller: TaskState, to: string, action: string) {
   const pair = `${caller.machineId}>${to}`
@@ -329,6 +351,12 @@ clients.on('connection', ws => {
     if (msg.t === 'task.start') {
       const { machineId, repo, prompt, parentId, cli } = msg
       startTask({ machineId, repo, prompt, parentId, cli })
+    } else if (msg.t === 'join') {
+      const addresses = Object.values(networkInterfaces())
+        .flatMap(list => list ?? [])
+        .filter(i => i.family === 'IPv4' && !i.internal)
+        .map(i => i.address)
+      json(ws, { t: 'join', token: joinToken, port: HUB_PORT, addresses })
     } else if (msg.t === 'request.answer') pending.get(msg.id)?.decide(msg.answer)
     else if (msg.t === 'task.diff' || msg.t === 'task.pr' || msg.t === 'task.send' || msg.t === 'task.stop') {
       const task = tasks.get(msg.id)
@@ -352,7 +380,7 @@ clients.on('connection', ws => {
       const agent = agentSockets.get(msg.machineId)
       if (agent) json(agent, { t: 'term.kill', key: msg.key })
     } else if (msg.t === 'settings') {
-      const { retentionDays, claudeCleanup } = msg.settings
+      const { retentionDays, claudeCleanup, network } = msg.settings
       const days =
         typeof retentionDays === 'number' &&
         Number.isInteger(retentionDays) &&
@@ -360,7 +388,12 @@ clients.on('connection', ws => {
         retentionDays <= 3650
           ? retentionDays
           : undefined
-      settings = { retentionDays: days, claudeCleanup: claudeCleanup === true }
+      const wasNetwork = !!settings.network
+      settings = { retentionDays: days, claudeCleanup: claudeCleanup === true, network: network === true }
+      if (settings.network !== wasNetwork) {
+        listen()
+        if (!settings.network) for (const agent of agents.clients) if (remote.has(agent)) agent.terminate()
+      }
       mkdir(path.dirname(SETTINGS), { recursive: true })
         .then(() => writeFile(SETTINGS, JSON.stringify(settings)))
         .catch(e => console.error("couldn't save settings:", e))
@@ -400,6 +433,8 @@ const types: Record<string, string> = {
 }
 
 const server = createServer(async (req, res) => {
+  // The network may only reach /agent (an upgrade, not handled here); the UI and /mcp stay on this computer.
+  if (!local(req)) return res.writeHead(403).end()
   if (req.url === '/mcp') {
     const caller = tasks.get(tokens.get(req.headers.authorization?.replace(/^Bearer /, '') ?? '') ?? '')
     return caller && req.method === 'POST' ? serveMcp(hub, caller, req, res) : res.writeHead(401).end()
@@ -420,8 +455,18 @@ server.on('upgrade', (req, socket, head) => {
   // Agents aren't browsers and send none.
   const origin = req.headers.origin
   if (!wss || (origin && URL.parse(origin)?.host !== req.headers.host)) return socket.destroy()
-  wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req))
+  // Another computer may only join as an agent, and only with the token.
+  if (!local(req) && !(wss === agents && joins(req))) return socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n')
+  wss.handleUpgrade(req, socket, head, ws => {
+    if (!local(req)) remote.add(ws)
+    wss.emit('connection', ws, req)
+  })
 })
 
-// Loopback only until machine auth lands; remote machines will connect over Tailscale with keys.
-server.listen(HUB_PORT, '127.0.0.1', () => console.log(`hub listening on 127.0.0.1:${HUB_PORT}`))
+// Loopback only unless the user turns on network mode. Closing only stops listening; open connections stay.
+function listen() {
+  const host = settings.network ? '0.0.0.0' : '127.0.0.1'
+  server.close()
+  server.listen(HUB_PORT, host, () => console.log(`hub listening on ${host}:${HUB_PORT}`))
+}
+listen()

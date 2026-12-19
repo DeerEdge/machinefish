@@ -8,7 +8,11 @@ export function Settings({ settings }: { settings: SettingsType }) {
     const days = Number(form.get('days'))
     hub.send({
       t: 'settings',
-      settings: { retentionDays: form.get('retain') ? days : undefined, claudeCleanup: !!form.get('claude') },
+      settings: {
+        ...settings,
+        retentionDays: form.get('retain') ? days : undefined,
+        claudeCleanup: !!form.get('claude'),
+      },
     })
   }
 

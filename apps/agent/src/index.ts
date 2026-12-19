@@ -613,7 +613,9 @@ async function installPlugin(plugin: string, repo?: string) {
 }
 
 function connect(attempt = 0) {
-  const ws = new WebSocket(HUB_URL)
+  // A hub on another computer lets the agent in only with its join token.
+  const token = process.env.MACHINEFISH_TOKEN
+  const ws = new WebSocket(HUB_URL, token ? { headers: { authorization: `Bearer ${token}` } } : {})
   hub = ws
 
   ws.on('open', () => {
@@ -688,7 +690,10 @@ function connect(attempt = 0) {
     else if (msg.t === 'term.kill') shells.get(msg.key)?.pty.kill()
     else detach(msg.stream)
   })
-  ws.on('error', () => {}) // reported via 'close'
+  // Logged once per outage; retries follow via 'close'.
+  ws.on('error', e => {
+    if (!attempt) console.error(`can't connect to ${HUB_URL}: ${e.message}`)
+  })
   ws.on('close', () => {
     for (const stream of [...streamShells.keys()]) detach(stream)
     // Exponential backoff with jitter so many agents don't reconnect in lockstep after a hub restart.

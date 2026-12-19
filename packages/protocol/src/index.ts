@@ -95,8 +95,12 @@ export type Answer = 'once' | 'always' | 'deny'
  * base64). */
 export type Config = { plugins: string[]; marketplaces: Record<string, string>; skills: Record<string, string> }
 
-/** `retentionDays`: delete finished chats idle that long; `claudeCleanup`: also set Claude Code's own on every machine. */
-export type Settings = { retentionDays?: number; claudeCleanup?: boolean }
+/** `retentionDays`: delete finished chats idle that long; `claudeCleanup`: also set Claude Code's own on every machine;
+ * `network`: accept agents from other computers (with the join token), not just this one. */
+export type Settings = { retentionDays?: number; claudeCleanup?: boolean; network?: boolean }
+
+/** What another computer needs to join: the token its agent sends, and this hub's port and IPv4 addresses. */
+export type Join = { token: string; port: number; addresses: string[] }
 
 /** Agent → hub. */
 export type AgentMessage =
@@ -149,11 +153,13 @@ export type ClientRequest =
   /** On `machineId`, or on every online machine when unset; `repo` needs a machine. */
   | ({ t: 'plugin.install'; machineId?: string } & PluginInstall)
   | { t: 'settings'; settings: Settings }
+  | { t: 'join' }
 
 /** Hub → browser. */
 export type ClientMessage =
   | { t: 'snapshot'; machines: MachineState[]; tasks: TaskState[]; requests: Handshake[]; settings: Settings }
   | { t: 'settings'; settings: Settings }
+  | ({ t: 'join' } & Join)
   | { t: 'tasks.removed'; ids: string[] }
   | { t: 'requests'; requests: Handshake[] }
   | { t: 'machine'; machine: MachineState }
