@@ -29,10 +29,13 @@ export function UpdateNotice() {
   useEffect(() => {
     const check = () => window.machinefish?.checkUpdate().then(setUpdate, () => {})
     check()
-    const timer = setInterval(check, 6 * HOUR)
+    // Hourly and on coming back to the window; the app asks GitHub at most every 10 minutes.
+    const timer = setInterval(check, HOUR)
+    window.addEventListener('focus', check)
     const off = window.machinefish?.onUpdateBusy(setBusy)
     return () => {
       clearInterval(timer)
+      window.removeEventListener('focus', check)
       off?.()
     }
   }, [])
