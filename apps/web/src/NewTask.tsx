@@ -98,7 +98,9 @@ function TaskForm({
       ? `No folder ${repo} on ${machine}`
       : checked?.git === false
         ? `${repo} isn't a git repository, which tasks need for their worktrees`
-        : undefined
+        : checked?.empty
+          ? `${checked.path} has no commits yet; tasks branch from one`
+          : undefined
   const note = unanswered ? `Couldn't check this folder on ${machine}; it may run an older machinefish` : undefined
   const ready = !problem && (!!checked || unanswered)
 

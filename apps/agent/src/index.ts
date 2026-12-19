@@ -518,6 +518,9 @@ async function runTask(task: Task, token?: string) {
       (await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], repo).catch(() =>
         run('git', ['rev-parse', 'HEAD'], repo),
       ))
+    // Git names an empty repository's branch, but finds no HEAD to start a worktree from.
+    if (!task.ref && !(await run('git', ['rev-parse', '--verify', '-q', 'HEAD'], repo).catch(() => '')))
+      throw new Error(`${task.repo} has no commits yet; tasks branch from one`)
     // --end-of-options: a ref is data, never a flag.
     const start = task.ref ? ['--end-of-options', dir, task.ref] : [dir]
     await gitWrite(['worktree', 'add', '-b', `machinefish/${task.id}`, ...start], repo)
@@ -747,9 +750,10 @@ async function readFolder(asked: string): Promise<Folder | undefined> {
     out => out === 'true',
     () => false,
   )
+  const empty = git && !(await run('git', ['rev-parse', '--verify', '-q', 'HEAD'], dir, 5000).catch(() => ''))
   const home = os.homedir()
   const shown = dir === home || dir.startsWith(home + path.sep) ? `~${dir.slice(home.length)}` : dir
-  return { path: shown, dirs, git }
+  return { path: shown, dirs, git, empty }
 }
 
 type Output = { code?: unknown; stdout?: string; stderr?: string }
