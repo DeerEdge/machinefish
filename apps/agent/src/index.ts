@@ -1,5 +1,5 @@
 import { type ChildProcess, execFile, execFileSync, spawn as spawnProcess } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -185,6 +185,20 @@ async function sample(n: number) {
   setTimeout(() => sample(n + 1), STATS_MS)
 }
 
+const expandHome = (p: string) => p.replace(/^~(?=$|\/)/, os.homedir())
+
+// The browser may only start a shell inside a task's worktree; any other folder it names gets home instead.
+function shellDir(dir = '') {
+  try {
+    const real = realpathSync(expandHome(dir))
+    const rel = path.relative(realpathSync(WORKTREES), real)
+    if (!rel.startsWith('..') && !path.isAbsolute(rel)) return real
+  } catch {
+    // missing folder: fall through to home
+  }
+  return os.homedir()
+}
+
 const run = (cmd: string, args: string[], cwd?: string) =>
   promisify(execFile)(cmd, args, { cwd, maxBuffer: 64 << 20 }).then(r => r.stdout.trim())
 const errorText = (e: unknown) => String((e as { stderr?: string }).stderr || e).trim()
@@ -275,7 +289,7 @@ function claude(id: string, args: string[]) {
 async function runTask(task: Task) {
   const dir = path.join(WORKTREES, task.id)
   try {
-    const repo = task.repo.replace(/^~(?=$|\/)/, os.homedir())
+    const repo = expandHome(task.repo)
     const base = await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], repo).catch(() =>
       run('git', ['rev-parse', 'HEAD'], repo),
     )
@@ -321,7 +335,7 @@ function connect(attempt = 0) {
         e => send({ t: 'task.diff', id: msg.id, diff: '', error: errorText(e) }),
       )
     else if (msg.t === 'term.open') {
-      const pty = spawn(SHELL, [], { cols: msg.cols, rows: msg.rows, cwd: os.homedir(), env: process.env })
+      const pty = spawn(SHELL, [], { cols: msg.cols, rows: msg.rows, cwd: shellDir(msg.cwd), env: process.env })
       terminals.set(msg.stream, pty)
       pty.onData(d => ws.send(frame(msg.stream, Buffer.from(d))))
       pty.onExit(() => {

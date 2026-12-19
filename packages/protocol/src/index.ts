@@ -69,7 +69,7 @@ export type AgentMessage =
 
 /** Hub → agent. Stream ids are assigned by the hub and unique across machines. */
 export type HubMessage =
-  | ({ t: 'term.open'; stream: number } & Size)
+  | ({ t: 'term.open'; stream: number; cwd?: string } & Size)
   | ({ t: 'term.resize'; stream: number } & Size)
   | { t: 'term.close'; stream: number }
   | { t: 'task.start'; task: Task }
@@ -80,7 +80,8 @@ export type HubMessage =
 
 /** Browser → hub. */
 export type ClientRequest =
-  | ({ t: 'term.open'; ref: string; machineId: string } & Size)
+  /** `cwd` may be a task's worktree; the agent opens anything else in the home folder. */
+  | ({ t: 'term.open'; ref: string; machineId: string; cwd?: string } & Size)
   | ({ t: 'term.resize'; stream: number } & Size)
   | { t: 'term.close'; stream: number }
   | { t: 'task.start'; machineId: string; repo: string; prompt: string; parentId?: string }

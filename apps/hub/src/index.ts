@@ -147,7 +147,7 @@ clients.on('connection', ws => {
       if (!agent) return
       const stream = nextStream++
       streams.set(stream, { client: ws, agent })
-      json(agent, { t: 'term.open', stream, cols: msg.cols, rows: msg.rows })
+      json(agent, { t: 'term.open', stream, cwd: msg.cwd, cols: msg.cols, rows: msg.rows })
       json(ws, { t: 'term.opened', ref: msg.ref, stream })
     } else {
       const s = streams.get(msg.stream)
