@@ -135,8 +135,9 @@ export type AgentMessage =
   | { t: 'accounts'; accounts: Accounts }
   | { t: 'plugins.directory'; plugins: DirectoryEntry[] }
 
-/** A plugin the machine's marketplaces offer: `name@marketplace`, a short description, installs where known. */
-export type DirectoryEntry = { id: string; description: string; installs?: number }
+/** A plugin the machine's marketplaces offer: `name@marketplace`, a short description, installs where known, and
+ * whether it provides MCP servers or skills, where known. */
+export type DirectoryEntry = { id: string; description: string; installs?: number; mcp?: true; skills?: true }
 
 /** A plugin to install: user scope, or project scope in `repo` (a folder on that machine) when set. */
 export type PluginInstall = { plugin: string; repo?: string }

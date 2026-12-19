@@ -1,8 +1,9 @@
 import type { DirectoryEntry, MachineState } from '@machinefish/protocol'
-import { useEffect, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { type CatalogItem, catalog } from './catalog'
 import { hub } from './hub'
 import s from './Plugins.module.css'
+import { indexDirectory, search } from './pluginSearch'
 
 type Result = { pending?: boolean; repo?: string; error?: string }
 
@@ -13,27 +14,23 @@ function describe(machine: string, r: Result) {
 }
 
 const MAX_RESULTS = 50
-const plain = (text: string) => text.toLowerCase().replaceAll('-', ' ').trim()
 
 type Row = CatalogItem & { source?: string }
 
-/** Directory plugins matching `query`: exact name, then name, then description matches, each most installed first. */
-function search(directory: DirectoryEntry[], query: string) {
-  const q = plain(query)
-  const rank = ({ id, description }: DirectoryEntry) => {
-    const name = plain(id.split('@')[0])
-    return name === q ? 0 : name.includes(q) ? 1 : plain(description).includes(q) ? 2 : 3
-  }
-  return directory
-    .map(p => ({ ...p, rank: rank(p) }))
-    .filter(p => p.rank < 3)
-    .sort((a, b) => a.rank - b.rank || (b.installs ?? 0) - (a.installs ?? 0))
-    .slice(0, MAX_RESULTS)
-    .map(({ id, description, installs }): Row => {
-      const [name, marketplace] = id.split('@')
-      const source = installs ? `${marketplace} · ${installs.toLocaleString()} installs` : marketplace
-      return { id, name, description, plugin: id, source }
-    })
+const toRow = ({ id, description, installs }: DirectoryEntry): Row => {
+  const [name, marketplace] = id.split('@')
+  const source = installs ? `${marketplace} · ${installs.toLocaleString()} installs` : marketplace
+  return { id, name, description, plugin: id, source }
+}
+
+/** The Model Context Protocol mark, from Simple Icons (CC0). */
+function McpLogo() {
+  return (
+    <svg viewBox="0 0 24 24" className={s.kind} role="img" aria-label="MCP server">
+      <title>MCP server</title>
+      <path d="M13.85 0a4.16 4.16 0 0 0-2.95 1.217L1.456 10.66a.835.835 0 0 0 0 1.18.835.835 0 0 0 1.18 0l9.442-9.442a2.49 2.49 0 0 1 3.541 0 2.49 2.49 0 0 1 0 3.541L8.59 12.97l-.1.1a.835.835 0 0 0 0 1.18.835.835 0 0 0 1.18 0l.1-.098 7.03-7.034a2.49 2.49 0 0 1 3.542 0l.049.05a2.49 2.49 0 0 1 0 3.54l-8.54 8.54a1.96 1.96 0 0 0 0 2.755l1.753 1.753a.835.835 0 0 0 1.18 0 .835.835 0 0 0 0-1.18l-1.753-1.753a.266.266 0 0 1 0-.394l8.54-8.54a4.185 4.185 0 0 0 0-5.9l-.05-.05a4.16 4.16 0 0 0-2.95-1.218c-.2 0-.401.02-.6.048a4.17 4.17 0 0 0-1.17-3.552A4.16 4.16 0 0 0 13.85 0m0 3.333a.84.84 0 0 0-.59.245L6.275 10.56a4.186 4.186 0 0 0 0 5.902 4.186 4.186 0 0 0 5.902 0L19.16 9.48a.835.835 0 0 0 0-1.18.835.835 0 0 0-1.18 0l-6.985 6.984a2.49 2.49 0 0 1-3.54 0 2.49 2.49 0 0 1 0-3.54l6.983-6.985a.835.835 0 0 0 0-1.18.84.84 0 0 0-.59-.245" />
+    </svg>
+  )
 }
 
 /** The curated plugins, or a search of every marketplace plugin; where each is installed, and installs on one
@@ -59,8 +56,16 @@ export function Plugins({ machines }: { machines: MachineState[] }) {
     hub.send({ t: 'plugins.directory' })
     return off
   }, [])
-  const searching = query.trim() !== ''
-  const rows: Row[] = searching ? search(directory ?? [], query) : catalog
+  const index = useMemo(() => indexDirectory(directory ?? []), [directory])
+  const byId = useMemo(() => new Map(directory?.map(e => [e.id, e])), [directory])
+  // Typing stays responsive while the results catch up.
+  const deferred = useDeferredValue(query)
+  const searching = deferred.trim() !== ''
+  const rows: Row[] = useMemo(
+    () => (searching ? search(index, deferred, MAX_RESULTS).map(toRow) : catalog),
+    [index, deferred, searching],
+  )
+  const table = useRef<HTMLDivElement>(null)
 
   function install(plugin: string) {
     const path = machineId ? repo.trim() : ''
@@ -78,7 +83,10 @@ export function Plugins({ machines }: { machines: MachineState[] }) {
           type="search"
           className={s.search}
           value={query}
-          onChange={e => setQuery(e.target.value)}
+          onChange={e => {
+            setQuery(e.target.value)
+            table.current?.scrollTo({ top: 0 })
+          }}
           placeholder="Search every plugin, skill and MCP server"
           aria-label="Search plugins"
         />
@@ -99,7 +107,7 @@ export function Plugins({ machines }: { machines: MachineState[] }) {
         )}
         {offline && <span className={s.error}>Not connected</span>}
       </div>
-      <div className={s.table}>
+      <div className={s.table} ref={table}>
         <div className={s.head}>
           {['Plugin', 'Description', 'Installed on', 'Status', ''].map(h => (
             <span key={h}>{h}</span>
@@ -111,12 +119,16 @@ export function Plugins({ machines }: { machines: MachineState[] }) {
         {rows.map(item => (
           <div key={item.id} className={s.row}>
             <span className={s.stack}>
-              {item.name}
-              {item.source && <span className={s.muted}>{item.source}</span>}
+              <span className={s.name}>
+                <span className={s.line}>{item.name}</span>
+                {byId.get(item.plugin)?.mcp && <McpLogo />}
+                {byId.get(item.plugin)?.skills && <span className={`${s.badge} ${s.muted}`}>skills</span>}
+              </span>
+              {item.source && <span className={`${s.line} ${s.muted}`}>{item.source}</span>}
             </span>
             <span className={s.stack}>
-              {item.description}
-              {item.needs && <span className={s.muted}>Needs {item.needs}</span>}
+              <span className={s.description}>{item.description}</span>
+              {item.needs && <span className={`${s.line} ${s.muted}`}>Needs {item.needs}</span>}
             </span>
             <span className={s.badges}>
               {machines

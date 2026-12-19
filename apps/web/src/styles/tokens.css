@@ -23,6 +23,7 @@
   --radius-lg: 14px;
 
   --icon: 16px;
+  --icon-sm: 14px;
   --header-height: 46px;
   --titlebar-inset: 80px; /* room for the macOS traffic lights */
   --sidebar-width: 280px;
@@ -36,6 +37,10 @@
   --core-height: 10px;
   --num-col: 64px;
   --chat-width: 760px; /* a readable line length for prose */
+  --plugin-name-width: 240px;
+  --plugin-machines-width: 140px;
+  --plugin-status-width: 200px;
+  --plugin-action-width: 72px;
   --rule: 2px;
 
   /* The logo is a sprite, so it keeps one palette in both themes. */
