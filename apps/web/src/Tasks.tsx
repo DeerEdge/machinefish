@@ -44,7 +44,7 @@ type Orchestrator = {
   /** Its last activity. */
   last?: number
   open: () => void
-  /** The agents a task chat started. */
+  /** The agents a task chat or terminal started. */
   workers: TaskState[]
 }
 
@@ -64,6 +64,16 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession }: Props) {
   // A machine that's been forgotten shows all again.
   const only = ids.includes(picked) ? picked : ''
   const offline = only && !machines.some(m => m.id === only && m.online)
+  // Only online machines' sessions are shown, so an offline one's agents go with the terminal-started ones.
+  const parents = new Set([
+    ...tasks.map(t => t.id),
+    ...machines.flatMap(m => (m.online ? (m.sessions ?? []) : []).map(t => t.key)),
+  ])
+  // Agents a plain terminal started (with mf, or a CLI it doesn't follow) have no chat to sit under.
+  const loose = Map.groupBy(
+    tasks.filter(t => t.parentId && !parents.has(t.parentId)),
+    t => t.parentId ?? '',
+  )
   const list: Orchestrator[] = [
     // A terminal session is live, so it comes first.
     ...machines
@@ -79,9 +89,21 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession }: Props) {
           at: Number.POSITIVE_INFINITY,
           last: t.at,
           open: () => onOpenSession(m.id, t.key),
-          workers: [],
+          workers: tasks.filter(w => w.parentId === t.key),
         })),
       ),
+    ...[...loose].map(([key, workers]) => ({
+      key,
+      title: 'Agents started in a terminal',
+      status: workers.some(w => w.status === 'running') ? ('running' as const) : ('done' as const),
+      cli: workers[0].cli ?? 'claude',
+      machine: workers[0].machineId,
+      goals: [],
+      at: Math.max(...workers.map(w => w.events[0]?.at ?? 0)),
+      last: Math.max(...workers.map(w => w.events.at(-1)?.at ?? 0)),
+      open: () => onOpen(workers[0].id),
+      workers,
+    })),
     ...tasks
       .filter(t => t.role === 'orchestrator')
       .map(t => ({

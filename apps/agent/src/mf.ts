@@ -105,10 +105,13 @@ const parsed: unknown = /^[[{]/.test(text) ? JSON.parse(text) : text
 type Row = Record<string, unknown>
 // One machine or model per line: there are many, and their fields line up.
 if (name === 'machines')
-  for (const m of parsed as Row[])
+  for (const m of parsed as (Row & { agents: Row[] })[]) {
     console.log(
-      `${String(m.id).padEnd(20)} ${m.online ? 'online ' : 'offline'} ${m.os}  cpu ${m.cpuPercent ?? '-'}%  mem ${m.memUsedPercent}%  agents ${m.runningAgents}`,
+      `${String(m.id).padEnd(20)} ${m.online ? 'online ' : 'offline'} ${m.os}  cpu ${m.cpuPercent ?? '-'}%  mem ${m.memUsedPercent}%  agents ${m.agents.length}`,
     )
+    for (const a of m.agents)
+      console.log(`  ${a.id}  ${String(a.role).padEnd(12)} ${String(a.model).padEnd(24)} ${a.task}`)
+  }
 else if (name === 'models')
   for (const { machine, models } of parsed as { machine: string; models: Row[] }[]) {
     console.log(`${machine}:`)
