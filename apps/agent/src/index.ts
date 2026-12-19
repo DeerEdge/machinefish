@@ -22,6 +22,7 @@ import {
 } from '@machinefish/protocol'
 import { type IPty, spawn } from 'node-pty'
 import { WebSocket } from 'ws'
+import { claudeRateLimit, readUsage } from './usage.ts'
 
 const HUB_URL = process.env.MACHINEFISH_HUB ?? `ws://127.0.0.1:${HUB_PORT}/agent`
 const STATS_MS = 2000
@@ -43,6 +44,11 @@ const WORKTREES = path.join(os.homedir(), '.machinefish', 'worktrees')
 let hub: WebSocket | undefined
 // Tasks outlive a hub connection, so they report through whichever socket is current.
 const send = (msg: AgentMessage) => hub?.readyState === WebSocket.OPEN && hub.send(JSON.stringify(msg))
+const reportUsage = () =>
+  readUsage().then(
+    usage => send({ t: 'usage', usage }),
+    e => console.error('usage:', e),
+  )
 
 // Kernel versions (Darwin 22.6.0, 6.8.0-generic) mean little to people, so ask for the product name where it's cheap.
 function osVersion() {
@@ -380,6 +386,10 @@ function claude(id: string, args: string[]) {
       gitWrite(['config', sessionKey(id), String(event.session_id)], dir).catch(e =>
         report(id, { type: 'error', message: errorText(e) }),
       )
+    if (event.type === 'rate_limit_event') {
+      claudeRateLimit(event)
+      reportUsage()
+    }
     send({ t: 'task.event', id, event })
   })
   child.on('error', e => report(id, { type: 'error', message: e.message })) // 'close' still follows
@@ -517,6 +527,7 @@ function connect(attempt = 0) {
       config => send({ t: 'config', config }),
       e => console.error('config:', errorText(e)),
     )
+    reportUsage()
   })
   ws.on('message', (data, binary) => {
     if (binary) {
@@ -591,3 +602,4 @@ function connect(attempt = 0) {
 
 connect()
 sample(0)
+setInterval(reportUsage, 60_000)
