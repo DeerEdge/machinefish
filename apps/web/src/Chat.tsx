@@ -253,14 +253,16 @@ function Composer({ task }: { task: TaskState }) {
         }}
       />
       <div className={s.bar}>
-        <select
-          className={s.model}
-          aria-label="Model for the next message"
-          value={task.model ?? ''}
-          onChange={e => hub.send({ t: 'task.model', id: task.id, model: e.target.value || undefined })}
-        >
-          <ModelOptions />
-        </select>
+        {task.cli !== 'codex' && (
+          <select
+            className={s.model}
+            aria-label="Model for the next message"
+            value={task.model ?? ''}
+            onChange={e => hub.send({ t: 'task.model', id: task.id, model: e.target.value || undefined })}
+          >
+            <ModelOptions />
+          </select>
+        )}
         <span className={s.hint} title={mic.error ? undefined : 'The model the last run used'}>
           {mic.error || (typeof used === 'string' && used)}
         </span>
