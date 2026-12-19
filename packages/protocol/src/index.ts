@@ -153,10 +153,13 @@ export type Settings = {
   resumeClaude?: boolean
 }
 
+/** Where the start form begins on a machine with no default folder set; its agent creates it on first use. */
+export const DEFAULT_FOLDER = '~/machinefish'
+
 /** A folder on a machine as its agent found it: the resolved path (home as `~`), the names of the folders in it (not
- * hidden ones, capped) and whether it is inside a git work tree, which a task needs for its worktree; `empty`: that
- * repository has no commit yet for a worktree to branch from; `root`: its work tree's top level, when the folder is
- * below it, since a task's worktree is of the whole repository. */
+ * hidden ones, capped) and whether it is inside a git work tree; `empty`: that repository has no commit yet (a task
+ * starts a repository, or makes a first commit, for its worktree to branch from); `root`: its work tree's top level,
+ * when the folder is below it, since a task's worktree is of the whole repository. */
 export type Folder = { path: string; dirs: string[]; git: boolean; empty?: boolean; root?: string }
 
 /** What another computer needs to join: the token its agent sends, and this hub's port and IPv4 addresses. */
