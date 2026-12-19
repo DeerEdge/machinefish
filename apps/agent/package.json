@@ -1,0 +1,18 @@
+{
+  "name": "@fleet/agent",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/index.ts",
+    "typecheck": "tsc"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.1.2"
+  },
+  "dependencies": {
+    "@fleet/protocol": "workspace:*",
+    "ws": "^8.23.3"
+  }
+}

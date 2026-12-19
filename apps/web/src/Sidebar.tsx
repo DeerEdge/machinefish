@@ -1,6 +1,6 @@
 import { FolderGit2, Gauge, GitBranch, ListChecks, Monitor, Plus, Search, SquareTerminal, Workflow } from 'lucide-react'
 import { AgentLogo } from './AgentLogo'
-import { type Machine, machines, type Status } from './data'
+import type { Machine, Status } from './data'
 import s from './Sidebar.module.css'
 
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
@@ -24,14 +24,15 @@ const Dot = ({ status }: { status: Status }) => <i className={cx(s.dot, s[status
 type SelectProps = { selected: string; onSelect: (id: string) => void }
 
 function MachineTree({ m, selected, onSelect }: SelectProps & { m: Machine }) {
-  const count = m.projects.flatMap(p => p.worktrees.flatMap(w => w.sessions)).length
+  const projects = m.projects ?? []
+  const count = projects.flatMap(p => p.worktrees.flatMap(w => w.sessions)).length
   return (
     <>
       <div className={cx(s.row, s.machine, !m.online && s.offline)}>
         <Monitor /> {m.id} <span className={s.meta}>{m.online ? count : 'offline'}</span>
-        {m.online && <Spark values={m.cpu} />}
+        {m.online && m.cpu.length > 1 && <Spark values={m.cpu} />}
       </div>
-      {m.projects.map(p => (
+      {projects.map(p => (
         <div key={p.name}>
           <div className={cx(s.row, s.project)}>
             <FolderGit2 /> {p.name}
@@ -64,7 +65,7 @@ function MachineTree({ m, selected, onSelect }: SelectProps & { m: Machine }) {
   )
 }
 
-export function Sidebar(props: SelectProps) {
+export function Sidebar({ machines, ...props }: SelectProps & { machines: Machine[] }) {
   return (
     <nav className={s.nav}>
       <div className={s.row}>

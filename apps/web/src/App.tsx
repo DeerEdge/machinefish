@@ -2,6 +2,7 @@ import { Bell, Plus, SunMoon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import s from './App.module.css'
 import { Sidebar } from './Sidebar'
+import { useFleet } from './useFleet'
 
 const views = ['Workspace', 'Board', 'Machines'] as const
 type Theme = 'light' | 'dark'
@@ -15,7 +16,8 @@ function initialTheme(): Theme {
 export function App() {
   const [view, setView] = useState<(typeof views)[number]>('Workspace')
   const [theme, setTheme] = useState(initialTheme)
-  const [selected, setSelected] = useState('s1')
+  const [selected, setSelected] = useState('')
+  const machines = useFleet()
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -44,7 +46,7 @@ export function App() {
           <SunMoon />
         </button>
       </header>
-      <Sidebar selected={selected} onSelect={setSelected} />
+      <Sidebar machines={machines} selected={selected} onSelect={setSelected} />
       <main className={s.main}>{view} view lands in the next PR.</main>
     </div>
   )
