@@ -130,6 +130,8 @@ function transcript(events: TaskEvent[]) {
       else if (e.type === 'error') out.push({ kind: 'error', key, text: String(e.message) })
       else if (e.type === 'pr') out.push({ kind: 'note', key, text: `Opened ${e.url}` })
       else if (e.type === 'closed') out.push({ kind: 'note', key, text: String(e.text) })
+      // One key for all of a reply's partials, so each just updates the row.
+      else if (e.type === 'partial' && e.text) out.push({ kind: 'text', key: 'partial', text: String(e.text) })
       else if (e.type === 'result') {
         // Codex reports neither turns nor cost.
         const turns = typeof e.num_turns === 'number' ? ` · ${e.num_turns} turns` : ''
@@ -354,22 +356,24 @@ function Composer({ task }: { task: TaskState }) {
 /** A task's Claude Code stream-json events as a terminal-style transcript: prose, and one row per tool call. */
 export function Chat({ task }: { task: TaskState }) {
   const end = useRef<HTMLDivElement>(null)
-  const rows = useMemo(() => transcript(task.events), [task.events])
+  const { events } = task
+  const rows = useMemo(() => transcript(events), [events])
+  const live = events.findLast(e => e.type === 'partial')
 
-  // Follow new output, but only if the reader is already at the bottom.
-  const count = task.events.length
+  // Follow new output, a partial reply growing included, but only if the reader is already at the bottom.
   useEffect(() => {
     const list = end.current?.parentElement
-    if (count && list && list.scrollHeight - list.scrollTop - list.clientHeight < 120) end.current?.scrollIntoView()
-  }, [count])
+    if (events.length && list && list.scrollHeight - list.scrollTop - list.clientHeight < 120)
+      end.current?.scrollIntoView()
+  }, [events])
 
   return (
     <div className={s.chat}>
       <div className={s.messages}>
         <Rows rows={rows} running={task.status === 'running'} />
-        {task.status === 'running' && (
+        {task.status === 'running' && !live?.text && (
           <p className={s.working} aria-live="polite">
-            <i className={s.dot} data-status="running" /> Working…
+            <i className={s.dot} data-status="running" /> {live?.thinking ? 'Thinking…' : 'Working…'}
           </p>
         )}
         <div ref={end} />
