@@ -1,7 +1,9 @@
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { HUB_PORT } from '@machinefish/protocol'
-import { app, BrowserWindow, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, shell } from 'electron'
 
 const mac = process.platform === 'darwin'
 // `pnpm dev` runs the hub, agent and Vite dev server itself, so --dev only opens a window on Vite (hot reload).
@@ -26,6 +28,22 @@ if (!dev) {
   await import('../../agent/src/index.ts')
 }
 
+// Browsers a link can be opened in (macOS for now; elsewhere the UI offers the default browser only).
+const BROWSERS = ['Google Chrome', 'Safari', 'Firefox', 'Arc', 'Brave Browser', 'Microsoft Edge', 'Chromium', 'Opera']
+const browsers = () =>
+  mac
+    ? BROWSERS.filter(name =>
+        ['/Applications', path.join(os.homedir(), 'Applications')].some(dir => existsSync(`${dir}/${name}.app`)),
+      )
+    : []
+ipcMain.handle('browsers', browsers)
+ipcMain.handle('open-in', (_e, url: unknown, browser?: unknown) => {
+  // The page is ours, but a link comes from terminal output: only web links, only in a browser that's there.
+  if (typeof url !== 'string' || !/^https?:\/\//.test(url)) return
+  if (browser === undefined) return shell.openExternal(url)
+  if (typeof browser === 'string' && browsers().includes(browser)) execFile('open', ['-a', browser, url])
+})
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1440,
@@ -34,6 +52,7 @@ function createWindow() {
     minHeight: 600,
     show: false,
     titleBarStyle: mac ? 'hiddenInset' : 'default',
+    webPreferences: { preload: path.join(import.meta.dirname, '../src/preload.cjs') },
   })
   win.once('ready-to-show', () => win.show())
   // Links such as a PR URL open in the browser; the app window only ever shows the UI.

@@ -2,8 +2,9 @@ import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal as XTerm } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { hub } from './hub'
+import { LinkPicker } from './LinkPicker'
 import s from './Terminal.module.css'
 
 // xterm needs concrete values, so read them from the design tokens.
@@ -18,6 +19,7 @@ const themeFromTokens = () => ({
 /** A shell on `machineId`, named by `shellKey`: it survives reloads and hub restarts until killed with that key. */
 export function Terminal({ machineId, shellKey, cwd }: { machineId: string; shellKey: string; cwd?: string }) {
   const el = useRef<HTMLDivElement>(null)
+  const [link, setLink] = useState<string>()
 
   useEffect(() => {
     const xterm = new XTerm({
@@ -27,7 +29,8 @@ export function Terminal({ machineId, shellKey, cwd }: { machineId: string; shel
     })
     const fit = new FitAddon()
     xterm.loadAddon(fit)
-    xterm.loadAddon(new WebLinksAddon())
+    // A plain click only places the cursor; Cmd/Ctrl+click asks which browser to open the link in.
+    xterm.loadAddon(new WebLinksAddon((e, uri) => (e.metaKey || e.ctrlKey) && setLink(uri)))
     xterm.open(el.current as HTMLDivElement)
     fit.fit()
 
@@ -83,5 +86,10 @@ export function Terminal({ machineId, shellKey, cwd }: { machineId: string; shel
     }
   }, [machineId, shellKey, cwd])
 
-  return <div ref={el} className={s.terminal} />
+  return (
+    <>
+      <div ref={el} className={s.terminal} />
+      {link && <LinkPicker url={link} onClose={() => setLink(undefined)} />}
+    </>
+  )
 }

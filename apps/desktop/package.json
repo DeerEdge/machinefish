@@ -30,7 +30,8 @@
       "output": "release"
     },
     "files": [
-      "dist/**"
+      "dist/**",
+      "src/preload.cjs"
     ],
     "extraResources": [
       {
