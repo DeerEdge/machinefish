@@ -438,6 +438,32 @@ async function continueTask(task: Task, prompt: string, token?: string) {
   }
 }
 
+// The hub's ids name folders and branches here, so only its own shape passes.
+const TASK_ID = /^[0-9a-f]{8}$/
+
+/** Removes a finished task's worktree, committing what it left uncommitted, then its branch if that is merged into
+ * the repo's HEAD or its parent's branch; returns whether the branch was kept, so no work is lost. */
+async function closeTask({ id, parentId, repo, prompt }: Task) {
+  if (!TASK_ID.test(id) || (parentId !== undefined && !TASK_ID.test(parentId))) throw new Error('not a task id')
+  if (children.has(id)) throw new Error('still running')
+  const dir = path.join(WORKTREES, id)
+  const cwd = expandHome(repo)
+  shells.get(id)?.pty.kill()
+  if (await stat(dir).catch(() => undefined)) {
+    await commitAll(dir, prompt)
+    await gitWrite(['worktree', 'remove', '--force', dir], cwd)
+  }
+  await gitWrite(['worktree', 'prune'], cwd)
+  const branch = `machinefish/${id}`
+  const merged = (into: string) =>
+    run('git', ['merge-base', '--is-ancestor', branch, into], cwd)
+      .then(() => true)
+      .catch(() => false)
+  if (!(await merged('HEAD')) && !(parentId && (await merged(`machinefish/${parentId}`)))) return true
+  await gitWrite(['branch', '-D', branch], cwd)
+  return false
+}
+
 const SKILLS = path.join(os.homedir(), '.claude', 'skills')
 
 /** Opted in, Claude Code's own cleanupPeriodDays follows the hub's retention; other settings are kept as they are. */
@@ -674,6 +700,11 @@ function connect(attempt = 0) {
     else if (msg.t === 'task.send') continueTask(msg.task, msg.prompt, msg.token)
     else if (msg.t === 'task.stop') children.get(msg.id)?.kill()
     else if (msg.t === 'task.pr') openPr(msg.task)
+    else if (msg.t === 'task.close')
+      closeTask(msg.task).then(
+        kept => send({ t: 'task.closed', id: msg.task.id, kept }),
+        e => send({ t: 'task.closed', id: msg.task.id, kept: true, error: errorText(e) }),
+      )
     else if (msg.t === 'task.diff')
       taskDiff(msg.id).then(
         diff => send({ t: 'task.diff', id: msg.id, diff }),
