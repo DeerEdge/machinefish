@@ -2,6 +2,9 @@ packages:
   - apps/*
   - packages/*
 
-# node-pty ships prebuilt binaries; its install script (a source build fallback) is not needed.
+# Install scripts we don't need: node-pty and esbuild ship prebuilt binaries (their scripts are fallbacks), and
+# electron-winstaller only matters for Squirrel.Windows installers, which we don't build.
 allowBuilds:
   node-pty: false
+  esbuild: false
+  electron-winstaller: false
