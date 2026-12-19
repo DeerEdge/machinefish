@@ -374,16 +374,21 @@ export function Chat({ task, focus }: { task: TaskState; focus: boolean }) {
   const rows = useMemo(() => transcript(events), [events])
   const live = events.findLast(e => e.type === 'partial')
 
-  // Follow new output, a partial reply growing included, but only if the reader is already at the bottom.
+  // Opens at the end and follows new output, a partial reply growing included, unless the reader scrolled up.
+  const follow = useRef(true)
   useEffect(() => {
-    const list = end.current?.parentElement
-    if (events.length && list && list.scrollHeight - list.scrollTop - list.clientHeight < 120)
-      end.current?.scrollIntoView()
+    if (events.length && follow.current) end.current?.scrollIntoView()
   }, [events])
 
   return (
     <div className={s.chat}>
-      <div className={s.messages}>
+      <div
+        className={s.messages}
+        onScroll={e => {
+          const list = e.currentTarget
+          follow.current = list.scrollHeight - list.scrollTop - list.clientHeight < 120
+        }}
+      >
         <Rows rows={rows} running={task.status === 'running'} />
         {task.status === 'running' && !live?.text && (
           <p className={s.working} aria-live="polite">
