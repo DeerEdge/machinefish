@@ -95,7 +95,7 @@ export function App() {
         </button>
       </header>
       <UpdateNotice />
-      {notice && <output className={u.notice}>{notice}</output>}
+      {notice && <output className={`${u.notice} ${u.toast}`}>{notice}</output>}
       {!wide && (
         <Sidebar
           machines={machines}
