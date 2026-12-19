@@ -1,5 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { MachineState, Role, Task, TaskState } from '@machinefish/protocol'
+import {
+  type Cli,
+  EFFORTS,
+  type MachineState,
+  MODELS,
+  type Role,
+  type Task,
+  type TaskState,
+} from '@machinefish/protocol'
 
 /** What the tools need from the hub. */
 export type Hub = {
@@ -21,6 +29,8 @@ export type StartFields = Omit<Task, 'id' | 'status' | 'role'> & {
 const summary = (t: Task) => ({
   id: t.id,
   role: t.role,
+  agent: t.cli ?? 'claude',
+  model: t.model,
   machine: t.machineId,
   repo: t.repo,
   branch: `machinefish/${t.id}`,
@@ -47,6 +57,13 @@ function report(t: TaskState) {
 }
 
 const str = { type: 'string' } as const
+const model = {
+  model: {
+    ...str,
+    description: `Claude: ${MODELS.claude.join(', ')}. Codex workers: ${MODELS.codex.join(', ')}. Unset: yours, on the same agent, else its default.`,
+  },
+  effort: { ...str, enum: EFFORTS },
+}
 const tool = (description: string, properties: Args = {}, required: string[] = []) => ({
   description,
   inputSchema: { type: 'object', properties, required },
@@ -54,7 +71,7 @@ const tool = (description: string, properties: Args = {}, required: string[] = [
 const tools = {
   machines: tool('List the machines on this hub with their load and how many agents each is running.'),
   start_worker: tool(
-    'Start a worker agent on a task. It runs in parallel in its own git worktree and branch, on this machine and repo unless you name others; another machine asks the user first. Returns its id.',
+    'Start a worker agent on a task, on Claude or on Codex (OpenAI GPT models). It runs in parallel in its own git worktree and branch, on this machine and repo unless you name others; another machine asks the user first. Returns its id.',
     {
       prompt: { ...str, description: 'Everything the worker needs to know; it sees nothing else.' },
       machine: str,
@@ -65,16 +82,17 @@ const tools = {
         description:
           "The coding agent that runs it: claude (default), or OpenAI's codex, which can't commit itself, so its changes are committed for it when it finishes.",
       },
+      ...model,
     },
     ['prompt'],
   ),
   start_verifier: tool(
     'Start a read-only verifier on a committed branch (yours by default): it runs type checks, lint and tests, checks the repo rules and reviews security, and answers PASS or FAIL with findings. Commit before verifying.',
-    { ref: { ...str, description: 'Branch or commit to check.' }, focus: str, machine: str, repo: str },
+    { ref: { ...str, description: 'Branch or commit to check.' }, focus: str, machine: str, repo: str, ...model },
   ),
   start_orchestrator: tool(
     'Start an orchestrator on another machine (an idle one, say) for a separate project or a large part of this one; it runs its own workers and reports back like a worker. Asks the user first.',
-    { prompt: str, machine: str, repo: str },
+    { prompt: str, machine: str, repo: str, ...model },
     ['prompt', 'machine'],
   ),
   agents: tool('List the workers and verifiers you started, with their status.'),
@@ -97,11 +115,26 @@ async function startChild(
   args: Args,
   fields: Pick<StartFields, 'prompt' | 'ref' | 'role' | 'cli'>,
 ) {
+  // Unknown values are refused, not dropped, so the caller learns the choices.
+  const cli: Cli = fields.cli ?? 'claude'
+  const [model, effort] = [args.model, args.effort].map(v => (v === undefined ? undefined : String(v)))
+  if (model && !MODELS[cli].includes(model))
+    throw new Error(`${cli} has no model ${model}; pick one of ${MODELS[cli].join(', ')}.`)
+  if (effort && !EFFORTS.includes(effort)) throw new Error(`No effort ${effort}; pick one of ${EFFORTS.join(', ')}.`)
   const machineId = String(args.machine ?? caller.machineId)
   const repo = String(args.repo ?? caller.repo)
   const what = `${fields.role === 'orchestrator' ? 'an' : 'a'} ${fields.role} in ${repo}`
   await hub.permit(caller, machineId, `Start ${what}: ${fields.prompt.split('\n')[0].slice(0, 200)}`)
-  const task = hub.start({ ...fields, machineId, repo, parentId: caller.id })
+  // Unset, an agent on the same CLI runs like its parent rather than on the CLI's default (often its priciest model).
+  const same = cli === (caller.cli ?? 'claude')
+  const task = hub.start({
+    ...fields,
+    machineId,
+    repo,
+    parentId: caller.id,
+    model: model ?? (same ? caller.model : undefined),
+    effort: effort ?? (same ? caller.effort : undefined),
+  })
   if (!task) throw new Error(`Machine ${machineId} is not connected.`)
   return summary(task)
 }

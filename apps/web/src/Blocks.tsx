@@ -3,6 +3,7 @@ import { Maximize2, Minimize2, SquareTerminal, X } from 'lucide-react'
 import { AgentLogo } from './AgentLogo'
 import s from './Blocks.module.css'
 import { hub } from './hub'
+import { Workspace } from './Subagent'
 import { TaskView } from './TaskView'
 import { Terminal } from './Terminal'
 import type { Block, useLayout } from './useLayout'
@@ -49,7 +50,9 @@ function BlockView({ block, layout, tasks }: Props & { block: Block }) {
         {block.kind === 'terminal' ? (
           <Terminal machineId={block.target} shellKey={block.id} command={block.command} />
         ) : task ? (
-          <TaskView task={task} />
+          <Workspace value={{ tasks, open: id => layout.open('task', id) }}>
+            <TaskView task={task} />
+          </Workspace>
         ) : (
           <p className={s.empty}>This task is no longer on the hub.</p>
         )}

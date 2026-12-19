@@ -1,5 +1,5 @@
 // What each agent CLI is told and allowed for its role, and how its output reads as Claude's stream-json.
-import { readdirSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -7,10 +7,10 @@ import { EFFORTS, MODELS, type Task, type TaskEvent } from '@machinefish/protoco
 
 const ORCHESTRATOR = `You are a machinefish orchestrator. Plan the work, then delegate independent parts to worker \
 agents with the machinefish tools: start_worker runs each in parallel in its own git worktree and branch, on this \
-machine or another one; use wait, read and send to follow up. Workers commit to their branches, so you can merge \
-them (git merge machinefish/<id>) into yours. Do small things yourself and review what workers return. Before \
-you finish, commit and run start_verifier on your branch; fix or delegate what it finds until it passes. End \
-with a summary.`
+machine or another one, on Claude or on Codex (OpenAI's GPT models), with the model you pick; use wait, read and send \
+to follow up. Workers commit to their branches, so you can merge them (git merge machinefish/<id>) into yours. Do \
+small things yourself and review what workers return. Before you finish, commit and run start_verifier on your \
+branch; fix or delegate what it finds until it passes. End with a summary.`
 const WORKER = (commit: string) => `You are a machinefish worker: an orchestrator gave you this task and sees only \
 your final message. Work in your worktree, ${commit}, and end with a short summary of what you did and anything \
 left undone.`
@@ -41,11 +41,18 @@ const STORES = [
   `/tmp/pnpm-store-operation-locks-${os.userInfo().uid}`,
 ]
 
-/** Claude's sandbox: the OS, not permission prompts nobody could answer, contains a run's commands, so they run
- * unprompted. They may write the worktree, the repository's git data (to commit) and package stores, not read
- * secrets, and reach any host but this machine's own services (the hub's local UI hands out terminals). */
-const sandbox = (denyWrite: string[] = []) =>
+/** Claude's settings for a run. Lean: the user's settings stay out, and with them their plugins (skills, hooks, MCP
+ * servers), user-scope MCP servers and claude.ai connectors, which would load into every prompt; the project's
+ * settings, plugins and CLAUDE.md still apply. Sandboxed: the OS, not permission prompts nobody could answer,
+ * contains a run's commands, so they run unprompted. They may write the worktree, the repository's git data (to
+ * commit) and package stores, not read secrets, and reach any host but this machine's own services (the hub's local
+ * UI hands out terminals). */
+const settings = (denyWrite: string[] = []) => [
+  '--setting-sources',
+  'project,local',
+  '--settings',
   JSON.stringify({
+    disableClaudeAiConnectors: true,
     sandbox: {
       enabled: true,
       autoAllowBashIfSandboxed: true,
@@ -53,7 +60,8 @@ const sandbox = (denyWrite: string[] = []) =>
       filesystem: { denyRead: secrets(), allowWrite: STORES, denyWrite },
       network: { allowedDomains: ['*'] },
     },
-  })
+  }),
+]
 export const UNSANDBOXED = `Unsandboxed: Claude Code's sandbox can't run here (it needs macOS, or Linux or WSL2 with \
 bubblewrap and socat), so this run's commands aren't contained and only allowlisted checks and git commands run.`
 // Where the sandbox can't run, commands fall back to permission rules: these run without an approval nobody can give.
@@ -71,8 +79,8 @@ const CHECKS = [
   'Bash(git show:*)',
 ]
 
-// Headless runs can't approve tools, so orchestrators and workers may use the MCP servers of installed plugins:
-// the user installed them for agents to use. Verifiers keep to their checks.
+// Headless runs can't approve tools, so orchestrators and workers may use the MCP servers of the plugins the project
+// enables: they were installed for its agents to use. Verifiers keep to their checks.
 async function pluginTools() {
   const file = path.join(os.homedir(), '.claude', 'plugins', 'installed_plugins.json')
   const json = (f: string) =>
@@ -99,8 +107,7 @@ export async function roleArgs(task: Task, mcpUrl: string, gitDir: string, token
     return [
       '--permission-mode',
       'default',
-      '--settings',
-      sandbox([gitDir]),
+      ...settings([gitDir]),
       '--append-system-prompt',
       VERIFIER,
       '--allowedTools',
@@ -110,8 +117,7 @@ export async function roleArgs(task: Task, mcpUrl: string, gitDir: string, token
   const allowed = [
     '--permission-mode',
     'acceptEdits',
-    '--settings',
-    sandbox(),
+    ...settings(),
     '--allowedTools',
     'Bash(git add:*)',
     'Bash(git commit:*)',
@@ -158,6 +164,19 @@ const codexProfile = () =>
     network: { enabled: true, domains: { '*': 'allow' } },
   })
 
+/** Turns off the user's MCP servers, which Codex would load into every run; `-c` can only do it one by one. */
+function codexMcpOff() {
+  try {
+    const config = readFileSync(path.join(process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex'), 'config.toml'))
+    return [...String(config).matchAll(/^\[mcp_servers\.("?)([\w-]+)\1\]/gm)].flatMap(m => [
+      '-c',
+      `mcp_servers.${m[2]}.enabled=false`,
+    ])
+  } catch {
+    return [] // no config, no servers
+  }
+}
+
 /** `codex exec` for a Codex worker, new or resumed. Its sandbox may write the worktree, temp folders and package
  * stores but not the repository's .git, so it can't commit; its changes are committed for it when it finishes. It
  * never asks for approval: nobody could answer. `-c`, since `exec resume` has no sandbox flag. */
@@ -165,6 +184,7 @@ export function codexArgs(task: Task, prompt: string, session?: string, images: 
   const args = [
     '--json',
     ...modelArgs(task),
+    ...codexMcpOff(),
     '-c',
     'approval_policy="never"',
     '-c',
