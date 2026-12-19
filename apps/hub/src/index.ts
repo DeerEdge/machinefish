@@ -118,12 +118,15 @@ const tokens = new Map<string, string>()
 const tokenOf = (id: string) => [...tokens].find(([, task]) => task === id)?.[0]
 
 /** Starts an agent run: an orchestrator, or a worker or verifier when it has a parent. */
-function startTask({ role, ...fields }: StartFields) {
+function startTask({ role, cli, ...fields }: StartFields) {
   const agent = agentSockets.get(fields.machineId)
   if (!agent || (fields.parentId && !tasks.has(fields.parentId))) return
+  role = fields.parentId ? (role ?? 'worker') : 'orchestrator'
   const task: Task = {
     ...fields,
-    role: fields.parentId ? (role ?? 'worker') : 'orchestrator',
+    role,
+    // Orchestrators and verifiers need Claude's tools and permission rules.
+    cli: role === 'worker' && cli === 'codex' ? cli : undefined,
     id: crypto.randomUUID().slice(0, 8),
     status: 'running',
   }
@@ -324,8 +327,8 @@ clients.on('connection', ws => {
     }
     const msg = JSON.parse(String(data)) as ClientRequest
     if (msg.t === 'task.start') {
-      const { machineId, repo, prompt, parentId } = msg
-      startTask({ machineId, repo, prompt, parentId })
+      const { machineId, repo, prompt, parentId, cli } = msg
+      startTask({ machineId, repo, prompt, parentId, cli })
     } else if (msg.t === 'request.answer') pending.get(msg.id)?.decide(msg.answer)
     else if (msg.t === 'task.diff' || msg.t === 'task.pr' || msg.t === 'task.send' || msg.t === 'task.stop') {
       const task = tasks.get(msg.id)

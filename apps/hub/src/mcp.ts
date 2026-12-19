@@ -12,7 +12,7 @@ export type Hub = {
   permit: (caller: TaskState, machineId: string, action: string) => Promise<void>
 }
 type Args = Record<string, unknown>
-export type StartFields = Pick<Task, 'machineId' | 'repo' | 'prompt' | 'parentId' | 'ref'> & { role?: Role }
+export type StartFields = Pick<Task, 'machineId' | 'repo' | 'prompt' | 'parentId' | 'ref' | 'cli'> & { role?: Role }
 
 const summary = (t: Task) => ({
   id: t.id,
@@ -55,6 +55,12 @@ const tools = {
       prompt: { ...str, description: 'Everything the worker needs to know; it sees nothing else.' },
       machine: str,
       repo: str,
+      agent: {
+        type: 'string',
+        enum: ['claude', 'codex'],
+        description:
+          "The coding agent that runs it: claude (default), or OpenAI's codex, which may write only its worktree (no network) and whose changes are committed for it when it finishes.",
+      },
     },
     ['prompt'],
   ),
@@ -85,7 +91,7 @@ async function startChild(
   hub: Hub,
   caller: TaskState,
   args: Args,
-  fields: Pick<StartFields, 'prompt' | 'ref' | 'role'>,
+  fields: Pick<StartFields, 'prompt' | 'ref' | 'role' | 'cli'>,
 ) {
   const machineId = String(args.machine ?? caller.machineId)
   const repo = String(args.repo ?? caller.repo)
@@ -113,8 +119,10 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
       memUsedPercent: Math.round(((m.mem.at(-1) ?? 0) / m.memTotal) * 100),
       runningAgents: [...hub.tasks.values()].filter(t => t.machineId === m.id && t.status === 'running').length,
     }))
-  if (name === 'start_worker' || name === 'start_orchestrator')
-    return startChild(hub, caller, args, { prompt: String(args.prompt), role: name.slice(6) as Role })
+  if (name === 'start_worker' || name === 'start_orchestrator') {
+    const cli = args.agent === 'codex' ? 'codex' : undefined
+    return startChild(hub, caller, args, { prompt: String(args.prompt), role: name.slice(6) as Role, cli })
+  }
   if (name === 'start_verifier') {
     const ref = String(args.ref ?? `machinefish/${caller.id}`)
     const prompt = `Verify ${ref}.${args.focus ? ` Focus: ${args.focus}` : ''}`
