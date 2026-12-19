@@ -1,5 +1,5 @@
 import { type ChildProcess, execFile, execFileSync, spawn as spawnProcess } from 'node:child_process'
-import { readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -410,6 +410,8 @@ async function runTask(task: Task, token?: string) {
   const dir = path.join(WORKTREES, task.id)
   try {
     const repo = expandHome(task.repo)
+    // Otherwise git fails to start in it and reports "spawn git ENOENT", which reads as if git were missing.
+    if (!existsSync(repo)) throw new Error(`There's no folder ${task.repo} on this machine`)
     const base =
       task.ref ??
       (await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], repo).catch(() =>
