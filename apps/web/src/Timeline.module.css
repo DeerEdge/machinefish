@@ -37,13 +37,16 @@
 .row {
   flex: 1;
   min-width: 0;
-  gap: var(--space-2);
+  /* What happened (up to two lines), then where, under it; the time on the right. */
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: var(--space-2);
   padding: var(--space-1) var(--space-2);
   background: none;
   color: inherit;
   text-align: left;
   font-size: var(--text-sm);
-  white-space: nowrap;
 }
 
 .row:hover,
@@ -59,10 +62,10 @@
 }
 
 .text {
-  flex: 1 1 0;
-  min-width: 0;
+  display: -webkit-box;
   overflow: hidden;
-  text-overflow: ellipsis;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .text b {
@@ -70,10 +73,14 @@
 }
 
 .where {
-  flex: 0 1 auto;
-  max-width: 40%;
+  grid-area: 2 / 2;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row time {
+  grid-area: 1 / 3;
 }
 
 .where,

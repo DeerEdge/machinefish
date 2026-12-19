@@ -129,7 +129,7 @@ export function Timeline({ tasks, onOpen, onClose }: Props) {
                     <b>{verb}</b> {i.detail}
                   </span>
                   <span className={s.where}>
-                    {i.task.machineId}/{i.task.repo.split('/').pop()}
+                    {i.task.machineId} · {i.task.repo.split('/').pop()}
                   </span>
                   <time dateTime={new Date(i.at).toISOString()}>{ago(i.at)}</time>
                 </button>
