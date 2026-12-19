@@ -1,4 +1,4 @@
-import { History, SunMoon } from 'lucide-react'
+import { History, Plus, SquareTerminal, SunMoon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Agents } from './Agents'
 import s from './App.module.css'
@@ -43,6 +43,14 @@ export function App() {
   const listed = tasks.filter(t => !t.closed)
   const layout = useLayout()
   const focused = layout.columns.flatMap(c => c.blocks).find(b => b.id === layout.focused)
+  // A new terminal goes to the focused block's machine (in a task's worktree), else the first online one.
+  const focusedTask = focused?.kind === 'task' ? tasks.find(t => t.id === focused.target) : undefined
+  const near = focused?.kind === 'terminal' ? focused.target : focusedTask?.machineId
+  const terminalOn = machines.find(m => m.online && m.id === near) ?? machines.find(m => m.online)
+  const openTerminal = (id: string, options?: Parameters<typeof layout.open>[2]) => {
+    layout.open('terminal', id, options)
+    setView('Workspace')
+  }
   // A maximized block takes the sidebar's room too, so maximizing even a lone block visibly does something.
   const wide = view === 'Workspace' && !!layout.maximized
 
@@ -86,6 +94,21 @@ export function App() {
           ))}
         </div>
         <span className={s.spacer} />
+        <button
+          type="button"
+          aria-label="New terminal"
+          title={terminalOn ? `New terminal on ${terminalOn.id}` : 'No machine online'}
+          disabled={!terminalOn}
+          onClick={() =>
+            terminalOn &&
+            openTerminal(terminalOn.id, {
+              cwd: focusedTask?.machineId === terminalOn.id ? `~/.machinefish/worktrees/${focusedTask.id}` : undefined,
+            })
+          }
+        >
+          <SquareTerminal />
+          <Plus />
+        </button>
         <NeedsYou requests={requests} tasks={tasks} />
         <button type="button" className={s.toggle} aria-pressed={timeline} onClick={() => setTimeline(!timeline)}>
           <History /> Timeline
@@ -106,10 +129,7 @@ export function App() {
             layout.open('task', id)
             setView('Workspace')
           }}
-          onOpenTerminal={(id, key) => {
-            layout.open('terminal', id, undefined, key)
-            setView('Workspace')
-          }}
+          onOpenTerminal={(id, key) => openTerminal(id, { id: key })}
           onShowTasks={() => setView('Agents')}
           onStartTask={startingTask}
           onUsage={() => setView('Usage')}
@@ -123,13 +143,7 @@ export function App() {
             <StartTask machines={machines} tasks={tasks} settings={settings} onStart={startingTask} />
           )
         ) : view === 'Machines' ? (
-          <Machines
-            machines={machines}
-            onRun={(id, command) => {
-              layout.open('terminal', id, command)
-              setView('Workspace')
-            }}
-          />
+          <Machines machines={machines} />
         ) : view === 'Agents' ? (
           <Agents
             tasks={listed}
@@ -143,7 +157,7 @@ export function App() {
         ) : view === 'Settings' ? (
           <Settings settings={settings} machines={machines} />
         ) : view === 'Usage' ? (
-          <Usage machines={machines} />
+          <Usage machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
         ) : (
           <span className={s.empty}>{view} view lands in a later PR.</span>
         )}

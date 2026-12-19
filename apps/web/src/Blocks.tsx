@@ -52,6 +52,7 @@ function BlockView({ block, layout, tasks }: Props & { block: Block }) {
             machineId={block.target}
             shellKey={block.id}
             command={block.command}
+            cwd={block.cwd}
             focus={layout.focused === block.id}
           />
         ) : task ? (

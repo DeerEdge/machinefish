@@ -58,7 +58,7 @@ function Legend({ items }: { items: [string, string][] }) {
   )
 }
 
-type Run = (machineId: string, command: AccountCommand) => void
+export type Run = (machineId: string, command: AccountCommand) => void
 
 // Each CLI's own sign-in flows, run in a terminal on the machine: [label, what it does, command].
 const clis: Record<
@@ -94,7 +94,7 @@ function describe({ method, plan, email }: Account) {
 }
 
 /** Sign-in status for each CLI the machine has, with its sign-in or sign-out. */
-function AccountsList({ m, onRun }: { m: MachineState; onRun: Run }) {
+export function AccountsList({ m, onRun }: { m: Pick<MachineState, 'id' | 'online' | 'accounts'>; onRun: Run }) {
   const rows = (Object.keys(clis) as (keyof Accounts)[]).flatMap(cli => {
     const account = m.accounts?.[cli]
     return account ? [{ cli, account, ...clis[cli] }] : []
@@ -139,7 +139,7 @@ function AccountsList({ m, onRun }: { m: MachineState; onRun: Run }) {
   )
 }
 
-function MachineCard({ m, onRun }: { m: MachineState; onRun: Run }) {
+function MachineCard({ m }: { m: MachineState }) {
   const st = m.stats
   const net = Math.max(1, ...m.netRx, ...m.netTx)
   return (
@@ -150,7 +150,6 @@ function MachineCard({ m, onRun }: { m: MachineState; onRun: Run }) {
       <p className={s.meta}>
         {m.os} {m.osVersion} · {m.arch} · {m.online ? (st ? `up ${duration(st.uptime)}` : 'connecting') : 'offline'}
       </p>
-      <AccountsList m={m} onRun={onRun} />
 
       <h4 className={s.label}>Compute & memory</h4>
       <Chart series={{ mem: m.mem.map(v => (v / m.memTotal) * 100), cpu: m.cpu }} max={100} />
@@ -227,12 +226,12 @@ function MachineCard({ m, onRun }: { m: MachineState; onRun: Run }) {
   )
 }
 
-export function Machines({ machines, onRun }: { machines: MachineState[]; onRun: Run }) {
+export function Machines({ machines }: { machines: MachineState[] }) {
   if (!machines.length) return <p className={s.empty}>No machines connected.</p>
   return (
     <div className={s.grid}>
       {machines.map(m => (
-        <MachineCard key={m.id} m={m} onRun={onRun} />
+        <MachineCard key={m.id} m={m} />
       ))}
     </div>
   )

@@ -183,7 +183,7 @@
 .accounts {
   display: grid;
   gap: var(--space-2);
-  margin: 0;
+  margin: var(--space-3) 0 0;
   padding: 0;
   list-style: none;
   font-size: var(--text-sm);
