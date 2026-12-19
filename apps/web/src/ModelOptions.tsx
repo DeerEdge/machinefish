@@ -1,9 +1,6 @@
-import { type Cli, EFFORTS, MODELS } from '@machinefish/protocol'
+import { CATALOG, type Cli, EFFORTS } from '@machinefish/protocol'
 import { Menu } from './Menu'
 
-// Named as each CLI's own picker names them: fable → Claude Fable, gpt-6.3-astra → GPT-6.3-Astra.
-const modelName = (m: string) =>
-  m.startsWith('gpt-') ? m.replace(/\b[a-z]/g, c => c.toUpperCase()).replace('Gpt', 'GPT') : `Claude ${capital(m)}`
 const capital = (word: string) => word[0].toUpperCase() + word.slice(1)
 
 const EFFORT_NAMES: [string, string][] = [
@@ -20,7 +17,10 @@ export function ModelOptions({ cli = 'claude', model = '', effort = '', onChange
       <Menu
         label="Model"
         value={model}
-        options={[['', 'Default model'], ...MODELS[cli].map((m): [string, string] => [m, modelName(m)])]}
+        options={[
+          ['', 'Default model'],
+          ...CATALOG.filter(m => m.cli === cli).map((m): [string, string] => [m.id, m.label]),
+        ]}
         onChange={m => onChange(m || undefined, effort || undefined)}
       />
       <Menu

@@ -3,20 +3,27 @@ import { globSync, readdirSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { EFFORTS, MODELS, type Task, type TaskEvent } from '@machinefish/protocol'
+import { type Cli, EFFORTS, findModel, PROVIDERS, type Task, type TaskEvent } from '@machinefish/protocol'
 
-const ORCHESTRATOR = `You are a machinefish orchestrator. Plan the work, then delegate independent parts to worker \
-agents with the machinefish tools: start_worker runs each in parallel in its own git worktree and branch, on this \
-machine or another one, on Claude or on Codex (OpenAI's GPT models), with the model you pick; use wait, read and send \
-to follow up. When the user asks for subagents, workers, agents or work in parallel, that means start_worker (and \
+// Each CLI's own plan tool, whose steps the chat and the Tasks view show.
+const PLAN = {
+  claude: `create a task list with TaskCreate, before any other work: one task per goal in plain words ("Fix the \
+login redirect", "Test rigorously", "Bump the release"). Then mark each in_progress with TaskUpdate as you start it \
+and completed when it's done`,
+  codex: `make a plan with update_plan, before any other work: one step per goal in plain words ("Fix the login \
+redirect", "Test rigorously", "Bump the release"). Then update it as you start each step and as you finish it`,
+}
+const ORCHESTRATOR = (cli: Cli) => `You are a machinefish orchestrator. Plan the work, then delegate independent \
+parts to worker agents with the machinefish tools: start_worker runs each in parallel in its own git worktree and \
+branch, on this machine or another one, on any model the models tool lists for it (Claude, OpenAI's GPT models on \
+Codex, local or hosted open models): pick by what each is best for and what it costs. Use wait, read and send to \
+follow up. When the user asks for subagents, workers, agents or work in parallel, that means start_worker (and \
 start_verifier for checks): they run as separate agents the user sees and can open, and they are the only agents you \
-can start besides your web-fetch agent, which reads web pages. Workers commit to their branches, so you can merge \
-them (git merge machinefish/<id>) into yours. Do small things yourself and review what workers return. When a request \
-has more than one step, however small, first create a task list with TaskCreate, before any other work: one task per \
-goal in plain words ("Fix the login redirect", "Test rigorously", "Bump the release"). Then mark each in_progress \
-with TaskUpdate as you start it and completed when it's done, even when one command does several: the user follows \
-your progress there. Before you finish, commit and run start_verifier on your branch; fix or delegate what it finds \
-until it passes. End with a summary.`
+can start${cli === 'claude' ? ' besides your web-fetch agent, which reads web pages' : ''}. Workers commit to their \
+branches, so you can merge them (git merge machinefish/<id>) into yours. Do small things yourself and review what \
+workers return. When a request has more than one step, however small, first ${PLAN[cli]}, even when one command does \
+several: the user follows your progress there. Before you finish, commit and run start_verifier on your branch; fix \
+or delegate what it finds until it passes. End with a summary.`
 const WORKER = (commit: string) => `You are a machinefish worker: an orchestrator gave you this task and sees only \
 your final message. Work in your worktree, ${commit}, and end with a short summary of what you did and anything \
 left undone.`
@@ -166,21 +173,26 @@ export async function roleArgs(task: Task, mcpUrl: string, gitDir: string, token
     // Naming them also turns Claude Code's task list on for models that leave it off.
     ...['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'],
     '--append-system-prompt',
-    ORCHESTRATOR,
+    ORCHESTRATOR('claude'),
     '--mcp-config',
     JSON.stringify({ mcpServers: { machinefish } }),
   ]
 }
 
 // The hub checks these too, but this is where they reach a command line. Codex has no effort flag, only its config key.
-export const modelArgs = ({ model, effort, cli = 'claude' }: Task) => [
-  ...(model && MODELS[cli].includes(model) ? ['--model', model] : []),
-  ...(!effort || !EFFORTS.includes(effort)
-    ? []
-    : cli === 'codex'
-      ? ['-c', `model_reasoning_effort="${effort}"`]
-      : ['--effort', effort]),
-]
+export function modelArgs({ model, effort, cli = 'claude' }: Task) {
+  const m = findModel(model)
+  const efforts = effort && (m?.efforts ?? EFFORTS).includes(effort) ? [effort] : []
+  if (cli === 'claude') return [...(m?.cli === cli ? ['--model', m.id] : []), ...efforts.flatMap(e => ['--effort', e])]
+  const config = efforts.map(e => `model_reasoning_effort="${e}"`)
+  if (m?.cli === cli && m.provider !== 'openai') {
+    // Local servers are Codex's built-in providers; hosted ones are defined for the run, leaving the user's config be.
+    const { label, key, url } = PROVIDERS[m.provider] as { label: string; key?: string; url?: string }
+    config.push(`model_provider="${m.provider}"`)
+    if (url) config.push(`model_providers.${m.provider}=${toml({ name: label, base_url: url, env_key: key })}`)
+  }
+  return [...(m?.cli === cli ? ['--model', m.slug ?? m.id] : []), ...config.flatMap(c => ['-c', c])]
+}
 
 // A `-c` value in TOML: JSON strings and booleans are valid TOML, and objects become inline tables.
 const toml = (v: unknown): string =>
@@ -189,12 +201,13 @@ const toml = (v: unknown): string =>
         .map(([k, x]) => `${JSON.stringify(k)}=${toml(x)}`)
         .join(',')}}`
     : JSON.stringify(v)
+
 // Codex's sandbox as a permission profile, since its workspace-write mode can't hide files; its proxy lets commands
 // reach any host but this machine's own services, which plain network access would let through.
-const codexProfile = () =>
+const codexProfile = (more: string[][] = []) =>
   toml({
     extends: ':workspace',
-    filesystem: Object.fromEntries([...secrets().map(p => [p, 'deny']), ...STORES.map(p => [p, 'write'])]),
+    filesystem: Object.fromEntries([...secrets().map(p => [p, 'deny']), ...STORES.map(p => [p, 'write']), ...more]),
     network: { enabled: true, domains: { '*': 'allow' } },
   })
 
@@ -211,14 +224,51 @@ function codexMcpOff() {
   }
 }
 
-/** `codex exec` for a Codex worker, new or resumed. Its sandbox may write the worktree, temp folders and package
- * stores but not the repository's .git, so it can't commit; its changes are committed for it when it finishes. It
- * never asks for approval: nobody could answer. `-c`, since `exec resume` has no sandbox flag. */
-export function codexArgs(task: Task, prompt: string, session?: string, images: string[] = []) {
+/** What a Codex orchestrator needs beyond a worker: the hub's MCP endpoint, and its worktree's git dir and the
+ * repository's, which its commits and merges write. */
+export type CodexOrchestrator = { mcpUrl: string; gitDir: string; commonDir: string }
+
+/** A commit or merge writes the worktree's own git data and the repository's refs, objects and logs. Codex won't let
+ * a whole .git be written, which keeps the repository's config and hooks out of reach; the files that point git at the
+ * repository stay read-only too, or a fake one could run commands through the agent's own, unsandboxed git calls. */
+const gitWrites = ({ gitDir, commonDir }: CodexOrchestrator) => [
+  [gitDir, 'write'],
+  ...['refs', 'objects', 'logs'].map(d => [path.join(commonDir, d), 'write']),
+  ...['commondir', 'gitdir', 'config.worktree'].map(f => [path.join(gitDir, f), 'read']),
+]
+
+/** `codex exec` for a Codex run, new or resumed. A worker's sandbox may write the worktree, temp folders and package
+ * stores but not the repository's .git, so it can't commit; its changes are committed for it when it finishes. An
+ * orchestrator's may also commit and merge, and gets the hub's tools under its own token, which its environment
+ * holds as MACHINEFISH_MCP_TOKEN, kept from the commands it runs. It never asks for approval: nobody could answer. `-c`,
+ * since `exec resume` has no sandbox flag. */
+export function codexArgs(
+  task: Task,
+  prompt: string,
+  session?: string,
+  images: string[] = [],
+  orchestrator?: CodexOrchestrator,
+) {
+  // Its wait blocks for up to 600 s, past Codex's default tool timeout, and approval_policy never would refuse its
+  // tools unless they're approved up front.
+  const machinefish = orchestrator && {
+    url: orchestrator.mcpUrl,
+    bearer_token_env_var: 'MACHINEFISH_MCP_TOKEN',
+    tool_timeout_sec: 660,
+    default_tools_approval_mode: 'approve',
+  }
   const args = [
     '--json',
     ...modelArgs(task),
     ...codexMcpOff(),
+    ...(machinefish
+      ? [
+          '-c',
+          `mcp_servers.machinefish=${toml(machinefish)}`,
+          '-c',
+          'shell_environment_policy.exclude=["MACHINEFISH_MCP_TOKEN"]',
+        ]
+      : []),
     '-c',
     'approval_policy="never"',
     '-c',
@@ -226,7 +276,7 @@ export function codexArgs(task: Task, prompt: string, session?: string, images: 
     '-c',
     'default_permissions="machinefish"',
     '-c',
-    `permissions.machinefish=${codexProfile()}`,
+    `permissions.machinefish=${codexProfile(orchestrator && gitWrites(orchestrator))}`,
     // Its plan tool, whose steps the chat and the Tasks view show.
     '-c',
     'tools.update_plan.enabled=true',
@@ -238,7 +288,11 @@ export function codexArgs(task: Task, prompt: string, session?: string, images: 
     ...images.flatMap(file => ['-i', file]),
     '--',
   ]
-  const role = `${WORKER('leave your changes uncommitted')} machinefish commits them to your branch when you \
+  const role = orchestrator
+    ? ORCHESTRATOR('codex')
+    : task.role === 'verifier'
+      ? VERIFIER
+      : `${WORKER('leave your changes uncommitted')} machinefish commits them to your branch when you \
 finish. Your sandbox can't write the repository's .git, so never run git add, git commit or any other command that \
 changes it, even if the task asks you to commit; git status, diff and log work.`
   return ['exec', ...(session ? ['resume', ...args, session, prompt] : [...args, `${role}\n\n${prompt}`])]
@@ -256,6 +310,11 @@ type CodexItem = {
   query?: string
   action?: { url?: string }
   results?: { title?: string; url?: string }[]
+  server?: string
+  tool?: string
+  arguments?: unknown
+  result?: { content?: unknown }
+  error?: { message?: string }
 }
 
 /** The model a Codex thread's latest turn uses, which its events leave out, from the session log Codex keeps. */
@@ -321,6 +380,14 @@ export function codexEvents(onThread: (id: unknown) => void) {
       const links = (item.results ?? []).filter(r => r?.url).map(({ title, url }) => ({ title, url }))
       const content = links.length ? `Links: ${JSON.stringify(links)}` : `Opened ${url ?? item.query}`
       return [tool({ type: 'tool_use', id, ...call }), tool({ type: 'tool_result', tool_use_id: id, content })]
+    } else if (item?.type === 'mcp_tool_call') {
+      // Named as Claude names an MCP server's tools, so the chat shows the hub's as it does a Claude orchestrator's.
+      const id = `${runId}-${item.id}`
+      if (e.type === 'item.started')
+        return tool({ type: 'tool_use', id, name: `mcp__${item.server}__${item.tool}`, input: item.arguments })
+      if (e.type !== 'item.completed') return
+      const content = item.error?.message ?? item.result?.content
+      return tool({ type: 'tool_result', tool_use_id: id, is_error: item.status !== 'completed', content })
     }
   }
   // By a turn's first item, Codex has logged the model it uses; it's named like Claude's, in an init event.

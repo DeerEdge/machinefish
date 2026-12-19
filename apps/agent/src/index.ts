@@ -35,7 +35,9 @@ import {
   type McpServer,
   type OS,
   PLUGIN_ID,
+  PROVIDERS,
   type Proc,
+  type Runtimes,
   type Settings,
   type Task,
   type TaskEvent,
@@ -45,7 +47,7 @@ import {
 } from '@machinefish/protocol'
 import { type IPty, spawn } from 'node-pty'
 import { WebSocket } from 'ws'
-import { codexArgs, codexEvents, modelArgs, roleArgs, UNSANDBOXED } from './harness.ts'
+import { type CodexOrchestrator, codexArgs, codexEvents, modelArgs, roleArgs, UNSANDBOXED } from './harness.ts'
 import { follow, sessionFile, terminalSessions } from './sessions.ts'
 import { claudeRateLimit, readUsage } from './usage.ts'
 
@@ -528,9 +530,10 @@ function spawnRun(
   args: string[],
   onEvent: (event: TaskEvent) => void,
   after?: () => Promise<unknown>,
+  extraEnv: Record<string, string> = {},
 ) {
   // Codex's sandbox can't write the repository's .git, so its `git status` mustn't try to lock the index there.
-  const env = cmd === 'codex' ? { ...process.env, GIT_OPTIONAL_LOCKS: '0' } : process.env
+  const env = cmd === 'codex' ? { ...process.env, GIT_OPTIONAL_LOCKS: '0', ...extraEnv } : process.env
   const child = spawnProcess(cmd, args, { cwd: path.join(WORKTREES, id), env, stdio: ['ignore', 'pipe', 'inherit'] })
   children.set(id, child)
   createInterface({ input: child.stdout }).on('line', line => {
@@ -602,17 +605,27 @@ function claude(id: string, args: string[]) {
   })
 }
 
-/** A Codex worker, new or resumed; its changes are committed for it when it finishes. */
-function codex(task: Task, prompt: string, session?: string, images: string[] = []) {
+/** A Codex run, new or resumed; what a worker or orchestrator leaves uncommitted is committed when it finishes. */
+async function codex(task: Task, prompt: string, token?: string, session?: string, images: string[] = []) {
+  const dir = path.join(WORKTREES, task.id)
   const translate = codexEvents(thread => saveSession(task.id, thread))
+  let orchestrator: CodexOrchestrator | undefined
+  if (task.role === 'orchestrator' && token)
+    orchestrator = {
+      mcpUrl: MCP_URL,
+      gitDir: await run('git', ['rev-parse', '--absolute-git-dir'], dir),
+      commonDir: await run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], dir),
+    }
   spawnRun(
     task.id,
     'codex',
-    codexArgs(task, prompt, session, images),
+    codexArgs(task, prompt, session, images, orchestrator),
     e => {
       for (const event of translate(e)) report(task.id, event)
     },
-    () => commitAll(path.join(WORKTREES, task.id), prompt),
+    // A verifier's worktree only checks a branch.
+    task.role === 'verifier' ? undefined : () => commitAll(dir, prompt),
+    token ? { MACHINEFISH_MCP_TOKEN: token } : {},
   )
 }
 
@@ -664,7 +677,7 @@ async function runTask(task: Task, token?: string) {
     await gitWrite(['worktree', 'add', '-b', `machinefish/${task.id}`, ...start], repo)
     await gitWrite(['config', baseKey(task.id), base], repo)
     reportBranches()
-    if (task.cli === 'codex') codex(task, task.prompt)
+    if (task.cli === 'codex') await codex(task, task.prompt, token)
     else claude(task.id, ['-p', task.prompt, ...(await claudeArgs(task, token))])
   } catch (e) {
     fail(task.id, errorText(e))
@@ -688,7 +701,7 @@ async function continueTask(task: Task, prompt: string, token?: string, images?:
   try {
     const session = await run('git', ['config', sessionKey(task.id)], path.join(WORKTREES, task.id))
     const files = await saveImages(task.id, images)
-    if (task.cli === 'codex') return codex(task, prompt, session, files)
+    if (task.cli === 'codex') return await codex(task, prompt, token, session, files)
     // Claude reads them with its Read tool, which needs their folder added.
     const text = files.length ? `${prompt}\n\nAttached images:\n${files.join('\n')}` : prompt
     const dirs = files.length ? ['--add-dir', path.join(IMAGES, task.id)] : []
@@ -1048,7 +1061,38 @@ function commandArgs(command: unknown) {
   const login = MCP_LOGIN.exec(command)
   return login ? [login[1], 'mcp', 'login', login[2]] : undefined
 }
-const reportAccounts = () => readAccounts().then(accounts => send({ t: 'accounts', accounts }))
+
+// The local model servers Codex can use, and where each lists its models.
+const SERVERS = {
+  ollama: ['http://127.0.0.1:11434/api/tags', 'models', 'name'],
+  lmstudio: ['http://127.0.0.1:1234/v1/models', 'data', 'id'],
+} as const
+/** What the machine has to run models with; API keys only as whether their env var is set. */
+async function readRuntimes(): Promise<Runtimes> {
+  const which = process.platform === 'win32' ? 'where' : 'which'
+  const found = await Promise.all(
+    ['claude', 'codex', 'gemini'].map(cli =>
+      run(which, [cli]).then(
+        () => cli,
+        () => '',
+      ),
+    ),
+  )
+  const local: Runtimes['local'] = {}
+  for (const [provider, [url, list, name]] of Object.entries(SERVERS)) {
+    const body = await fetch(url, { signal: AbortSignal.timeout(1000) })
+      .then(r => r.json())
+      .catch(() => undefined) // not running
+    if (Array.isArray(body?.[list]))
+      local[provider as keyof typeof SERVERS] = body[list].map((m: Record<string, unknown>) => String(m[name]))
+  }
+  const keys = Object.values(PROVIDERS).flatMap(p => ('key' in p && process.env[p.key] ? [p.key] : []))
+  return { clis: found.filter(Boolean), keys, local }
+}
+const reportAccounts = () =>
+  Promise.all([readAccounts(), readRuntimes()]).then(([accounts, runtimes]) =>
+    send({ t: 'accounts', accounts, runtimes }),
+  )
 
 // Claude Code connects to every server to check it.
 const MCP_TIMEOUT = 60_000
