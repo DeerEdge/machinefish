@@ -1,0 +1,24 @@
+# Local only: design docs, mockups, notes and scratch work
+docs/
+design/
+notes/
+scratch/
+tmp/
+*.tmp
+*.log
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+credentials*.json
+.claude/settings.local.json
+CLAUDE.local.md
+
+# Build output and OS files
+node_modules/
+dist/
+coverage/
+.DS_Store
