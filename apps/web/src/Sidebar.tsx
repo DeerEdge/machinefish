@@ -1,6 +1,7 @@
-import type { MachineState, Task } from '@machinefish/protocol'
+import type { MachineState, Task, TaskState } from '@machinefish/protocol'
 import { FolderGit2, Gauge, ListChecks, Monitor, Plus, Search, Workflow } from 'lucide-react'
 import { AgentLogo } from './AgentLogo'
+import { now } from './activity'
 import s from './Sidebar.module.css'
 
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
@@ -19,7 +20,7 @@ function Spark({ values }: { values: number[] }) {
   )
 }
 
-const Dot = ({ status }: { status: Task['status'] }) => <i className={cx(s.dot, s[status])} />
+export const Dot = ({ status }: { status: Task['status'] }) => <i className={cx(s.dot, s[status])} />
 
 type Props = {
   selected: string
@@ -27,7 +28,13 @@ type Props = {
   onOpenTerminal: (machineId: string) => void
 }
 
-type RowProps = { task: Task; all: Task[]; host?: string; selected: string; onSelect: (taskId: string) => void }
+type RowProps = {
+  task: TaskState
+  all: TaskState[]
+  host?: string
+  selected: string
+  onSelect: (taskId: string) => void
+}
 
 /** An agent and, indented under it, the agents it started, wherever they run. */
 function AgentRow({ task: t, all, host = t.machineId, selected, onSelect }: RowProps) {
@@ -41,7 +48,10 @@ function AgentRow({ task: t, all, host = t.machineId, selected, onSelect }: RowP
       >
         <Dot status={t.status} />
         <AgentLogo agent="claude" />
-        <span className={s.title}>{t.prompt}</span>
+        <span className={s.text}>
+          <span className={s.title}>{t.prompt}</span>
+          {t.status === 'running' && <span className={s.now}>{now(t, all)}</span>}
+        </span>
         <span className={s.meta}>
           {t.role === 'orchestrator' ? t.id : t.role}
           {t.machineId !== host && ` · ${t.machineId}`}
@@ -58,7 +68,7 @@ function AgentRow({ task: t, all, host = t.machineId, selected, onSelect }: RowP
   )
 }
 
-function MachineTree({ m, all, selected, onSelect, onOpenTerminal }: Props & { m: MachineState; all: Task[] }) {
+function MachineTree({ m, all, selected, onSelect, onOpenTerminal }: Props & { m: MachineState; all: TaskState[] }) {
   const tasks = all.filter(t => t.machineId === m.id)
   const repos = Map.groupBy(
     tasks.filter(t => !t.parentId),
@@ -90,7 +100,7 @@ function MachineTree({ m, all, selected, onSelect, onOpenTerminal }: Props & { m
   )
 }
 
-export function Sidebar({ machines, tasks, ...props }: Props & { machines: MachineState[]; tasks: Task[] }) {
+export function Sidebar({ machines, tasks, ...props }: Props & { machines: MachineState[]; tasks: TaskState[] }) {
   return (
     <nav className={s.nav}>
       <div className={s.row}>

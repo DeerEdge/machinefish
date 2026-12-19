@@ -69,9 +69,21 @@
   padding-left: var(--space-4);
 }
 
-.title {
+.text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.title,
+.now {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.now {
+  color: var(--muted);
+  font: var(--text-xs) var(--font-mono);
 }
 
 .spark {
