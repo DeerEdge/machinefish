@@ -19,13 +19,13 @@ export function TaskView({ task, focus }: { task: TaskState; focus: boolean }) {
         </span>
         <button
           type="button"
-          disabled={task.status === 'running'}
+          disabled={task.status === 'running' || task.closed}
           title="Commit the task's changes and open a pull request"
           onClick={() => hub.send({ t: 'task.pr', id: task.id })}
         >
           <GitPullRequest /> Create PR
         </button>
-        <button type="button" aria-pressed={terminal} onClick={() => setTerminal(!terminal)}>
+        <button type="button" aria-pressed={terminal} disabled={task.closed} onClick={() => setTerminal(!terminal)}>
           <SquareTerminal /> Terminal
         </button>
       </header>

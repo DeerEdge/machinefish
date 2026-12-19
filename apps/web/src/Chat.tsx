@@ -397,7 +397,11 @@ export function Chat({ task, focus }: { task: TaskState; focus: boolean }) {
         )}
         <div ref={end} />
       </div>
-      <Composer task={task} focus={focus} />
+      {task.closed ? (
+        <p className={s.closed}>Closed: its worktree was removed</p>
+      ) : (
+        <Composer task={task} focus={focus} />
+      )}
     </div>
   )
 }

@@ -16,7 +16,8 @@ export type Hub = {
   start: (fields: StartFields) => Task | undefined
   send: (task: TaskState, prompt: string) => boolean
   stop: (task: TaskState) => void
-  /** Closes a finished task and the agents it started: their worktrees go, and their branches once merged. */
+  /** Closes a finished task and the agents it started: their worktrees go, and their branches once merged; their
+   * chats stay, read-only, until the caller is closed. */
   close: (task: TaskState) => void
   /** Resolves once the user lets `caller` act on another machine; rejects if they don't. */
   permit: (caller: TaskState, machineId: string, action: string) => Promise<void>
@@ -140,10 +141,11 @@ async function startChild(
 }
 
 async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
-  const children = () => [...hub.tasks.values()].filter(t => t.parentId === caller.id)
+  const children = () => [...hub.tasks.values()].filter(t => t.parentId === caller.id && !t.closed)
   const child = (id: unknown) => {
     const t = hub.tasks.get(String(id))
-    if (t?.parentId !== caller.id) throw new Error(`No worker ${id} of yours; wait closes those it returns finished.`)
+    if (t?.parentId !== caller.id || t.closed)
+      throw new Error(`No worker ${id} of yours; wait closes those it returns finished.`)
     return t
   }
   if (name === 'machines')

@@ -116,6 +116,8 @@ export type Task = {
   model?: string
   /** Its next run's reasoning effort (one of EFFORTS); the CLI's default when unset. */
   effort?: string
+  /** Closed by its orchestrator's `wait`: its worktree is gone, but its chat stays, read-only, until that closes. */
+  closed?: boolean
 }
 /** One line of Claude Code's `--output-format stream-json`, passed through untouched but for `at` (Codex's events
  * are translated into the same shape), or the hub's `{ type: 'prompt', text }` for each message the user sent, or the

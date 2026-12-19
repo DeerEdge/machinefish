@@ -38,6 +38,8 @@ export function App() {
   useEffect(() => localStorage.setItem('timeline', timeline ? 'open' : 'closed'), [timeline])
   const [theme, setTheme] = useState(initialTheme)
   const { machines, tasks, requests, loaded, settings } = useMachinefish()
+  // Agents an orchestrator's wait closed are only opened from its chat.
+  const listed = tasks.filter(t => !t.closed)
   const layout = useLayout()
   const focused = layout.columns.flatMap(c => c.blocks).find(b => b.id === layout.focused)
   // A maximized block takes the sidebar's room too, so maximizing even a lone block visibly does something.
@@ -95,7 +97,7 @@ export function App() {
       {!wide && (
         <Sidebar
           machines={machines}
-          tasks={tasks}
+          tasks={listed}
           settings={settings}
           selected={(focused?.kind === 'task' ? focused.target : focused?.id) ?? ''}
           onSelect={id => {
@@ -128,7 +130,7 @@ export function App() {
           />
         ) : view === 'Agents' ? (
           <Agents
-            tasks={tasks}
+            tasks={listed}
             onOpen={id => {
               layout.open('task', id)
               setView('Workspace')

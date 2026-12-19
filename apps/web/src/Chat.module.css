@@ -25,6 +25,13 @@
   background: var(--raised);
 }
 
+.closed {
+  margin: 0 0 var(--space-3);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+
 .composer:focus-within {
   border-color: var(--muted);
 }
