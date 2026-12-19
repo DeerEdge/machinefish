@@ -1,4 +1,6 @@
-import { type ChildProcess, execFile, spawn as spawnProcess } from 'node:child_process'
+import { type ChildProcess, execFile, execFileSync, spawn as spawnProcess } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { readdir, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -10,6 +12,7 @@ import {
   type HubMessage,
   type MachineInfo,
   type OS,
+  type Proc,
   type Task,
   type TaskEvent,
   unframe,
@@ -27,32 +30,162 @@ let hub: WebSocket | undefined
 // Tasks outlive a hub connection, so they report through whichever socket is current.
 const send = (msg: AgentMessage) => hub?.readyState === WebSocket.OPEN && hub.send(JSON.stringify(msg))
 
+// Kernel versions (Darwin 22.6.0, 6.8.0-generic) mean little to people, so ask for the product name where it's cheap.
+function osVersion() {
+  try {
+    if (process.platform === 'darwin') return execFileSync('sw_vers', ['-productVersion'], { encoding: 'utf8' }).trim()
+    if (process.platform === 'linux')
+      return readFileSync('/etc/os-release', 'utf8').match(/^PRETTY_NAME="?(.*?)"?$/m)?.[1]
+  } catch {} // fall back to the kernel version
+}
+
 const info: MachineInfo = {
   id: os.hostname().split('.')[0],
   os: platforms[process.platform] ?? 'Linux',
+  osVersion: osVersion() ?? os.release(),
   arch: os.arch(),
   cpuModel: os.cpus()[0]?.model ?? 'unknown',
   cores: os.availableParallelism(),
   memTotal: os.totalmem(),
 }
 
-// CPU % is busy time over total time since the previous sample, across all cores.
+// CPU % is busy time over total time since the previous sample, per core and across all of them.
 let last = os.cpus()
-function cpuPercent() {
+function cpuLoad() {
   const now = os.cpus()
-  let busy = 0
-  let total = 0
-  now.forEach((c, i) => {
+  const deltas = now.map((c, i) => {
     const p = last[i]?.times ?? c.times
-    const t = (Object.keys(c.times) as (keyof typeof c.times)[]).reduce((sum, k) => sum + c.times[k] - p[k], 0)
-    busy += t - (c.times.idle - p.idle)
-    total += t
+    const total = (Object.keys(c.times) as (keyof typeof c.times)[]).reduce((sum, k) => sum + c.times[k] - p[k], 0)
+    return [total - (c.times.idle - p.idle), total]
   })
   last = now
-  return total ? Math.round((busy / total) * 100) : 0
+  const percent = ([busy, total]: number[]) => (total ? Math.round((busy / total) * 100) : 0)
+  return { cpu: percent(deltas.reduce(([b, t], [db, dt]) => [b + db, t + dt], [0, 0])), cores: deltas.map(percent) }
 }
 
-const run = (cmd: string, args: string[], cwd: string) =>
+/** Bytes received and sent since boot across non-loopback interfaces. */
+async function netTotals() {
+  if (process.platform === 'linux')
+    // "  eth0: rxBytes …7 more receive fields… txBytes …"
+    return (await readFile('/proc/net/dev', 'utf8'))
+      .split('\n')
+      .slice(2)
+      .map(l => l.trim().split(/[:\s]+/))
+      .filter(f => f.length > 9 && f[0] !== 'lo')
+      .reduce(([rx, tx], f) => [rx + Number(f[1]), tx + Number(f[9])], [0, 0])
+  // Windows has no per-interface byte counters short of PowerShell; `netstat -e` sums them, Bytes on the first row.
+  if (process.platform === 'win32')
+    return (
+      (await run('netstat', ['-e']))
+        .match(/^\D+(\d+)\s+(\d+)\s*$/m)
+        ?.slice(1)
+        .map(Number) ?? [0, 0]
+    )
+  // One <Link#n> row per interface; read from the end because the Address column can be empty.
+  return (await run('netstat', ['-ibn']))
+    .split('\n')
+    .map(l => l.trim().split(/\s+/))
+    .filter(f => f[2]?.startsWith('<Link') && f[0] !== 'lo0')
+    .reduce(([rx, tx], f) => [rx + Number(f.at(-5)), tx + Number(f.at(-2))], [0, 0])
+}
+
+let lastNet = { at: 0, rx: 0, tx: 0 }
+async function netRates() {
+  const [rx, tx] = await netTotals()
+  const at = Date.now()
+  // Counters reset when an interface goes away (and wrap at 4 GB on Windows), so a drop reads as zero, not negative.
+  const rate = (now: number, prev: number) =>
+    lastNet.at ? Math.max(0, Math.round(((now - prev) * 1000) / (at - lastNet.at))) : 0
+  const rates = { netRx: rate(rx, lastNet.rx), netTx: rate(tx, lastNet.tx) }
+  lastNet = { at, rx, tx }
+  return rates
+}
+
+// /proc counts CPU time in USER_HZ ticks (100 on every mainstream architecture) and memory in pages.
+const USER_HZ = 100
+const PAGE = process.platform === 'linux' ? Number(execFileSync('getconf', ['PAGESIZE'], { encoding: 'utf8' })) : 0
+
+/** Every process, with `time` its CPU seconds since it started. */
+async function listProcs(): Promise<(Omit<Proc, 'cpu'> & { time: number })[]> {
+  if (process.platform === 'linux') {
+    const pids = (await readdir('/proc')).filter(d => /^\d+$/.test(d))
+    const stats = await Promise.all(pids.map(pid => readFile(`/proc/${pid}/stat`, 'utf8').catch(() => '')))
+    return stats.filter(Boolean).map(s => {
+      // "pid (name) state …": the name can contain spaces and parentheses, so fields count from the last ')'.
+      const f = s.slice(s.lastIndexOf(')') + 2).split(' ')
+      const name = s.slice(s.indexOf('(') + 1, s.lastIndexOf(')'))
+      const time = (Number(f[11]) + Number(f[12])) / USER_HZ
+      return { pid: Number.parseInt(s, 10), name, time, mem: Number(f[21]) * PAGE, threads: Number(f[17]) }
+    })
+  }
+  if (process.platform === 'win32') {
+    const cmd =
+      "Get-Process | Select-Object Id,ProcessName,CPU,WorkingSet64,@{n='T';e={$_.Threads.Count}} | ConvertTo-Json"
+    const procs = JSON.parse(await run('powershell.exe', ['-NoProfile', '-Command', cmd]))
+    // CPU is null for processes we may not inspect.
+    return procs.map((p: { Id: number; ProcessName: string; CPU: number | null; WorkingSet64: number; T: number }) => ({
+      pid: p.Id,
+      name: p.ProcessName,
+      time: p.CPU ?? 0,
+      mem: p.WorkingSet64,
+      threads: p.T,
+    }))
+  }
+  // macOS ps has no thread count column, so threads are counted afterwards for the top few only.
+  return (await run('ps', ['-axo', 'pid=,time=,rss=,comm='])).split('\n').map(l => {
+    const [pid, time, rss, ...comm] = l.trim().split(/\s+/)
+    const seconds = time.split(':').reduce((sum, part) => sum * 60 + Number(part), 0)
+    return { pid: Number(pid), name: path.basename(comm.join(' ')), time: seconds, mem: Number(rss) * 1024, threads: 0 }
+  })
+}
+
+let lastProcs = { at: 0, times: new Map<number, number>() }
+/** The 10 busiest processes since the previous call; none on the first, which has nothing to compare with. */
+async function topProcs() {
+  const procs = await listProcs()
+  const at = Date.now()
+  const seconds = (at - lastProcs.at) / 1000
+  const top = lastProcs.at
+    ? procs
+        .map(({ time, ...p }) => ({
+          ...p,
+          cpu: Math.round(((time - (lastProcs.times.get(p.pid) ?? time)) / seconds) * 1000) / 10,
+        }))
+        .sort((a, b) => b.cpu - a.cpu)
+        .slice(0, 10)
+    : []
+  lastProcs = { at, times: new Map(procs.map(p => [p.pid, p.time])) }
+  if (process.platform === 'darwin' && top.length) {
+    // `ps -M` prints a row per thread, each ending in its process id.
+    const rows = (await run('ps', ['-M', '-o', 'pid=', '-p', top.map(p => p.pid).join(',')])).split('\n')
+    for (const p of top) p.threads = rows.filter(r => r.trim().split(/\s+/).at(-1) === String(p.pid)).length
+  }
+  return top
+}
+
+// Listing processes costs far more than the rest, so it runs every third sample and the last list is reused between.
+// Each sample finishes before the next is scheduled, so a slow one delays the next rather than overlapping it.
+let procs: Proc[] = []
+async function sample(n: number) {
+  const [net, top] = await Promise.all([
+    netRates().catch(e => {
+      console.error('network stats:', e)
+      return { netRx: 0, netTx: 0 }
+    }),
+    n % 3
+      ? procs
+      : topProcs().catch(e => {
+          console.error('process list:', e)
+          return procs
+        }),
+  ])
+  procs = top
+  const memUsed = os.totalmem() - os.freemem()
+  send({ t: 'stats', ...cpuLoad(), memUsed, load: os.loadavg(), uptime: os.uptime(), ...net, procs })
+  setTimeout(() => sample(n + 1), STATS_MS)
+}
+
+const run = (cmd: string, args: string[], cwd?: string) =>
   promisify(execFile)(cmd, args, { cwd, maxBuffer: 64 << 20 }).then(r => r.stdout.trim())
 const errorText = (e: unknown) => String((e as { stderr?: string }).stderr || e).trim()
 const MAX_DIFF = 2 << 20
@@ -155,13 +288,11 @@ async function continueTask(id: string, prompt: string) {
 function connect(attempt = 0) {
   const ws = new WebSocket(HUB_URL)
   hub = ws
-  let timer: NodeJS.Timeout | undefined
 
   ws.on('open', () => {
     attempt = 0
     console.log(`connected to ${HUB_URL} as ${info.id}`)
     send({ t: 'hello', machine: info })
-    timer = setInterval(() => send({ t: 'stats', cpu: cpuPercent(), memUsed: os.totalmem() - os.freemem() }), STATS_MS)
   })
   ws.on('message', (data, binary) => {
     if (binary) {
@@ -193,7 +324,6 @@ function connect(attempt = 0) {
   })
   ws.on('error', () => {}) // reported via 'close'
   ws.on('close', () => {
-    clearInterval(timer)
     // Without scrollback resume yet, a terminal can't be reattached, so don't leave shells running.
     for (const pty of terminals.values()) pty.kill()
     terminals.clear()
@@ -204,3 +334,4 @@ function connect(attempt = 0) {
 }
 
 connect()
+sample(0)

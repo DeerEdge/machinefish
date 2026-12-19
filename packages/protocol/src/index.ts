@@ -2,12 +2,40 @@
 
 export type OS = 'macOS' | 'Linux' | 'Windows'
 
-export type MachineInfo = { id: string; os: OS; arch: string; cpuModel: string; cores: number; memTotal: number }
+export type MachineInfo = {
+  id: string
+  os: OS
+  osVersion: string
+  arch: string
+  cpuModel: string
+  cores: number
+  memTotal: number
+}
 
-export type Stats = { cpu: number; memUsed: number }
+/** A process on the machine. `cpu` is percent of one core (can exceed 100); `mem` is resident bytes. */
+export type Proc = { pid: number; name: string; cpu: number; mem: number; threads: number }
 
-/** What the hub tells browsers about a machine. `cpu` is recent history, oldest first. */
-export type MachineState = MachineInfo & { online: boolean; cpu: number[]; memUsed: number }
+/** One telemetry sample from an agent. Network rates are bytes per second since the previous sample. */
+export type Stats = {
+  cpu: number
+  cores: number[]
+  memUsed: number
+  load: number[]
+  uptime: number
+  netRx: number
+  netTx: number
+  procs: Proc[]
+}
+
+/** What the hub tells browsers about a machine: its info, the latest sample, and recent history, oldest first. */
+export type MachineState = MachineInfo & {
+  online: boolean
+  cpu: number[]
+  mem: number[]
+  netRx: number[]
+  netTx: number[]
+  stats?: Stats
+}
 
 export type Size = { cols: number; rows: number }
 
