@@ -47,7 +47,7 @@ function AgentRow({ task: t, all, host = t.machineId, selected, onSelect }: RowP
         onClick={() => onSelect(t.id)}
       >
         <Dot status={t.status} />
-        <AgentLogo agent="claude" />
+        <AgentLogo agent={t.cli ?? 'claude'} />
         <span className={s.text}>
           <span className={s.title}>{t.prompt}</span>
           {t.status === 'running' && <span className={s.now}>{now(t, all)}</span>}

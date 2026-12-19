@@ -129,8 +129,10 @@ function transcript(events: TaskEvent[]) {
       else if (e.type === 'error') out.push({ kind: 'error', key, text: String(e.message) })
       else if (e.type === 'pr') out.push({ kind: 'note', key, text: `Opened ${e.url}` })
       else if (e.type === 'result') {
+        // Codex reports neither turns nor cost.
+        const turns = typeof e.num_turns === 'number' ? ` · ${e.num_turns} turns` : ''
         const cost = typeof e.total_cost_usd === 'number' ? ` · $${e.total_cost_usd.toFixed(2)}` : ''
-        const text = `${String(e.subtype).replace('_', ' ')} · ${e.num_turns} turns${cost}`
+        const text = `${String(e.subtype).replace('_', ' ')}${turns}${cost}`
         out.push({ kind: e.is_error ? 'error' : 'note', key, text })
       } else if (e.type === 'assistant')
         for (const [i, c] of contentOf(e).entries()) {
