@@ -1,4 +1,4 @@
-import { HUB_PORT } from '@fleet/protocol'
+import { HUB_PORT } from '@machinefish/protocol'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 

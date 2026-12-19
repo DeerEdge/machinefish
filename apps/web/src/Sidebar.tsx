@@ -1,4 +1,4 @@
-import type { MachineState, Task } from '@fleet/protocol'
+import type { MachineState, Task } from '@machinefish/protocol'
 import { FolderGit2, Gauge, ListChecks, Monitor, Plus, Search, Workflow } from 'lucide-react'
 import { AgentLogo } from './AgentLogo'
 import s from './Sidebar.module.css'

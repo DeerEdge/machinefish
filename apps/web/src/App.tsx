@@ -5,8 +5,8 @@ import { Blocks } from './Blocks'
 import { Machines } from './Machines'
 import { NewTask } from './NewTask'
 import { Sidebar } from './Sidebar'
-import { useFleet } from './useFleet'
 import { useLayout } from './useLayout'
+import { useMachinefish } from './useMachinefish'
 
 const views = ['Workspace', 'Board', 'Machines'] as const
 type Theme = 'light' | 'dark'
@@ -20,7 +20,7 @@ function initialTheme(): Theme {
 export function App() {
   const [view, setView] = useState<(typeof views)[number]>('Workspace')
   const [theme, setTheme] = useState(initialTheme)
-  const { machines, tasks } = useFleet()
+  const { machines, tasks } = useMachinefish()
   const layout = useLayout()
   const focused = layout.columns.flatMap(c => c.blocks).find(b => b.id === layout.focused)
 
@@ -32,7 +32,7 @@ export function App() {
   return (
     <div className={s.app}>
       <header className={s.header}>
-        <span className={s.brand}>fleet</span>
+        <span className={s.brand}>machinefish</span>
         <div className={s.views}>
           {views.map(v => (
             <button type="button" key={v} aria-pressed={v === view} onClick={() => setView(v)}>

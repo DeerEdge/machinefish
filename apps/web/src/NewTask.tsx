@@ -1,4 +1,4 @@
-import type { MachineState } from '@fleet/protocol'
+import type { MachineState } from '@machinefish/protocol'
 import { Plus } from 'lucide-react'
 import { useRef } from 'react'
 import { hub } from './hub'

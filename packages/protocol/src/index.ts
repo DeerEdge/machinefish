@@ -39,7 +39,7 @@ export type MachineState = MachineInfo & {
 
 export type Size = { cols: number; rows: number }
 
-/** A headless agent run in its own git worktree on branch `fleet/<id>`. */
+/** A headless agent run in its own git worktree on branch `machinefish/<id>`. */
 export type Task = {
   id: string
   machineId: string
@@ -61,7 +61,7 @@ export type AgentMessage =
   | { t: 'task.exit'; id: string; ok: boolean }
   | { t: 'task.diff'; id: string; diff: string; error?: string }
 
-/** Hub → agent. Stream ids are assigned by the hub and unique across the fleet. */
+/** Hub → agent. Stream ids are assigned by the hub and unique across machines. */
 export type HubMessage =
   | ({ t: 'term.open'; stream: number } & Size)
   | ({ t: 'term.resize'; stream: number } & Size)

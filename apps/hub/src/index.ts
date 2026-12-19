@@ -11,7 +11,7 @@ import {
   type TaskEvent,
   type TaskState,
   unframe,
-} from '@fleet/protocol'
+} from '@machinefish/protocol'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
 
 const HISTORY = 60
@@ -157,7 +157,7 @@ clients.on('connection', ws => {
 })
 
 // The built web UI, served from the hub so the desktop app (and a browser) load it same-origin with the API.
-const UI_DIR = process.env.FLEET_UI_DIR ?? path.resolve(import.meta.dirname, '../../web/dist')
+const UI_DIR = process.env.MACHINEFISH_UI_DIR ?? path.resolve(import.meta.dirname, '../../web/dist')
 const types: Record<string, string> = {
   '.html': 'text/html',
   '.js': 'text/javascript',

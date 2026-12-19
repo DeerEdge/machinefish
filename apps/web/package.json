@@ -1,5 +1,5 @@
 {
-  "name": "@fleet/web",
+  "name": "@machinefish/web",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,7 +8,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@fleet/protocol": "workspace:*",
+    "@machinefish/protocol": "workspace:*",
     "@fontsource-variable/geist": "^5.3.1",
     "@fontsource/departure-mono": "^5.2.2",
     "@fontsource/geist-pixel": "^5.3.1",

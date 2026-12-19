@@ -1,9 +1,9 @@
-import type { MachineState, TaskState } from '@fleet/protocol'
+import type { MachineState, TaskState } from '@machinefish/protocol'
 import { useEffect, useState } from 'react'
 import { hub } from './hub'
 
 /** Live machines and tasks from the hub. */
-export function useFleet() {
+export function useMachinefish() {
   const [machines, setMachines] = useState<MachineState[]>([])
   const [tasks, setTasks] = useState<Record<string, TaskState>>({})
   useEffect(

@@ -1,5 +1,5 @@
 {
-  "name": "@fleet/hub",
+  "name": "@machinefish/hub",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,7 +12,7 @@
     "typescript": "^7.1.2"
   },
   "dependencies": {
-    "@fleet/protocol": "workspace:*",
+    "@machinefish/protocol": "workspace:*",
     "ws": "^8.23.3"
   }
 }

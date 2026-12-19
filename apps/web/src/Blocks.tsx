@@ -1,4 +1,4 @@
-import type { TaskState } from '@fleet/protocol'
+import type { TaskState } from '@machinefish/protocol'
 import { Maximize2, Minimize2, SquareTerminal, X } from 'lucide-react'
 import { AgentLogo } from './AgentLogo'
 import s from './Blocks.module.css'
