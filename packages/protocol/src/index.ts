@@ -43,7 +43,13 @@ export type MachineState = MachineInfo & {
   accounts?: Accounts
   sessions?: TerminalSession[]
   mcp?: McpServer[]
+  branches?: Branch[]
 }
+
+/** A task's branch `machinefish/<id>` in a repository on the machine (`repo`, home as `~`): the commits it has that
+ * `base`, the branch the repository has checked out, lacks; `worktree`: its task's worktree is still there, holding
+ * uncommitted `changes` or not. */
+export type Branch = { id: string; repo: string; base: string; ahead: number; worktree: boolean; changes: boolean }
 
 /** An MCP server one of the machine's CLIs has, as its own list reports it: Claude Code checks each one's connection,
  * Codex only knows whether it's signed in. `url`: an HTTP or SSE server's. */
@@ -252,6 +258,10 @@ export type AgentMessage =
   | TaskReport
   /** `kept`: its branch stayed because it isn't merged yet (or cleaning up failed, with `error`). */
   | { t: 'task.closed'; id: string; kept: boolean; error?: string }
+  /** The machine's task branches, on connecting and after anything that may change them. */
+  | { t: 'branches'; branches: Branch[] }
+  /** How merging or deleting a branch went, for the user. */
+  | { t: 'notice'; text: string }
   | { t: 'task.diff'; id: string; diff: string; error?: string }
   | { t: 'config'; config: Config }
   | ({ t: 'plugin.result' } & PluginInstall & { error?: string })
@@ -294,8 +304,14 @@ export type HubMessage =
   /** Per task, the number of the last report the hub stored: the agent drops its reports up to it. `all`: the answer
    * to its hello, listing every task of the machine the hub has, so the agent drops the reports of any other. */
   | { t: 'task.acked'; seqs: Record<string, number>; all?: true }
-  /** Removes its worktree, and its branch once merged into the repo's HEAD or its parent's branch. */
-  | { t: 'task.close'; task: Task }
+  /** Removes its worktree, and its branch once merged into the repo's HEAD or its parent's branch; `discard`: the
+   * worktree's changes and the branch go, merged or not. */
+  | { t: 'task.close'; task: Task; discard?: true }
+  /** Merges a branch into the branch its repository has checked out, committing its worktree's changes (as `prompt`)
+   * first; never forced, and not over uncommitted changes there. */
+  | { t: 'branch.merge'; repo: string; id: string; prompt?: string }
+  /** Deletes a branch with its worktree, if any, merged or not. */
+  | { t: 'branch.delete'; repo: string; id: string }
   /** Everything any machine has; agents add what they lack. */
   | { t: 'config'; config: Config }
   | ({ t: 'plugin.install' } & PluginInstall)
@@ -341,6 +357,11 @@ export type ClientRequest =
   | { t: 'task.stop'; id: string }
   /** Closes a finished task and the agents it started, once none of them runs. */
   | { t: 'task.close'; id: string }
+  /** One of the machine's `branches`; deleting an open top-level task's discards the task with it. */
+  | { t: 'branch.merge'; machineId: string; repo: string; id: string }
+  | { t: 'branch.delete'; machineId: string; repo: string; id: string }
+  /** Removes an offline machine and its tasks from the hub. */
+  | { t: 'machine.forget'; id: string }
   /** Picks the model and effort for the task's next run; unset goes back to the default. */
   | { t: 'task.model'; id: string; model?: string; effort?: string }
   /** On `machineId`, or on every online machine when unset; `repo` needs a machine. */
@@ -389,6 +410,7 @@ export type ClientMessage =
   | { t: 'notice'; text: string }
   | { t: 'requests'; requests: Handshake[] }
   | { t: 'machine'; machine: MachineState }
+  | { t: 'machine.removed'; id: string }
   | { t: 'term.opened'; ref: string; stream: number }
   /** `lost`: the machine went away, but the shell may still be there to reattach to. */
   | { t: 'term.exit'; stream: number; lost?: boolean }

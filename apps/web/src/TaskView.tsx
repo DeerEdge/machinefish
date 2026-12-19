@@ -1,18 +1,69 @@
-import type { TaskState } from '@machinefish/protocol'
-import { GitBranch, GitPullRequest } from 'lucide-react'
-import { modelOf } from './activity'
+import type { Branch, TaskState } from '@machinefish/protocol'
+import { GitBranch, GitMerge, GitPullRequest, Trash2 } from 'lucide-react'
+import { count, modelOf } from './activity'
 import { Chat } from './Chat'
 import { hub } from './hub'
 import s from './TaskView.module.css'
 
-/** The task's chat. `focus`: the chat takes the keyboard as it opens. */
-export function TaskView({ task, focus }: { task: TaskState; focus: boolean }) {
+/** Where a task's work is: how far its branch is ahead of what its repository has checked out. */
+export function whereIs(b: Branch) {
+  const work = [b.ahead && count(b.ahead, 'commit'), b.changes && 'uncommitted changes'].filter(Boolean).join(' and ')
+  return work ? `${work} not in ${b.base}` : `all in ${b.base}`
+}
+
+/** Merge into the repository's checked-out branch, and Discard; `discard` false where only the orchestrator may. */
+export function BranchActions({
+  machineId,
+  branch,
+  discard = true,
+}: {
+  machineId: string
+  branch: Branch
+  discard?: boolean
+}) {
+  const { repo, id, base } = branch
+  return (
+    <>
+      <button
+        type="button"
+        disabled={!branch.ahead && !branch.changes}
+        title={`Merge machinefish/${id} into ${base} in ${repo}`}
+        onClick={() => hub.send({ t: 'branch.merge', machineId, repo, id })}
+      >
+        <GitMerge /> Merge into {base}
+      </button>
+      {discard && (
+        <button
+          type="button"
+          title={`Delete machinefish/${id}${branch.worktree ? ' and its worktree' : ''}`}
+          onClick={() =>
+            confirm(
+              `Delete machinefish/${id} in ${repo}${branch.worktree ? ', its worktree and this chat' : ''}?${branch.ahead || branch.changes ? ` Its ${whereIs(branch)} will be lost.` : ''}`,
+            ) && hub.send({ t: 'branch.delete', machineId, repo, id })
+          }
+        >
+          <Trash2 /> {branch.worktree ? 'Discard' : 'Delete'}
+        </button>
+      )}
+    </>
+  )
+}
+
+/** The task's chat, under where its work is. `focus`: the chat takes the keyboard as it opens. */
+export function TaskView({ task, branch, focus }: { task: TaskState; branch?: Branch; focus: boolean }) {
+  const idle = task.status !== 'running'
   return (
     <article className={s.task}>
       <header className={s.header}>
         <span className={s.meta}>
-          <GitBranch /> {[`machinefish/${task.id}`, modelOf(task), task.status].filter(Boolean).join(' · ')}
+          <GitBranch />{' '}
+          {[`machinefish/${task.id}`, branch && whereIs(branch), modelOf(task), task.status]
+            .filter(Boolean)
+            .join(' · ')}
         </span>
+        {branch && idle && (
+          <BranchActions machineId={task.machineId} branch={branch} discard={!task.parentId || task.closed} />
+        )}
         <button
           type="button"
           disabled={task.status === 'running' || task.closed}
