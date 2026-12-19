@@ -78,11 +78,6 @@
   padding: 0 var(--space-3) var(--space-3);
 }
 
-.empty {
-  place-self: center;
-  color: var(--muted);
-}
-
 @media (max-width: 860px) {
   .app,
   .wide.withTimeline {
