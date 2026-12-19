@@ -135,6 +135,8 @@ export type AgentMessage =
   | { t: 'term.exit'; stream: number }
   | { t: 'task.event'; id: string; event: TaskEvent }
   | { t: 'task.exit'; id: string; ok: boolean }
+  /** `kept`: its branch stayed because it isn't merged yet (or cleaning up failed, with `error`). */
+  | { t: 'task.closed'; id: string; kept: boolean; error?: string }
   | { t: 'task.diff'; id: string; diff: string; error?: string }
   | { t: 'config'; config: Config }
   | ({ t: 'plugin.result' } & PluginInstall & { error?: string })
@@ -163,6 +165,8 @@ export type HubMessage =
   | { t: 'task.pr'; task: Task }
   | { t: 'task.send'; task: Task; prompt: string; token?: string }
   | { t: 'task.stop'; id: string }
+  /** Removes its worktree, and its branch once merged into the repo's HEAD or its parent's branch. */
+  | { t: 'task.close'; task: Task }
   /** Everything any machine has; agents add what they lack. */
   | { t: 'config'; config: Config }
   | ({ t: 'plugin.install' } & PluginInstall)
@@ -191,6 +195,8 @@ export type ClientRequest =
   | { t: 'task.pr'; id: string }
   | { t: 'task.send'; id: string; prompt: string }
   | { t: 'task.stop'; id: string }
+  /** Closes a finished task and the agents it started, once none of them runs. */
+  | { t: 'task.close'; id: string }
   /** Picks the model and effort for the task's next run; unset goes back to the default. */
   | { t: 'task.model'; id: string; model?: string; effort?: string }
   /** On `machineId`, or on every online machine when unset; `repo` needs a machine. */
