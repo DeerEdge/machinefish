@@ -316,14 +316,35 @@ const CHECKS = [
 ]
 
 /** Tells a run its role and what it may do; orchestrators also get the hub's tools, under their own token. */
-function roleArgs(task: Task, token?: string) {
+// Headless runs can't approve tools, so orchestrators and workers may use the MCP servers of installed plugins:
+// the user installed them for agents to use. Verifiers keep to their checks.
+async function pluginTools() {
+  const file = path.join(os.homedir(), '.claude', 'plugins', 'installed_plugins.json')
+  const json = (f: string) =>
+    readFile(f, 'utf8')
+      .then(JSON.parse)
+      .catch(() => ({}))
+  const servers = (v: unknown) => (v && typeof v === 'object' ? Object.keys(v) : []) // plugin.json may give a path
+  const rules = new Set<string>()
+  for (const [id, installs] of Object.entries<{ installPath: string }[]>((await json(file)).plugins ?? {}))
+    for (const { installPath } of installs) {
+      const mcp = await json(path.join(installPath, '.mcp.json'))
+      const manifest = await json(path.join(installPath, '.claude-plugin', 'plugin.json'))
+      for (const server of [...servers(mcp.mcpServers ?? mcp), ...servers(manifest.mcpServers)])
+        rules.add(`mcp__plugin_${id.split('@')[0]}_${server}`)
+    }
+  return [...rules]
+}
+
+async function roleArgs(task: Task, token?: string) {
   if (task.role === 'verifier')
     return ['--permission-mode', 'default', '--append-system-prompt', VERIFIER, '--allowedTools', ...CHECKS]
   // acceptEdits: file edits (and filesystem-only shell commands) in the worktree run unprompted; anything else
   // needs a permission rule, since headless runs cannot ask.
   const commits = ['--permission-mode', 'acceptEdits', '--allowedTools', 'Bash(git add:*)', 'Bash(git commit:*)']
   // Workers also run the project's checks, so they can test what they wrote.
-  if (task.role === 'worker' || !token) return [...commits, ...CHECKS, '--append-system-prompt', WORKER]
+  const plugins = await pluginTools()
+  if (task.role === 'worker' || !token) return [...commits, ...CHECKS, ...plugins, '--append-system-prompt', WORKER]
   const servers = { machinefish: { type: 'http', url: MCP_URL, headers: { Authorization: `Bearer ${token}` } } }
   return [
     ...commits,
@@ -334,6 +355,7 @@ function roleArgs(task: Task, token?: string) {
     '--allowedTools',
     'mcp__machinefish',
     'Bash(git merge:*)',
+    ...plugins,
   ]
 }
 
@@ -384,13 +406,13 @@ async function runTask(task: Task, token?: string) {
   } catch (e) {
     return fail(task.id, errorText(e))
   }
-  claude(task.id, ['-p', task.prompt, ...roleArgs(task, token)])
+  claude(task.id, ['-p', task.prompt, ...(await roleArgs(task, token))])
 }
 
 async function continueTask(task: Task, prompt: string, token?: string) {
   try {
     const session = await run('git', ['config', sessionKey(task.id)], path.join(WORKTREES, task.id))
-    claude(task.id, ['-p', prompt, '--resume', session, ...roleArgs(task, token)])
+    claude(task.id, ['-p', prompt, '--resume', session, ...(await roleArgs(task, token))])
   } catch (e) {
     fail(task.id, errorText(e))
   }
