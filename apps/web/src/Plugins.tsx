@@ -1,5 +1,5 @@
 import type { DirectoryEntry, MachineState } from '@machinefish/protocol'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { type CatalogItem, catalog } from './catalog'
 import { hub } from './hub'
 import s from './Plugins.module.css'
@@ -61,6 +61,7 @@ export function Plugins({ machines }: { machines: MachineState[] }) {
   }, [])
   const searching = query.trim() !== ''
   const rows: Row[] = searching ? search(directory ?? [], query) : catalog
+  const table = useRef<HTMLDivElement>(null)
 
   function install(plugin: string) {
     const path = machineId ? repo.trim() : ''
@@ -78,7 +79,10 @@ export function Plugins({ machines }: { machines: MachineState[] }) {
           type="search"
           className={s.search}
           value={query}
-          onChange={e => setQuery(e.target.value)}
+          onChange={e => {
+            setQuery(e.target.value)
+            table.current?.scrollTo({ top: 0 })
+          }}
           placeholder="Search every plugin, skill and MCP server"
           aria-label="Search plugins"
         />
@@ -99,7 +103,7 @@ export function Plugins({ machines }: { machines: MachineState[] }) {
         )}
         {offline && <span className={s.error}>Not connected</span>}
       </div>
-      <div className={s.table}>
+      <div className={s.table} ref={table}>
         <div className={s.head}>
           {['Plugin', 'Description', 'Installed on', 'Status', ''].map(h => (
             <span key={h}>{h}</span>
@@ -111,12 +115,12 @@ export function Plugins({ machines }: { machines: MachineState[] }) {
         {rows.map(item => (
           <div key={item.id} className={s.row}>
             <span className={s.stack}>
-              {item.name}
-              {item.source && <span className={s.muted}>{item.source}</span>}
+              <span className={s.line}>{item.name}</span>
+              {item.source && <span className={`${s.line} ${s.muted}`}>{item.source}</span>}
             </span>
             <span className={s.stack}>
-              {item.description}
-              {item.needs && <span className={s.muted}>Needs {item.needs}</span>}
+              <span className={s.description}>{item.description}</span>
+              {item.needs && <span className={`${s.line} ${s.muted}`}>Needs {item.needs}</span>}
             </span>
             <span className={s.badges}>
               {machines

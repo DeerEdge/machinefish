@@ -34,7 +34,10 @@
 
 .table {
   display: grid;
-  grid-template-columns: auto minmax(0, 3fr) minmax(0, 1fr) minmax(0, 2fr) auto;
+  /* Fixed tracks, so typing a search never reflows the columns. */
+  grid-template-columns:
+    var(--plugin-name-width) minmax(0, 1fr) var(--plugin-machines-width) var(--plugin-status-width)
+    var(--plugin-action-width);
   align-content: start;
   overflow: auto;
   font-size: var(--text-sm);
@@ -62,6 +65,13 @@
   border-radius: var(--radius-md);
 }
 
+/* Every row two lines tall, with or without a source line. On a cell, not the row: a row's own min-height would
+ * become its height once the table scrolls, letting taller content spill. */
+.row > :first-child {
+  justify-content: center;
+  min-height: calc(2lh + var(--space-1));
+}
+
 .row:hover {
   background: var(--hover);
 }
@@ -71,6 +81,27 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
+  min-width: 0;
+}
+
+.line {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.description {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+/* With a "Needs …" line below, the description keeps to one so the row stays two lines tall. */
+.description:not(:last-child) {
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
 }
 
 .badges {
