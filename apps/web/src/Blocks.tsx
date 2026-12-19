@@ -26,6 +26,7 @@ function BlockView({ block, layout, tasks }: Props & { block: Block }) {
         <button
           type="button"
           aria-label={isMax ? 'Restore' : 'Maximize'}
+          title={isMax ? 'Restore the sidebar and other blocks' : 'Fill the window with this block'}
           onClick={() => layout.toggleMaximized(block.id)}
         >
           {isMax ? <Minimize2 /> : <Maximize2 />}
@@ -33,6 +34,7 @@ function BlockView({ block, layout, tasks }: Props & { block: Block }) {
         <button
           type="button"
           aria-label="Close"
+          title="Close"
           onClick={() => {
             if (block.kind === 'terminal') hub.send({ t: 'term.kill', machineId: block.target, key: block.id })
             layout.close(block.id)

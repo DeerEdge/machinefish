@@ -11,12 +11,23 @@
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md);
   white-space: nowrap;
-  cursor: pointer;
 }
 
-.row:hover,
+button.row:focus-visible {
+  outline: var(--rule) solid var(--info);
+  outline-offset: calc(-1 * var(--rule));
+}
+
+/* Only rows that do something react to the pointer, so they read as clickable. */
+button.row:enabled:hover,
 .row.selected {
   background: var(--hover);
+}
+
+.link {
+  width: 100%;
+  background: none;
+  color: inherit;
 }
 
 .meta {

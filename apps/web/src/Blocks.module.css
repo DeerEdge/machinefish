@@ -65,7 +65,8 @@
   color: inherit;
 }
 
-.header button:hover {
+.header button:is(:hover, :focus-visible) {
+  background: var(--hover);
   color: var(--text);
 }
 
