@@ -25,12 +25,22 @@
   --header-height: 46px;
   --titlebar-inset: 80px; /* room for the macOS traffic lights */
   --sidebar-width: 280px;
+  --logo-size: 24px;
   --card-width: 340px;
   --chart-height: 84px;
   --chart-height-sm: 48px;
   --swatch: 8px;
   --core-height: 10px;
   --num-col: 64px;
+
+  /* The logo is a sprite, so it keeps one palette in both themes. */
+  --fish-outline: #1b2a4a;
+  --fish-shade: #2f5fa8;
+  --fish-body: #3f86d9;
+  --fish-light: #8cc8ff;
+  --fish-belly: #c4e8ff;
+  --fish-fin: #f08a4b;
+  --fish-eye: #ffffff;
 
   --bg: #f5f5f4;
   --surface: #ececea;
