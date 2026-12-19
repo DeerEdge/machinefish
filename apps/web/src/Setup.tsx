@@ -8,8 +8,9 @@ const INSTALL: Record<keyof Accounts, [name: string, url: string]> = {
   codex: ['Codex', 'https://github.com/openai/codex'],
 }
 
-/** What an online machine lacks before tasks can run on it: Claude Code, which every task chat runs, installed and
- * signed in; Codex, which only workers may use, is mentioned along with it. Nothing is installed from here. */
+/** What an online machine lacks before tasks can run on it: Claude Code, which task chats run on by default,
+ * installed and signed in; Codex, which runs OpenAI's and open models, is mentioned along with it. Nothing is
+ * installed from here. */
 export function Setup({ machines, onRun }: { machines: MachineState[]; onRun: Run }) {
   return machines
     .filter(x => x.online && x.accounts && (x.accounts.claude?.method ?? 'none') === 'none')

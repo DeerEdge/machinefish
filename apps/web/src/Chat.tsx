@@ -1,6 +1,6 @@
 import type { Image, TaskEvent, TaskState } from '@machinefish/protocol'
 import { ArrowUp, Mic, Square, X } from 'lucide-react'
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { type Content, contentOf, count, describe, MCP, SUBAGENTS, textOf } from './activity'
@@ -10,7 +10,7 @@ import { DictationOff } from './DictationOff'
 import { useDictation } from './dictation'
 import { hub, network } from './hub'
 import { ModelOptions } from './ModelOptions'
-import { STARTS, Subagent } from './Subagent'
+import { STARTS, Subagent, Workspace } from './Subagent'
 import { GoalList, progress } from './Tasks'
 
 type Result = { text: string; error: boolean; content: Content['content'] }
@@ -308,6 +308,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
     if (focusOnOpen.current) field.current?.focus()
   }, [])
   const mic = useDictation(setText)
+  const { machines } = useContext(Workspace)
   // A terminal session takes the next message while it works.
   const running = task.status === 'running' && !onSend
   const attach = (files: FileList) => {
@@ -399,7 +400,8 @@ function Composer({ task, focus, onSend }: ComposerProps) {
       <div className={s.bar}>
         {!onSend && (
           <ModelOptions
-            cli={task.cli}
+            cli={task.cli ?? 'claude'}
+            machine={machines.find(m => m.id === task.machineId)}
             model={task.model}
             effort={task.effort}
             onChange={(model, effort) => hub.send({ t: 'task.model', id: task.id, model, effort })}

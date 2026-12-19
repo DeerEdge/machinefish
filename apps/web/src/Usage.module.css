@@ -1,3 +1,13 @@
+.default {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
 .tool {
   display: flex;
   align-items: center;

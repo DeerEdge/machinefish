@@ -72,7 +72,7 @@ function BlockView({ block, layout, tasks, machines }: Props & { block: Block })
             focus={layout.focused === block.id}
           />
         ) : task ? (
-          <Workspace value={{ tasks, open: id => layout.open('task', id) }}>
+          <Workspace value={{ tasks, machines, open: id => layout.open('task', id) }}>
             <TaskView
               task={task}
               branch={machines.find(m => m.id === task.machineId && m.online)?.branches?.find(b => b.id === task.id)}

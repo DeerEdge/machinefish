@@ -205,7 +205,7 @@ export function App() {
             onOpenSession={openSession}
           />
         ) : (
-          <Usage machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
+          <Usage machines={machines} settings={settings} onRun={(id, command) => openTerminal(id, { command })} />
         )}
       </main>
       {timeline && (

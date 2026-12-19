@@ -1,12 +1,13 @@
-import type { TaskState } from '@machinefish/protocol'
+import { findModel, type MachineState, type TaskState } from '@machinefish/protocol'
 import { createContext, useContext } from 'react'
 import { AgentLogo } from './AgentLogo'
 import { type Content, firstLine, MCP, modelOf } from './activity'
 import s from './Subagent.module.css'
 
-/** The workspace's tasks and how to open one, so a chat can link the agents it starts. */
-export const Workspace = createContext<{ tasks: TaskState[]; open: (id: string) => void }>({
+/** The workspace's tasks and how to open one, so a chat can link the agents it starts, and its machines. */
+export const Workspace = createContext<{ tasks: TaskState[]; machines: MachineState[]; open: (id: string) => void }>({
   tasks: [],
+  machines: [],
   open: () => {},
 })
 
@@ -25,7 +26,7 @@ export function Subagent({ block, id }: { block: Content; id?: string }) {
       title={task ? 'Open its chat' : id ? 'Closed: its chat is gone' : 'Starting'}
       onClick={() => open(String(id))}
     >
-      <AgentLogo agent={task?.cli ?? (input.agent === 'codex' ? 'codex' : 'claude')} />
+      <AgentLogo agent={task?.cli ?? findModel(input.model as string | undefined)?.cli ?? 'claude'} />
       <b>{block.name?.slice(`${MCP}start_`.length)}</b>
       <span className={s.meta}>
         {[(task && modelOf(task)) ?? input.model ?? 'default model', id].filter(Boolean).join(' · ')}
