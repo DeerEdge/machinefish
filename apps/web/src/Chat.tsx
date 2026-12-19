@@ -1,20 +1,6 @@
 import type { TaskEvent, TaskState } from '@machinefish/protocol'
-import {
-  ArrowUp,
-  Bot,
-  Check,
-  FilePen,
-  FileText,
-  Globe,
-  LoaderCircle,
-  type LucideIcon,
-  Search,
-  Square,
-  SquareTerminal,
-  Wrench,
-  X,
-} from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { ArrowUp, Square } from 'lucide-react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import s from './Chat.module.css'
 import { hub } from './hub'
 
@@ -29,27 +15,30 @@ type Content = {
   is_error?: boolean
 }
 type Result = { text: string; error: boolean }
+type Tool = { block: Content; result?: Result; steps: Row[] }
+type Row =
+  | { kind: 'prompt' | 'text' | 'note' | 'error'; key: string; text: string }
+  | { kind: 'group'; key: string; tools: Tool[] }
 
-const icons: Record<string, LucideIcon> = {
-  Bash: SquareTerminal,
-  Read: FileText,
-  Edit: FilePen,
-  MultiEdit: FilePen,
-  Write: FilePen,
-  Grep: Search,
-  Glob: Search,
-  WebFetch: Globe,
-  WebSearch: Globe,
-  Task: Bot,
-  Agent: Bot,
-}
+// Runs of these collapse into one row, since each on its own says little.
+type Phrase = [verb: string, one: string, many: string]
+const SEARCH: Phrase = ['searched', 'pattern', 'patterns']
+const READ_ONLY = new Map<string, Phrase>([
+  ['Read', ['read', 'file', 'files']],
+  ['Grep', SEARCH],
+  ['Glob', SEARCH],
+  ['LS', ['listed', 'folder', 'folders']],
+  ['WebFetch', ['fetched', 'URL', 'URLs']],
+  ['WebSearch', ['ran', 'web search', 'web searches']],
+])
+const isReadOnly = (t: Tool) => READ_ONLY.has(t.block.name ?? '')
+const SUBAGENTS = new Set(['Task', 'Agent'])
 const OUTPUT_LINES = 20
 
-// The one argument that identifies a tool call (the command, the file…), not the whole input.
-const summarize = (input: Record<string, unknown> = {}) =>
-  String(input.command ?? input.file_path ?? input.pattern ?? input.url ?? input.description ?? '')
 const contentOf = (e: TaskEvent) => ((e.message as { content?: Content[] } | undefined)?.content ?? []) as Content[]
 const textOf = (c: Content['content']) => (typeof c === 'string' ? c : (c ?? []).map(p => p.text ?? '').join('\n'))
+const lineCount = (text = '') => (text.trimEnd() ? text.trimEnd().split('\n').length : 0)
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 const truncate = (text: string) => {
   const lines = text.split('\n')
   return lines.length > OUTPUT_LINES
@@ -57,27 +46,133 @@ const truncate = (text: string) => {
     : text
 }
 
-function Tool({ block, result, running }: { block: Content; result?: Result; running: boolean }) {
-  const Icon = icons[block.name ?? ''] ?? Wrench
+// The one argument that identifies a tool call (the command, the file…), with worktree paths made relative.
+const ARG_KEYS = ['command', 'file_path', 'pattern', 'path', 'url', 'query', 'description']
+const argOf = (input: Record<string, unknown> = {}) =>
+  String(input[ARG_KEYS.find(k => k in input) ?? ''] ?? '').replace(
+    /\/[^\s"']*\/\.machinefish\/worktrees\/[^/\s]+\//g,
+    '',
+  )
+
+const toolCount = (rows: Row[]): number => rows.reduce((n, r) => n + (r.kind === 'group' ? r.tools.length : 0), 0)
+
+// What a finished call amounted to, in a few characters.
+function outcome({ block, result, steps }: Tool) {
+  if (SUBAGENTS.has(block.name ?? '')) return count(toolCount(steps), 'tool use')
+  if (!result) return ''
+  const { text, error } = result
+  if (error) return /Exit code (\d+)/.exec(text)?.[0].replace('Exit code', 'exit') ?? text.split('\n')[0]
+  const input = block.input ?? {}
+  const edits = { Edit: [input], MultiEdit: input.edits, Write: [{ new_string: input.content }] }[block.name ?? '']
+  if (Array.isArray(edits)) {
+    const sum = (key: string) => (edits as Record<string, string>[]).reduce((n, e) => n + lineCount(e[key]), 0)
+    return `+${sum('new_string')} −${sum('old_string')}`
+  }
+  if (/^No (matches|files) found/.test(text)) return 'no matches'
+  return /^Found (\d+ \w+)/.exec(text)?.[1] ?? count(lineCount(text), block.name === 'Glob' ? 'file' : 'line')
+}
+
+const statusOf = (tools: Tool[], running: boolean) =>
+  tools.some(t => t.result?.error) ? 'error' : tools.every(t => t.result) ? 'ok' : running ? 'running' : 'stopped'
+
+function groupLabel(tools: Tool[]) {
+  const tally = new Map<Phrase, number>()
+  for (const t of tools) {
+    const phrase = READ_ONLY.get(t.block.name ?? '') as Phrase
+    tally.set(phrase, (tally.get(phrase) ?? 0) + 1)
+  }
+  const label = [...tally].map(([[verb, one, many], n]) => `${verb} ${count(n, one, many)}`).join(', ')
+  return label[0].toUpperCase() + label.slice(1)
+}
+
+/** Turns the event stream into rows. A run of read-only tool calls shares one group, any other call gets its own;
+ * a subagent's events carry its tool call's id as `parent_tool_use_id` and become that call's steps. */
+function transcript(events: TaskEvent[]) {
+  const results = new Map<string, Result>()
+  const byParent = new Map<unknown, TaskEvent[]>()
+  for (const e of events) {
+    for (const c of contentOf(e))
+      if (c.type === 'tool_result' && c.tool_use_id)
+        results.set(c.tool_use_id, { text: textOf(c.content), error: !!c.is_error })
+    const parent = e.parent_tool_use_id ?? null
+    if (!byParent.has(parent)) byParent.set(parent, [])
+    byParent.get(parent)?.push(e)
+  }
+
+  const rows = (list: TaskEvent[] = []) => {
+    const out: Row[] = []
+    for (const e of list) {
+      const key = String(e.uuid)
+      if (e.type === 'prompt') out.push({ kind: 'prompt', key, text: String(e.text) })
+      else if (e.type === 'error') out.push({ kind: 'error', key, text: String(e.message) })
+      else if (e.type === 'pr') out.push({ kind: 'note', key, text: `Opened ${e.url}` })
+      else if (e.type === 'result') {
+        const cost = typeof e.total_cost_usd === 'number' ? ` · $${e.total_cost_usd.toFixed(2)}` : ''
+        const text = `${String(e.subtype).replace('_', ' ')} · ${e.num_turns} turns${cost}`
+        out.push({ kind: e.is_error ? 'error' : 'note', key, text })
+      } else if (e.type === 'assistant')
+        for (const [i, c] of contentOf(e).entries()) {
+          if (c.type === 'text' && c.text) out.push({ kind: 'text', key: `${key}${i}`, text: c.text })
+          if (c.type !== 'tool_use') continue
+          const id = c.id ?? ''
+          const tool = {
+            block: c,
+            result: results.get(id),
+            steps: SUBAGENTS.has(c.name ?? '') ? rows(byParent.get(id)) : [],
+          }
+          const last = out.at(-1)
+          if (last?.kind === 'group' && isReadOnly(tool) && last.tools.every(isReadOnly)) last.tools.push(tool)
+          else out.push({ kind: 'group', key: id, tools: [tool] })
+        }
+    }
+    return out
+  }
+  return rows(byParent.get(null))
+}
+
+function Step(props: { status: string; name?: string; arg?: string; outcome?: string; children: ReactNode }) {
   return (
-    <details className={s.tool}>
+    <details className={s.step}>
       <summary>
-        <Icon />
-        <b>{block.name}</b>
-        <span className={s.arg}>{summarize(block.input)}</span>
-        {result ? (
-          result.error ? (
-            <X className={s.failed} />
-          ) : (
-            <Check />
-          )
-        ) : (
-          running && <LoaderCircle className={s.spin} />
-        )}
+        <span className={s.dot} data-status={props.status} role="img" aria-label={props.status} />
+        <b>{props.name}</b>
+        <span className={s.arg}>{props.arg}</span>
+        <span className={s.outcome}>{props.outcome}</span>
       </summary>
-      <pre>{JSON.stringify(block.input, null, 2)}</pre>
-      {result && <pre className={result.error ? s.failed : undefined}>{truncate(result.text)}</pre>}
+      <div className={s.detail}>{props.children}</div>
     </details>
+  )
+}
+
+function ToolStep({ tool, running }: { tool: Tool; running: boolean }) {
+  const { block, result, steps } = tool
+  return (
+    <Step status={statusOf([tool], running)} name={block.name} arg={argOf(block.input)} outcome={outcome(tool)}>
+      {SUBAGENTS.has(block.name ?? '') ? (
+        <Rows rows={steps} running={running} />
+      ) : (
+        <pre>{JSON.stringify(block.input, null, 2)}</pre>
+      )}
+      {result && <pre className={result.error ? s.failed : undefined}>{truncate(result.text)}</pre>}
+    </Step>
+  )
+}
+
+function Rows({ rows, running }: { rows: Row[]; running: boolean }) {
+  return rows.map(r =>
+    r.kind !== 'group' ? (
+      <p key={r.key} className={s[r.kind]}>
+        {r.text}
+      </p>
+    ) : r.tools.length === 1 ? (
+      <ToolStep key={r.key} tool={r.tools[0]} running={running} />
+    ) : (
+      <Step key={r.key} status={statusOf(r.tools, running)} name={groupLabel(r.tools)}>
+        {r.tools.map(t => (
+          <ToolStep key={t.block.id} tool={t} running={running} />
+        ))}
+      </Step>
+    ),
   )
 }
 
@@ -114,14 +209,10 @@ function Composer({ task }: { task: TaskState }) {
   )
 }
 
-/** A task's Claude Code stream-json events rendered as a conversation. */
+/** A task's Claude Code stream-json events as a terminal-style transcript: prose, and one row per tool call. */
 export function Chat({ task }: { task: TaskState }) {
   const end = useRef<HTMLDivElement>(null)
-  const results = new Map<string, Result>()
-  for (const e of task.events)
-    for (const c of contentOf(e))
-      if (c.type === 'tool_result' && c.tool_use_id)
-        results.set(c.tool_use_id, { text: textOf(c.content), error: !!c.is_error })
+  const rows = useMemo(() => transcript(task.events), [task.events])
 
   // Follow new output, but only if the reader is already at the bottom.
   const count = task.events.length
@@ -133,45 +224,7 @@ export function Chat({ task }: { task: TaskState }) {
   return (
     <div className={s.chat}>
       <div className={s.messages}>
-        {task.events.map(e => {
-          if (e.type === 'prompt')
-            return (
-              <p key={String(e.uuid)} className={s.user}>
-                {String(e.text)}
-              </p>
-            )
-          if (e.type === 'assistant')
-            return contentOf(e).map(c =>
-              c.type === 'tool_use' ? (
-                <Tool key={c.id} block={c} result={results.get(c.id ?? '')} running={task.status === 'running'} />
-              ) : c.type === 'text' && c.text ? (
-                <p key={`${e.uuid}${c.text}`} className={s.text}>
-                  {c.text}
-                </p>
-              ) : null,
-            )
-          if (e.type === 'result') {
-            const cost = typeof e.total_cost_usd === 'number' ? ` · $${e.total_cost_usd.toFixed(2)}` : ''
-            return (
-              <p key={String(e.uuid)} className={e.is_error ? s.error : s.note}>
-                {String(e.subtype).replace('_', ' ')} · {String(e.num_turns)} turns{cost}
-              </p>
-            )
-          }
-          if (e.type === 'error')
-            return (
-              <p key={String(e.uuid)} className={s.error}>
-                {String(e.message)}
-              </p>
-            )
-          if (e.type === 'pr')
-            return (
-              <p key={String(e.uuid)} className={s.note}>
-                Opened {String(e.url)}
-              </p>
-            )
-          return null
-        })}
+        <Rows rows={rows} running={task.status === 'running'} />
         <div ref={end} />
       </div>
       <Composer task={task} />
