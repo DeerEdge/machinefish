@@ -11,7 +11,7 @@ function bytes(n: number) {
   return `${v.toFixed(i && v < 10 ? 1 : 0)} ${units[i]}`
 }
 
-function duration(sec: number) {
+export function duration(sec: number) {
   const d = Math.floor(sec / 86400)
   const h = Math.floor(sec / 3600) % 24
   const m = Math.floor(sec / 60) % 60

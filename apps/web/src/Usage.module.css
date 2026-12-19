@@ -1,0 +1,125 @@
+.tool {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-5) 0 var(--space-3);
+  font: 600 var(--text-md) var(--font-pixel);
+}
+
+.limit {
+  display: grid;
+  grid-template-columns: var(--limit-label) 1fr auto;
+  align-items: center;
+  column-gap: var(--space-3);
+  margin-bottom: var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.window {
+  color: var(--muted);
+  font-family: var(--font-mono);
+}
+
+.reset {
+  grid-column: 2 / -1;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.bar {
+  width: 100%;
+  height: var(--meter-height);
+  border-radius: var(--radius-sm);
+}
+
+.bar rect {
+  fill: var(--hover);
+}
+
+.bar rect + rect {
+  fill: var(--info);
+}
+
+.bar .high {
+  fill: var(--warning);
+}
+
+.bar .full {
+  fill: var(--danger);
+}
+
+.chart {
+  display: block;
+  width: 100%;
+  height: var(--chart-height);
+}
+
+.axis {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  font: var(--text-xs) var(--font-mono);
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin-top: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.legend i {
+  display: inline-block;
+  width: var(--swatch);
+  height: var(--swatch);
+  margin-right: var(--space-2);
+  border-radius: var(--radius-sm);
+}
+
+.legend b {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-weight: 400;
+}
+
+.input {
+  fill: var(--info);
+  background: var(--info);
+}
+
+.output {
+  fill: var(--success);
+  background: var(--success);
+}
+
+.cacheRead {
+  fill: color-mix(in srgb, var(--info) 35%, var(--hover));
+  background: color-mix(in srgb, var(--info) 35%, var(--hover));
+}
+
+.cacheWrite {
+  fill: var(--warning);
+  background: var(--warning);
+}
+
+.models {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-xs);
+}
+
+.models div {
+  display: flex;
+  justify-content: space-between;
+}
+
+.models dt {
+  color: var(--muted);
+}
+
+.models dd {
+  margin: 0;
+}

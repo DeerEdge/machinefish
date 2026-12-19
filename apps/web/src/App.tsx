@@ -10,6 +10,7 @@ import { NewTask, StartTask } from './NewTask'
 import { Plugins } from './Plugins'
 import { Settings } from './Settings'
 import { Sidebar } from './Sidebar'
+import { Usage } from './Usage'
 import { useLayout } from './useLayout'
 import { useMachinefish } from './useMachinefish'
 
@@ -23,7 +24,8 @@ function initialTheme(): Theme {
 }
 
 export function App() {
-  const [view, setView] = useState<(typeof views)[number]>('Workspace')
+  // Usage opens from the sidebar rather than the header.
+  const [view, setView] = useState<(typeof views)[number] | 'Usage'>('Workspace')
   const [theme, setTheme] = useState(initialTheme)
   const { machines, tasks, requests, loaded, settings } = useMachinefish()
   const layout = useLayout()
@@ -91,6 +93,7 @@ export function App() {
             setView('Workspace')
           }}
           onShowTasks={() => setView('Agents')}
+          onUsage={() => setView('Usage')}
         />
       )}
       <main className={s.main}>
@@ -114,6 +117,8 @@ export function App() {
           <Plugins machines={machines} />
         ) : view === 'Settings' ? (
           <Settings settings={settings} />
+        ) : view === 'Usage' ? (
+          <Usage machines={machines} />
         ) : (
           <span className={s.empty}>{view} view lands in a later PR.</span>
         )}
