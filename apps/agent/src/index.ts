@@ -583,26 +583,43 @@ async function readDirectory() {
   const { installed, available } = JSON.parse(
     await run('claude', ['plugin', 'list', '--json', '--available'], undefined, INSTALL_TIMEOUT),
   ) as { installed: Listed[]; available: Listed[] }
-  const entry = (id: string, description = '', installs?: number): DirectoryEntry => ({
+  type Holds = { mcp?: unknown; skills?: unknown }
+  const entry = (id: string, description = '', installs?: number, holds: Holds = {}): DirectoryEntry => ({
     id,
     // Cut at a word, marked, rather than mid-word.
     description: description.length > 200 ? `${description.slice(0, 200).replace(/\s+\S*$/, '')}…` : description,
     installs,
+    mcp: holds.mcp ? true : undefined,
+    skills: holds.skills ? true : undefined,
   })
-  // The CLI leaves out what's installed here, so those come from each plugin's own manifest; built-in and synced
-  // ones come from no marketplace and can't be installed.
+  // Claude Code caches what each official plugin holds; other directory plugins say so only once installed.
+  type Cached = { components?: { mcpServers?: unknown[]; skills?: unknown[] } }
+  const cached: Record<string, Cached> = await readFile(
+    path.join(os.homedir(), '.claude', 'plugins', 'plugin-catalog-cache.json'),
+    'utf8',
+  ).then(
+    text => JSON.parse(text).catalog?.plugins ?? {},
+    () => ({}),
+  )
+  // The CLI leaves out what's installed here, so those come from each plugin's own manifest and files; built-in and
+  // synced ones come from no marketplace and can't be installed.
   const markets = new Set(available.map(p => p.pluginId.split('@')[1]))
   const mine = installed
     .filter(p => markets.has(p.id.split('@')[1]))
-    .map(p =>
-      readFile(path.join(p.installPath, '.claude-plugin', 'plugin.json'), 'utf8')
+    .map(async p => {
+      const files = await readdir(p.installPath).catch((): string[] => [])
+      const m = await readFile(path.join(p.installPath, '.claude-plugin', 'plugin.json'), 'utf8')
         .then(JSON.parse)
-        .then(
-          m => entry(p.id, m.description),
-          () => entry(p.id),
-        ),
-    )
-  const listed = available.map(p => entry(p.pluginId, p.description, p.installCount))
+        .catch(() => ({}))
+      return entry(p.id, m.description, undefined, {
+        mcp: m.mcpServers || files.includes('.mcp.json'),
+        skills: m.skills || files.includes('skills'),
+      })
+    })
+  const listed = available.map(p => {
+    const c = cached[p.pluginId]?.components
+    return entry(p.pluginId, p.description, p.installCount, { mcp: c?.mcpServers?.length, skills: c?.skills?.length })
+  })
   return [...new Map([...(await Promise.all(mine)), ...listed].map(e => [e.id, e])).values()]
 }
 
