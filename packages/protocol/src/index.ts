@@ -118,6 +118,8 @@ export type Task = {
   effort?: string
   /** Closed by its orchestrator's `wait`: its worktree is gone, but its chat stays, read-only, until that closes. */
   closed?: boolean
+  /** The last of its agent's reports (TaskReport) the hub stored, so one resent after a reconnect is dropped. */
+  seq?: number
 }
 /** One line of Claude Code's `--output-format stream-json`, passed through untouched but for `at` (Codex's events
  * are translated into the same shape), or the hub's `{ type: 'prompt', text, images? }` for each message the user sent
@@ -128,6 +130,8 @@ export type TaskEvent = {
   type: string
   /** When the hub received it, in ms since the epoch; absent from events recorded before hubs stamped them. */
   at?: number
+  /** Its TaskReport's number, kept so the hub knows what it has after a restart. */
+  seq?: number
   [key: string]: unknown
 }
 export type TaskState = Task & { events: TaskEvent[] }
@@ -165,14 +169,21 @@ export type Folder = { path: string; dirs: string[]; git: boolean; empty?: boole
 /** What another computer needs to join: the token its agent sends, and this hub's port and IPv4 addresses. */
 export type Join = { token: string; port: number; addresses: string[] }
 
+/** A run's event or end, numbered per task by its agent, which keeps it until the hub acknowledges it (`task.acked`)
+ * and resends it on reconnecting, so the hub gets each at least once and in order. Partial replies, which the hub
+ * doesn't keep, are neither numbered nor resent. */
+export type TaskReport =
+  | { t: 'task.event'; id: string; event: TaskEvent; seq?: number }
+  | { t: 'task.exit'; id: string; ok: boolean; seq?: number }
+
 /** Agent → hub. */
 export type AgentMessage =
-  /** `running`: ids of the tasks this agent is still running, so the hub can fail the ones it lost. */
-  | { t: 'hello'; machine: MachineInfo; running: string[] }
+  /** `outbox`: the reports the hub hasn't acknowledged, which it handles first; `running`: ids of the tasks this agent
+   * is still running, so the hub can fail the ones that then still run there, which the agent lost. */
+  | { t: 'hello'; machine: MachineInfo; running: string[]; outbox: TaskReport[] }
   | ({ t: 'stats' } & Stats)
   | { t: 'term.exit'; stream: number }
-  | { t: 'task.event'; id: string; event: TaskEvent }
-  | { t: 'task.exit'; id: string; ok: boolean }
+  | TaskReport
   /** `kept`: its branch stayed because it isn't merged yet (or cleaning up failed, with `error`). */
   | { t: 'task.closed'; id: string; kept: boolean; error?: string }
   | { t: 'task.diff'; id: string; diff: string; error?: string }
@@ -209,6 +220,9 @@ export type HubMessage =
   | { t: 'task.pr'; task: Task }
   | { t: 'task.send'; task: Task; prompt: string; token?: string; images?: Image[] }
   | { t: 'task.stop'; id: string }
+  /** Per task, the number of the last report the hub stored: the agent drops its reports up to it. `all`: the answer
+   * to its hello, listing every task of the machine the hub has, so the agent drops the reports of any other. */
+  | { t: 'task.acked'; seqs: Record<string, number>; all?: true }
   /** Removes its worktree, and its branch once merged into the repo's HEAD or its parent's branch. */
   | { t: 'task.close'; task: Task }
   /** Everything any machine has; agents add what they lack. */
