@@ -13,6 +13,7 @@ import {
   type Cli,
   type Config,
   type DirectoryEntry,
+  EFFORTS,
   frame,
   HUB_PORT,
   type HubMessage,
@@ -389,8 +390,15 @@ async function roleArgs(task: Task, token?: string) {
   ]
 }
 
-// The hub checks the model too, but this is where it reaches a command line.
-const modelArgs = ({ model }: Task) => (model && MODELS.includes(model) ? ['--model', model] : [])
+// The hub checks these too, but this is where they reach a command line. Codex has no effort flag, only its config key.
+const modelArgs = ({ model, effort, cli = 'claude' }: Task) => [
+  ...(model && MODELS[cli].includes(model) ? ['--model', model] : []),
+  ...(!effort || !EFFORTS.includes(effort)
+    ? []
+    : cli === 'codex'
+      ? ['-c', `model_reasoning_effort="${effort}"`]
+      : ['--effort', effort]),
+]
 
 const fail = (id: string, message: string) => {
   report(id, { type: 'error', message })
@@ -465,7 +473,15 @@ type CodexItem = {
  * `-c`, since `exec resume` has no sandbox flag. */
 function codex(task: Task, prompt: string, session?: string) {
   const dir = path.join(WORKTREES, task.id)
-  const args = ['--json', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"', '--']
+  const args = [
+    '--json',
+    ...modelArgs(task),
+    '-c',
+    'sandbox_mode="workspace-write"',
+    '-c',
+    'approval_policy="never"',
+    '--',
+  ]
   const role = WORKER('leave your changes uncommitted (machinefish commits them to your branch when you finish)')
   const runId = crypto.randomUUID() // item ids restart with each run, but the chat matches results to calls by id
   let answer = ''

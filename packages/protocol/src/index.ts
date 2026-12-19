@@ -96,8 +96,10 @@ export type Task = {
   ref?: string
   /** Claude when unset. */
   cli?: Cli
-  /** The Claude model its next run uses (one of MODELS); Claude Code's default when unset. */
+  /** The model its next run uses (one of its CLI's MODELS); the CLI's default when unset. */
   model?: string
+  /** Its next run's reasoning effort (one of EFFORTS); the CLI's default when unset. */
+  effort?: string
 }
 /** One line of Claude Code's `--output-format stream-json`, passed through untouched (Codex's events are translated
  * into the same shape), or the hub's `{ type: 'prompt', text }` for each message the user sent. */
@@ -169,14 +171,23 @@ export type ClientRequest =
   | ({ t: 'term.resize'; stream: number } & Size)
   | { t: 'term.close'; stream: number }
   | { t: 'term.kill'; machineId: string; key: string }
-  | { t: 'task.start'; machineId: string; repo: string; prompt: string; parentId?: string; cli?: Cli; model?: string }
+  | {
+      t: 'task.start'
+      machineId: string
+      repo: string
+      prompt: string
+      parentId?: string
+      cli?: Cli
+      model?: string
+      effort?: string
+    }
   | { t: 'request.answer'; id: string; answer: Answer }
   | { t: 'task.diff'; id: string }
   | { t: 'task.pr'; id: string }
   | { t: 'task.send'; id: string; prompt: string }
   | { t: 'task.stop'; id: string }
-  /** Picks the model for the task's next run; unset goes back to the default. */
-  | { t: 'task.model'; id: string; model?: string }
+  /** Picks the model and effort for the task's next run; unset goes back to the default. */
+  | { t: 'task.model'; id: string; model?: string; effort?: string }
   /** On `machineId`, or on every online machine when unset; `repo` needs a machine. */
   | ({ t: 'plugin.install'; machineId?: string } & PluginInstall)
   /** Every plugin in the marketplaces, for search; fetched from one machine once, then cached by the hub. */
@@ -202,8 +213,25 @@ export type ClientMessage =
   | ({ t: 'plugin.result'; machineId: string } & PluginInstall & { error?: string })
   | { t: 'plugins.directory'; plugins: DirectoryEntry[] }
 
-/** Claude Code's model aliases (`claude --model`), each naming the latest model of its family. */
-export const MODELS = ['fable', 'opus', 'sonnet', 'haiku']
+/** What each CLI's `--model` takes: Claude Code's aliases, each naming the latest model of its family, and the models
+ * Codex's own picker lists. */
+export const MODELS: Record<Cli, string[]> = {
+  claude: ['fable', 'opus', 'sonnet', 'haiku'],
+  codex: [
+    'gpt-6.3-astra',
+    'gpt-6.2-astra',
+    'gpt-6.2-sol',
+    'gpt-6.1-terra',
+    'gpt-6.1-sol',
+    'gpt-6-astra',
+    'gpt-6-sol',
+    'gpt-6-luna',
+    'gpt-5.6-luna',
+  ],
+}
+
+/** Reasoning efforts both `claude --effort` and Codex's `model_reasoning_effort` accept. */
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 
 /** `name@marketplace`: letters, digits, `.`, `_`, `-`, starting with a letter or digit, so it can't pass as a flag. */
 export const PLUGIN_ID = /^\w[\w.-]*@\w[\w.-]*$/
