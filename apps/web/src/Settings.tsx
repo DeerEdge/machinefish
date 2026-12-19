@@ -2,8 +2,8 @@ import type { MachineState, Settings as SettingsType } from '@machinefish/protoc
 import s from './Dialog.module.css'
 import { hub } from './hub'
 
-/** Retention: how long finished chats are kept, here and (opted in) in Claude Code on every machine; and the folder
- * the start form begins with on each machine. */
+/** Retention: how long finished chats are kept, here and (opted in) in Claude Code on every machine; whether restored
+ * terminals resume their Claude sessions; and the folder the start form begins with on each machine. */
 export function Settings({ settings, machines }: { settings: SettingsType; machines: MachineState[] }) {
   function save(form: FormData) {
     const days = Number(form.get('days'))
@@ -21,6 +21,7 @@ export function Settings({ settings, machines }: { settings: SettingsType; machi
         retentionDays: form.get('retain') ? days : undefined,
         claudeCleanup: !!form.get('claude'),
         folders,
+        resumeClaude: !!form.get('resume'),
       },
     })
   }
@@ -52,6 +53,10 @@ export function Settings({ settings, machines }: { settings: SettingsType; machi
           Claude Code&apos;s setting (cleanupPeriodDays) covers all of its chats, including ones you run yourself.
           Running chats are never deleted.
         </p>
+        <label className={s.check}>
+          <input type="checkbox" name="resume" defaultChecked={settings.resumeClaude !== false} />
+          Resume a terminal&apos;s Claude session when the terminal comes back after a restart
+        </label>
         {machines.map(m => (
           <label key={m.id}>
             Default folder on {m.id}
