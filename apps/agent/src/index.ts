@@ -24,11 +24,13 @@ import {
   type Settings,
   type Task,
   type TaskEvent,
+  type TerminalSession,
   unframe,
 } from '@machinefish/protocol'
 import { type IPty, spawn } from 'node-pty'
 import { WebSocket } from 'ws'
 import { codexArgs, codexEvents, modelArgs, roleArgs, UNSANDBOXED } from './harness.ts'
+import { terminalSessions } from './sessions.ts'
 import { claudeRateLimit, readUsage } from './usage.ts'
 
 const HUB_URL = process.env.MACHINEFISH_HUB ?? `ws://127.0.0.1:${HUB_PORT}/agent`
@@ -672,6 +674,15 @@ const ACCOUNT_COMMANDS: Record<AccountCommand, string[]> = {
 }
 const reportAccounts = () => readAccounts().then(accounts => send({ t: 'accounts', accounts }))
 
+// Claude sessions in the terminals, sent when they change; each poll finishes before the next is scheduled.
+let sessions: TerminalSession[] = []
+async function pollSessions() {
+  const next = await terminalSessions(new Map([...shells].map(([key, s]) => [key, s.pty.pid]))).catch(() => [])
+  if (JSON.stringify(next) !== JSON.stringify(sessions)) send({ t: 'terminal.sessions', sessions: next })
+  sessions = next
+  setTimeout(pollSessions, 3000)
+}
+
 function connect(attempt = 0) {
   // A hub on another computer lets the agent in only with its join token.
   const token = process.env.MACHINEFISH_TOKEN
@@ -683,6 +694,7 @@ function connect(attempt = 0) {
     console.log(`connected to ${HUB_URL} as ${info.id}`)
     send({ t: 'hello', machine: info, running: [...children.keys()] })
     reportAccounts()
+    send({ t: 'terminal.sessions', sessions })
     readConfig().then(
       config => send({ t: 'config', config }),
       e => console.error('config:', errorText(e)),
@@ -779,5 +791,6 @@ function connect(attempt = 0) {
 
 connect()
 sample(0)
+pollSessions()
 setInterval(reportUsage, 60_000)
 setInterval(reportAccounts, 5 * 60_000)

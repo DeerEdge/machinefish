@@ -371,6 +371,8 @@ agents.on('connection', ws => {
       if (machine) machine.usage = msg.usage
     } else if (msg.t === 'accounts') {
       if (machine) machine.accounts = msg.accounts
+    } else if (msg.t === 'terminal.sessions') {
+      if (machine) machine.sessions = msg.sessions
     } else if (msg.t === 'plugins.directory') {
       if (!Array.isArray(msg.plugins)) return
       directory = msg.plugins
