@@ -198,7 +198,7 @@ export function Sidebar({ machines, tasks, settings, onShowTasks, onStartTask, o
         <button type="button" className={cx(s.row, s.link)} onClick={onShowTasks}>
           <ListChecks /> Tasks <span className={s.meta}>{tasks.length}</span>
         </button>
-        <NewTask className={s.add} machines={machines} onStart={onStartTask} />
+        <NewTask className={s.add} machines={machines} tasks={tasks} settings={settings} onStart={onStartTask} />
       </div>
       <button type="button" className={cx(s.row, s.link)} onClick={onUsage}>
         <Gauge /> Usage
