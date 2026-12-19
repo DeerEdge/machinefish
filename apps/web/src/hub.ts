@@ -5,12 +5,17 @@ type ByteListener = (stream: number, data: Uint8Array) => void
 
 const listeners = new Set<Listener>()
 const byteListeners = new Set<ByteListener>()
-let ws: WebSocket
+let ws: WebSocket | undefined
+// Sent while connecting, e.g. by components mounting with the app; flushed once the socket opens.
+const outbox: (string | Uint8Array<ArrayBuffer>)[] = []
 
 /** One shared, self-reconnecting connection to the hub for the whole app. */
 function connect() {
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/client`)
   ws.binaryType = 'arraybuffer'
+  ws.onopen = () => {
+    for (const data of outbox.splice(0)) ws?.send(data)
+  }
   ws.onmessage = e => {
     if (typeof e.data === 'string') {
       const msg = JSON.parse(e.data) as ClientMessage
@@ -22,12 +27,13 @@ function connect() {
   }
   ws.onclose = () => setTimeout(connect, 2000)
 }
-connect()
 
 function write(data: string | Uint8Array<ArrayBuffer>) {
-  const open = ws.readyState === WebSocket.OPEN
-  if (open) ws.send(data)
-  return open
+  if (!ws) connect()
+  if (ws?.readyState === WebSocket.OPEN) ws.send(data)
+  else if (ws?.readyState === WebSocket.CONNECTING) outbox.push(data)
+  else return false
+  return true
 }
 
 const subscribe = <T>(set: Set<T>, l: T) => {
@@ -38,9 +44,14 @@ const subscribe = <T>(set: Set<T>, l: T) => {
 }
 
 export const hub = {
-  /** Returns whether the message was sent (false while reconnecting). */
+  /** Returns whether the message was sent or queued (false while disconnected). */
   send: (msg: ClientRequest) => write(JSON.stringify(msg)),
   sendBytes: (stream: number, data: Uint8Array) => write(frame(stream, data)),
-  on: (l: Listener) => subscribe(listeners, l),
+  on: (l: Listener) => {
+    // The hub sends its snapshot as soon as we connect, so connect only once the app uses the hub: the first
+    // render's subscriptions all happen before any message can arrive.
+    if (!ws) connect()
+    return subscribe(listeners, l)
+  },
   onBytes: (l: ByteListener) => subscribe(byteListeners, l),
 }
