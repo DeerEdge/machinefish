@@ -1,7 +1,9 @@
-import type { DirectoryEntry, MachineState } from '@machinefish/protocol'
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { type DirectoryEntry, type MachineState, MCP_NAME, type McpServer } from '@machinefish/protocol'
+import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { AgentLogo } from './AgentLogo'
 import { type CatalogItem, catalog } from './catalog'
 import { hub } from './hub'
+import type { Run } from './Machines'
 import s from './Plugins.module.css'
 import { indexDirectory, search } from './pluginSearch'
 
@@ -33,9 +35,109 @@ function McpLogo() {
   )
 }
 
+const STATUS: Record<McpServer['status'], [string, string]> = {
+  connected: ['Connected', s.ok],
+  'signed-in': ['Signed in', s.ok],
+  'needs-auth': ['Needs sign-in', s.warning],
+  failed: ['Failed to connect', s.error],
+  unchecked: ['Not checked', s.muted],
+}
+
+type Connection = McpServer & { machine: MachineState }
+const host = (server: McpServer) => (server.url ? URL.parse(server.url)?.host : undefined)
+
+/** A plugin's MCP servers on each machine: its own (`plugin:<name>:…`) and others named after it (`supabase-prod`)
+ * or at its own's host, so connections to more projects or databases stack under it. */
+function connections(plugin: string, machines: MachineState[]): Connection[] {
+  const name = plugin.split('@')[0]
+  return machines.flatMap(machine => {
+    const servers = machine.mcp ?? []
+    const own = servers.filter(m => m.name.startsWith(`plugin:${name}:`))
+    const hosts = new Set(own.map(host).filter(Boolean))
+    return servers
+      .filter(m => own.includes(m) || m.name === name || m.name.startsWith(`${name}-`) || hosts.has(host(m)))
+      .map(m => ({ ...m, machine }))
+  })
+}
+
+/** Adds another of a plugin's HTTP servers, under its own name, starting from one the machine has; Supabase's takes a
+ * project and whether it's read-only. */
+function AddConnection({ name, linked, onDone }: { name: string; linked: Connection[]; onDone: () => void }) {
+  const bases = linked.filter(c => c.url && c.machine.online)
+  const [machineId, setMachineId] = useState(bases[0].machine.id)
+  const base = (bases.find(c => c.machine.id === machineId) ?? bases[0]).url ?? ''
+  const supabase = URL.parse(base)?.host === 'mcp.supabase.com'
+  const [server, setServer] = useState('')
+  const [url, setUrl] = useState(base)
+  const [project, setProject] = useState('')
+  const [readOnly, setReadOnly] = useState(true)
+
+  function add() {
+    const target = new URL(supabase ? base : url)
+    if (supabase) {
+      target.searchParams.set('project_ref', project.trim())
+      if (readOnly) target.searchParams.set('read_only', 'true')
+      else target.searchParams.delete('read_only')
+    }
+    hub.send({ t: 'mcp.add', machineId, name: server, url: target.href })
+    onDone()
+  }
+
+  return (
+    <form
+      className={s.add}
+      onSubmit={e => {
+        e.preventDefault()
+        add()
+      }}
+    >
+      <label>
+        On
+        <select value={machineId} onChange={e => setMachineId(e.target.value)}>
+          {[...new Set(bases.map(c => c.machine.id))].map(id => (
+            <option key={id}>{id}</option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Name
+        <input
+          value={server}
+          onChange={e => setServer(e.target.value)}
+          placeholder={`${name}-staging`}
+          pattern="\w[\w.\-]*"
+          title="Letters, digits, dots, hyphens and underscores"
+          required
+        />
+      </label>
+      {supabase ? (
+        <>
+          <label>
+            Project ref
+            <input value={project} onChange={e => setProject(e.target.value)} required />
+          </label>
+          <label>
+            <input type="checkbox" checked={readOnly} onChange={e => setReadOnly(e.target.checked)} />
+            Read-only
+          </label>
+        </>
+      ) : (
+        <label className={s.url}>
+          URL
+          <input type="url" value={url} onChange={e => setUrl(e.target.value)} required />
+        </label>
+      )}
+      <button type="submit">Add</button>
+      <button type="button" onClick={onDone}>
+        Cancel
+      </button>
+    </form>
+  )
+}
+
 /** The curated plugins, or a search of every marketplace plugin; where each is installed, and installs on one
  * machine (optionally one repo) or all. */
-export function Plugins({ machines }: { machines: MachineState[] }) {
+export function Plugins({ machines, onRun }: { machines: MachineState[]; onRun: Run }) {
   const online = machines.filter(m => m.online)
   const [target, setTarget] = useState('')
   const [repo, setRepo] = useState('')
@@ -44,7 +146,9 @@ export function Plugins({ machines }: { machines: MachineState[] }) {
   const [results, setResults] = useState<Record<string, Record<string, Result>>>({})
   const [query, setQuery] = useState('')
   const [directory, setDirectory] = useState<DirectoryEntry[]>()
+  const [adding, setAdding] = useState('')
   const machineId = online.some(m => m.id === target) ? target : ''
+  const shown = machineId ? machines.filter(m => m.id === machineId) : machines
 
   useEffect(() => {
     const off = hub.on(msg => {
@@ -54,6 +158,8 @@ export function Plugins({ machines }: { machines: MachineState[] }) {
       setResults(all => ({ ...all, [msg.plugin]: { ...all[msg.plugin], [msg.machineId]: r } }))
     })
     hub.send({ t: 'plugins.directory' })
+    // Signed in or out elsewhere, or a token expired, since the machines last looked.
+    hub.send({ t: 'mcp.list' })
     return off
   }, [])
   const index = useMemo(() => indexDirectory(directory ?? []), [directory])
@@ -116,46 +222,103 @@ export function Plugins({ machines }: { machines: MachineState[] }) {
         {searching && !rows.length && (
           <p className={s.note}>{directory ? 'No plugins match.' : 'Loading the plugin directory…'}</p>
         )}
-        {rows.map(item => (
-          <div key={item.id} className={s.row}>
-            <span className={s.stack}>
-              <span className={s.name}>
-                <span className={s.line}>{item.name}</span>
-                {byId.get(item.plugin)?.mcp && <McpLogo />}
-                {byId.get(item.plugin)?.skills && <span className={`${s.badge} ${s.muted}`}>skills</span>}
-              </span>
-              {item.source && <span className={`${s.line} ${s.muted}`}>{item.source}</span>}
-            </span>
-            <span className={s.stack}>
-              <span className={s.description}>{item.description}</span>
-              {item.needs && <span className={`${s.line} ${s.muted}`}>Needs {item.needs}</span>}
-            </span>
-            <span className={s.badges}>
-              {machines
-                .filter(m => m.plugins?.includes(item.plugin))
-                .map(m => (
-                  <span key={m.id} className={s.badge}>
-                    {m.id}
+        {rows.map(item => {
+          const name = item.plugin.split('@')[0]
+          const linked = connections(item.plugin, shown)
+          return (
+            <Fragment key={item.id}>
+              <div className={s.row}>
+                <span className={s.stack}>
+                  <span className={s.name}>
+                    <span className={s.line}>{item.name}</span>
+                    {byId.get(item.plugin)?.mcp && <McpLogo />}
+                    {byId.get(item.plugin)?.skills && <span className={`${s.badge} ${s.muted}`}>skills</span>}
                   </span>
-                ))}
-            </span>
-            <span className={s.stack}>
-              {Object.entries(results[item.plugin] ?? {}).map(([id, r]) => (
-                <span key={id} className={r.pending ? s.muted : r.error ? s.error : s.ok}>
-                  {describe(id, r)}
+                  {item.source && <span className={`${s.line} ${s.muted}`}>{item.source}</span>}
                 </span>
-              ))}
-            </span>
-            <button
-              type="button"
-              aria-label={`Install ${item.name}`}
-              disabled={!online.length}
-              onClick={() => install(item.plugin)}
-            >
-              Install
-            </button>
-          </div>
-        ))}
+                <span className={s.stack}>
+                  <span className={s.description}>{item.description}</span>
+                  {item.needs && <span className={`${s.line} ${s.muted}`}>Needs {item.needs}</span>}
+                </span>
+                <span className={s.badges}>
+                  {machines
+                    .filter(m => m.plugins?.includes(item.plugin))
+                    .map(m => (
+                      <span key={m.id} className={s.badge}>
+                        {m.id}
+                      </span>
+                    ))}
+                </span>
+                <span className={s.stack}>
+                  {Object.entries(results[item.plugin] ?? {}).map(([id, r]) => (
+                    <span key={id} className={r.pending ? s.muted : r.error ? s.error : s.ok}>
+                      {describe(id, r)}
+                    </span>
+                  ))}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Install ${item.name}`}
+                  disabled={!online.length}
+                  onClick={() => install(item.plugin)}
+                >
+                  Install
+                </button>
+              </div>
+              {linked.map(c => {
+                const [label, tone] = STATUS[c.status]
+                return (
+                  <div key={`${c.machine.id} ${c.cli} ${c.name}`} className={`${s.row} ${s.connection}`}>
+                    <span className={s.name}>
+                      <AgentLogo agent={c.cli} />
+                      <span className={s.line}>{c.name}</span>
+                    </span>
+                    <span className={`${s.line} ${s.muted}`}>{c.url}</span>
+                    <span className={s.badges}>
+                      <span className={s.badge}>{c.machine.id}</span>
+                    </span>
+                    <span className={s.name}>
+                      <span className={tone}>{label}</span>
+                      {c.status === 'needs-auth' && c.url && (
+                        <button
+                          type="button"
+                          title={`Runs ${c.cli} mcp login ${c.name} on ${c.machine.id}, which opens a browser there`}
+                          disabled={!c.machine.online}
+                          onClick={() => onRun(c.machine.id, `${c.cli} mcp login ${c.name}`)}
+                        >
+                          Sign in
+                        </button>
+                      )}
+                    </span>
+                    {MCP_NAME.test(c.name) ? (
+                      <button
+                        type="button"
+                        aria-label={`Remove ${c.name} from ${c.machine.id}`}
+                        disabled={!c.machine.online}
+                        onClick={() =>
+                          confirm(`Remove ${c.name} from ${c.machine.id}?`) &&
+                          hub.send({ t: 'mcp.remove', machineId: c.machine.id, cli: c.cli, name: c.name })
+                        }
+                      >
+                        Remove
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                  </div>
+                )
+              })}
+              {linked.some(c => c.url && c.machine.online) &&
+                (adding === item.id ? (
+                  <AddConnection name={name} linked={linked} onDone={() => setAdding('')} />
+                ) : (
+                  <button type="button" className={s.more} onClick={() => setAdding(item.id)}>
+                    Add connection
+                  </button>
+                ))}
+            </Fragment>
+          )
+        })}
       </div>
     </div>
   )

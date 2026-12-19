@@ -29,6 +29,9 @@ import {
   type HubMessage,
   type Image,
   type MachineInfo,
+  MCP_NAME,
+  type McpChange,
+  type McpServer,
   type OS,
   PLUGIN_ID,
   type Proc,
@@ -933,7 +936,77 @@ const ACCOUNT_COMMANDS: Record<AccountCommand, string[]> = {
   ],
   'codex logout': ['codex', 'logout'],
 }
+// Not starting with a hyphen, so a name can't pass as a flag; plugins' servers are `plugin:<plugin>:<server>` and
+// claude.ai connectors `claude.ai <name>`, which only sign in.
+const MCP_LOGIN = /^(claude|codex) mcp login (\w[\w .:-]*)$/
+/** The program and arguments for a command the browser named, or undefined for one a terminal may not run. */
+function commandArgs(command: unknown) {
+  if (typeof command !== 'string') return
+  if (Object.hasOwn(ACCOUNT_COMMANDS, command)) return ACCOUNT_COMMANDS[command as AccountCommand]
+  const login = MCP_LOGIN.exec(command)
+  return login ? [login[1], 'mcp', 'login', login[2]] : undefined
+}
 const reportAccounts = () => readAccounts().then(accounts => send({ t: 'accounts', accounts }))
+
+// Claude Code connects to every server to check it.
+const MCP_TIMEOUT = 60_000
+/** Each CLI's MCP servers from its own list, which never shows tokens; local-scope servers are the home folder's. */
+async function readMcp(): Promise<McpServer[]> {
+  const home = os.homedir()
+  const [claude, codex] = await Promise.all([
+    run('claude', ['mcp', 'list'], home, MCP_TIMEOUT).catch(() => ''),
+    run('codex', ['mcp', 'list', '--json'], home, MCP_TIMEOUT).catch(() => '[]'),
+  ])
+  // `name: url (HTTP) - ! Needs authentication`, with a stdio server's command in place of the URL; Claude Code has
+  // no JSON for it.
+  const states: [RegExp, McpServer['status']][] = [
+    [/Connected/, 'connected'],
+    [/Needs authentication/, 'needs-auth'],
+    [/Failed/, 'failed'],
+  ]
+  const servers = claude.split('\n').flatMap((line): McpServer[] => {
+    const [, name, target, state] = /^(.+?): (.*) - (.+)$/.exec(line) ?? []
+    if (!name) return []
+    const url = /^(https?:\/\/\S+) \((?:HTTP|SSE)\)$/.exec(target)?.[1]
+    return [{ cli: 'claude', name, url, status: states.find(([re]) => re.test(state))?.[1] ?? 'unchecked' }]
+  })
+  const auth: Record<string, McpServer['status']> = {
+    not_logged_in: 'needs-auth',
+    o_auth: 'signed-in',
+    bearer_token: 'signed-in',
+  }
+  try {
+    type Listed = { name: string; transport?: { url?: string | null }; auth_status?: string }
+    for (const c of JSON.parse(codex) as Listed[])
+      servers.push({
+        cli: 'codex',
+        name: c.name,
+        url: c.transport?.url ?? undefined,
+        status: auth[c.auth_status ?? ''] ?? 'unchecked',
+      })
+  } catch {}
+  return servers
+}
+const reportMcp = (error?: string) => readMcp().then(mcp => void send({ t: 'mcp', mcp, error }))
+
+/** Adds or removes an MCP server; the browser names it, so it's checked again here. */
+async function changeMcp(change: McpChange) {
+  if (typeof change.name !== 'string' || !MCP_NAME.test(change.name))
+    throw new Error(`not a server name: ${change.name}`)
+  const home = os.homedir()
+  if (change.t === 'mcp.remove')
+    return run(change.cli === 'codex' ? 'codex' : 'claude', ['mcp', 'remove', change.name], home, INSTALL_TIMEOUT)
+  const url = new URL(change.url)
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error(`not a web address: ${change.url}`)
+  // User scope, as plugins install, so the server is there in every project. Codex starts signing in as it adds a
+  // server and waits for it, so only Claude Code's are added here.
+  await run(
+    'claude',
+    ['mcp', 'add', '--transport', 'http', '--scope', 'user', change.name, url.href],
+    home,
+    INSTALL_TIMEOUT,
+  )
+}
 
 // Claude sessions in the terminals, sent when they change; each poll finishes before the next is scheduled.
 let sessions: TerminalSession[] = []
@@ -956,6 +1029,7 @@ function connect(attempt = 0) {
     console.log(`connected to ${HUB_URL} as ${info.id}`)
     send({ t: 'hello', machine: info, running: [...children.keys()], outbox: unacked() })
     reportAccounts()
+    reportMcp()
     send({ t: 'terminal.sessions', sessions })
     readConfig().then(
       config => send({ t: 'config', config }),
@@ -982,6 +1056,7 @@ function connect(attempt = 0) {
           async () => {
             send({ t: 'plugin.result', plugin, repo })
             send({ t: 'config', config: await readConfig() })
+            reportMcp()
           },
           e => {
             send({ t: 'plugin.result', plugin, repo, error: errorText(e) })
@@ -993,6 +1068,14 @@ function connect(attempt = 0) {
         plugins => send({ t: 'plugins.directory', plugins }),
         e => console.error('directory:', errorText(e)),
       )
+    else if (msg.t === 'mcp.list') reportMcp()
+    else if (msg.t === 'mcp.add' || msg.t === 'mcp.remove')
+      // Queued with plugin installs: both write Claude's config.
+      applying = applying
+        .then(() => changeMcp(msg))
+        .then(() => undefined, errorText)
+        .then(reportMcp)
+        .catch(console.error)
     else if (msg.t === 'folder') {
       if (typeof msg.path !== 'string') return send({ t: 'folder', id: msg.id })
       readFolder(msg.path).then(folder => send({ t: 'folder', id: msg.id, folder }))
@@ -1025,11 +1108,11 @@ function connect(attempt = 0) {
         if (shell.stream !== undefined) detach(shell.stream)
         shell.pty.resize(msg.cols, msg.rows)
       } else {
-        const allowed = typeof msg.command === 'string' && Object.hasOwn(ACCOUNT_COMMANDS, msg.command)
-        if (msg.command !== undefined && !allowed) return send({ t: 'term.exit', stream: msg.stream })
+        const command = commandArgs(msg.command)
+        if (msg.command !== undefined && !command) return send({ t: 'term.exit', stream: msg.stream })
         const detached = [...shells.entries()].filter(([, s]) => s.stream === undefined)
         if (detached.length >= MAX_DETACHED) detached[0][1].pty.kill()
-        const [file, ...args] = msg.command ? ACCOUNT_COMMANDS[msg.command] : [SHELL]
+        const [file, ...args] = command ?? [SHELL]
         const restored = msg.command ? undefined : saved.get(msg.key)
         saved.delete(msg.key)
         // The saved folder is the agent's own record, so unlike one the browser names it needn't be a worktree.
@@ -1065,7 +1148,10 @@ function connect(attempt = 0) {
           shells.delete(msg.key)
           dirty = true
           clearTimeout(typing)
-          if (msg.command) reportAccounts()
+          if (msg.command) {
+            reportAccounts()
+            reportMcp()
+          }
           if (s.stream === undefined) return
           streamShells.delete(s.stream)
           send({ t: 'term.exit', stream: s.stream })

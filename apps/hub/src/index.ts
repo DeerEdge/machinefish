@@ -480,6 +480,9 @@ agents.on('connection', ws => {
       if (machine) machine.usage = msg.usage
     } else if (msg.t === 'accounts') {
       if (machine) machine.accounts = msg.accounts
+    } else if (msg.t === 'mcp') {
+      if (machine && Array.isArray(msg.mcp)) machine.mcp = msg.mcp
+      if (machine && msg.error) broadcast({ t: 'notice', text: `${machine.id}: ${msg.error}` })
     } else if (msg.t === 'terminal.sessions') {
       if (machine) machine.sessions = msg.sessions
     } else if (msg.t === 'plugins.directory') {
@@ -634,6 +637,13 @@ clients.on('connection', ws => {
       const n = nextImage++
       imageRequests.set(n, { client: ws, id, path: asked })
       json(agent, { t: 'image', id: n, task: id, path: asked })
+    } else if (msg.t === 'mcp.list') {
+      for (const agent of agentSockets.values()) json(agent, msg)
+    } else if (msg.t === 'mcp.add' || msg.t === 'mcp.remove') {
+      // The agent checks the rest, as it runs the command.
+      const { machineId, ...change } = msg
+      const agent = agentSockets.get(machineId)
+      if (agent) json(agent, change)
     } else if (msg.t === 'plugins.directory') {
       if (directory) return json(ws, { t: 'plugins.directory', plugins: directory })
       directoryRequests.add(ws)

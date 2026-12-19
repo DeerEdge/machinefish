@@ -20,6 +20,9 @@ const themeFromTokens = () => ({
 const shellQuote = (path: string) => (/^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`)
 
 type Props = { machineId: string; shellKey: string; cwd?: string; command?: AccountCommand; focus?: boolean }
+// Terminals whose command (a sign-in or sign-out) was started: a block mounted again, as when switching back to the
+// workspace, reattaches instead of running it a second time.
+const started = new Set<string>()
 
 /** A shell on `machineId` (or `command` in place of one), named by `shellKey`: it survives reloads and hub restarts
  * until killed with that key. `focus`: it takes the keyboard as it opens. */
@@ -53,7 +56,8 @@ export function Terminal({ machineId, shellKey, cwd, command, focus }: Props) {
     // Lost: the hub or the machine went away, so reattach (the agent replays the scrollback) once it's back.
     let lost = false
     // The command starts once; reattaching must not start it again if it ended while the connection was gone.
-    let run = command
+    let run = started.has(shellKey) ? undefined : command
+    if (command) started.add(shellKey)
     const open = () => {
       stream = 0
       hub.send({ t: 'term.open', ref, machineId, key: shellKey, cwd, command: run, cols: xterm.cols, rows: xterm.rows })

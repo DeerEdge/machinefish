@@ -42,7 +42,19 @@ export type MachineState = MachineInfo & {
   usage?: Usage
   accounts?: Accounts
   sessions?: TerminalSession[]
+  mcp?: McpServer[]
 }
+
+/** An MCP server one of the machine's CLIs has, as its own list reports it: Claude Code checks each one's connection,
+ * Codex only knows whether it's signed in. `url`: an HTTP or SSE server's. */
+export type McpServer = {
+  cli: Cli
+  name: string
+  url?: string
+  status: 'connected' | 'signed-in' | 'needs-auth' | 'failed' | 'unchecked'
+}
+/** Adds a Claude Code HTTP server at user scope, as plugins install, or removes one of either CLI's. */
+export type McpChange = { t: 'mcp.add'; name: string; url: string } | { t: 'mcp.remove'; cli: Cli; name: string }
 
 /** A Claude Code session running in one of the machine's terminals (`key`), as its own session files describe it. */
 export type TerminalSession = {
@@ -121,8 +133,10 @@ export type Account = { method: 'subscription' | 'api-key' | 'other' | 'none'; p
 /** A CLI the machine lacks, or whose status couldn't be read, has no entry. */
 export type Accounts = { claude?: Account; codex?: Account }
 
-/** What a terminal may run instead of a shell: the CLIs' own sign-in and sign-out flows, so credentials stay with them. */
+/** What a terminal may run instead of a shell: the CLIs' own sign-in and sign-out flows, so credentials stay with them;
+ * `<cli> mcp login <server>` signs in to one of its MCP servers. */
 export type AccountCommand =
+  | `${Cli} mcp login ${string}`
   | 'claude auth login'
   | 'claude auth login --console'
   | 'claude auth logout'
@@ -234,6 +248,8 @@ export type AgentMessage =
   | { t: 'usage'; usage: Usage }
   | { t: 'accounts'; accounts: Accounts }
   | { t: 'plugins.directory'; plugins: DirectoryEntry[] }
+  /** On connecting, when asked, and after a change or sign-in; `error`: why the change failed. */
+  | { t: 'mcp'; mcp: McpServer[]; error?: string }
   /** Sent when they change and on connecting. */
   | { t: 'terminal.sessions'; sessions: TerminalSession[] }
   /** Absent `folder`: there's no folder at that path. */
@@ -271,6 +287,8 @@ export type HubMessage =
   | { t: 'config'; config: Config }
   | ({ t: 'plugin.install' } & PluginInstall)
   | { t: 'plugins.directory' }
+  | McpChange
+  | { t: 'mcp.list' }
   | { t: 'settings'; settings: Settings }
   /** Looks at a folder for the start form; `id` is the hub's, to route the answer. */
   | { t: 'folder'; id: number; path: string }
@@ -310,6 +328,9 @@ export type ClientRequest =
   | ({ t: 'plugin.install'; machineId?: string } & PluginInstall)
   /** Every plugin in the marketplaces, for search; fetched from one machine once, then cached by the hub. */
   | { t: 'plugins.directory' }
+  | (McpChange & { machineId: string })
+  /** Every machine lists its MCP servers again. */
+  | { t: 'mcp.list' }
   | { t: 'settings'; settings: Settings }
   | { t: 'join' }
   /** Checks a folder on a machine and lists its subfolders; answered with `folder` to this browser only. */
@@ -364,6 +385,8 @@ export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 
 /** `name@marketplace`: letters, digits, `.`, `_`, `-`, starting with a letter or digit, so it can't pass as a flag. */
 export const PLUGIN_ID = /^\w[\w.-]*@\w[\w.-]*$/
+/** An MCP server name machinefish adds or removes, which can't pass as a flag either. */
+export const MCP_NAME = /^\w[\w.-]*$/
 
 // The installed app's hub listens on 7070; `pnpm dev` defaults to 7071 so the source runs beside it, and
 // MACHINEFISH_PORT picks any other.

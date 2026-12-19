@@ -155,7 +155,7 @@ export function App() {
             }}
           />
         ) : view === 'Plugins' ? (
-          <Plugins machines={machines} />
+          <Plugins machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
         ) : view === 'Settings' ? (
           <Settings settings={settings} machines={machines} />
         ) : view === 'Tasks' ? (
