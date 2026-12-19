@@ -335,15 +335,15 @@ type CodexItem = {
   error?: { message?: string }
 }
 
-/** The model a Codex thread's latest turn uses, which its events leave out, from the session log Codex keeps. */
-function turnModel(thread: string) {
+/** The latest of a kind of entry (`turn_context`, `token_count`, …) in the session log Codex keeps for a thread, which
+ * has what its events leave out. */
+function logged(thread: string, type: string) {
   try {
     const [file] = globSync(`sessions/*/*/*/rollout-*-${thread}.jsonl`, { cwd: CODEX_HOME })
     const lines = readFileSync(path.join(CODEX_HOME, file), 'utf8').split('\n')
-    const model = JSON.parse(lines.findLast(l => l.includes('"type":"turn_context"')) ?? '').payload.model
-    return typeof model === 'string' ? model : undefined
+    return JSON.parse(lines.findLast(l => l.includes(`"type":"${type}"`)) ?? '').payload
   } catch {
-    return undefined // no log: the chat shows the model picked, if any
+    return undefined // no log: the chat shows the model picked, if any, and no context meter
   }
 }
 
@@ -364,9 +364,11 @@ export function codexEvents(onThread: (id: unknown) => void) {
       thread = String(e.thread_id)
       onThread(thread)
     } else if (e.type === 'turn.started') turn = true
-    else if (e.type === 'turn.completed')
-      return { type: 'result', subtype: 'success', is_error: false, result: answer, usage: e.usage }
-    else if (e.type === 'turn.failed') return { type: 'error', message: (e.error as { message?: string })?.message }
+    else if (e.type === 'turn.completed') {
+      // Its usage adds up the whole thread; how full the context is shows in the last request's input.
+      const context = logged(thread, 'token_count')?.info?.last_token_usage?.input_tokens
+      return { type: 'result', subtype: 'success', is_error: false, result: answer, usage: e.usage, context }
+    } else if (e.type === 'turn.failed') return { type: 'error', message: (e.error as { message?: string })?.message }
     else if (e.type === 'error') return e
     else if (item?.type === 'todo_list') {
       // Its plan, as Claude's TodoWrite would send it: the first step not done is the one in progress.
@@ -413,8 +415,8 @@ export function codexEvents(onThread: (id: unknown) => void) {
     const events = [translate(e)].flat()
     if (turn && e.type.startsWith('item.')) {
       turn = false
-      const model = turnModel(thread)
-      if (model) events.unshift({ type: 'system', subtype: 'init', model })
+      const model = logged(thread, 'turn_context')?.model
+      if (typeof model === 'string') events.unshift({ type: 'system', subtype: 'init', model })
     }
     return events.filter(event => event !== undefined)
   }

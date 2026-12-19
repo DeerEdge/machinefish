@@ -1,4 +1,4 @@
-import type { TaskEvent, TaskState } from '@machinefish/protocol'
+import type { Task, TaskEvent, TaskState } from '@machinefish/protocol'
 
 export type Content = {
   type: string
@@ -21,6 +21,8 @@ export const contentOf = (e: TaskEvent) =>
   ((e.message as { content?: Content[] } | undefined)?.content ?? []) as Content[]
 export const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 export const firstLine = (v: unknown) => String(v ?? '').split('\n')[0]
+/** A chat's prompt, after its title (the model, for a chat comparing models) if it has one. */
+export const titleOf = (t: Task) => (t.title ? `${t.title} · ${t.prompt}` : t.prompt)
 /** The model its last run used, as the run's init event names it (an alias or the default leaves it unsaid), else the
  * one picked for it. */
 export function modelOf(task: TaskState) {

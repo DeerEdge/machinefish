@@ -2,7 +2,7 @@ import type { MachineState, Settings, Task, TaskState, TerminalSession } from '@
 import { FolderGit2, Gauge, ListChecks, Monitor, Search, SquareTerminal, X } from 'lucide-react'
 import { AddMachine } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
-import { now } from './activity'
+import { now, titleOf } from './activity'
 import { hub } from './hub'
 import { NewTask, type Props as StartProps } from './NewTask'
 import { SHORTCUT } from './Search'
@@ -82,7 +82,7 @@ function AgentRow({ task: t, all, online, host = t.machineId, selected, onSelect
           <Dot status={t.status} at={t.events.at(-1)?.at ?? 0} />
           <AgentLogo agent={t.cli ?? 'claude'} />
           <span className={s.text}>
-            <span className={s.title}>{t.prompt}</span>
+            <span className={s.title}>{titleOf(t)}</span>
             {t.status === 'running' && <span className={s.now}>{now(t, all)}</span>}
           </span>
           {/* One short label so the title keeps its room: where it runs if not with its parent, else what it is. */}
@@ -240,7 +240,7 @@ type SidebarProps = Props & {
   settings: Settings
   onSearch: () => void
   onShowTasks: () => void
-  onStartTask: () => void
+  onStartTask: StartProps['onStart']
   onUsage: () => void
 }
 

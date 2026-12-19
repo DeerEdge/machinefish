@@ -17,7 +17,14 @@ import { ModelOptions } from './ModelOptions'
 import f from './NewTask.module.css'
 import { Setup } from './Setup'
 
-export type Props = { machines: MachineState[]; tasks: TaskState[]; settings: Settings; onStart: () => void }
+/** `onStart`: how many chats were started. */
+export type Props = {
+  machines: MachineState[]
+  tasks: TaskState[]
+  settings: Settings
+  onStart: (count?: number) => void
+}
+type Choice = { model?: string; effort?: string }
 /** Where a machine's "Open folder…" begins: that machine, and the folder its system picker gave, if it has one. */
 type Start = { machine: string; folder?: string }
 
@@ -58,13 +65,18 @@ function TaskForm({
 }: Props & { onCancel?: () => void; start?: Start }) {
   const online = machines.filter(m => m.online)
   // The default model until one is picked.
-  const [picks, setPicks] = useState<{ model?: string; effort?: string }>()
+  const [picks, setPicks] = useState<Choice>()
   const choice = picks ?? { model: settings.model }
+  // A second model to run the same prompt on, in a chat of its own.
+  const [rival, setRival] = useState<Choice>()
   const [picked, setPicked] = useState(start?.machine)
   const machine = online.find(m => m.id === picked)?.id ?? online[0]?.id ?? ''
   const state = online.find(m => m.id === machine)
   const model = findModel(choice.model)
   const off = model && state && unavailable(model, state)
+  const rivalModel = findModel(rival?.model)
+  const rivalOff = rivalModel && state && unavailable(rivalModel, state)
+  const labelOf = (id?: string) => findModel(id)?.label ?? 'Default model'
   const recent = recentFolders(tasks, machine)
   // Until one is typed or picked: the machine's default folder, so a task can start with just a prompt.
   const [typed, setTyped] = useState(start?.folder)
@@ -125,18 +137,21 @@ function TaskForm({
         : checked?.empty
           ? 'No commits yet; machinefish will commit the files here first'
           : checked?.root && `Tasks work on the whole repository, ${checked.root}`
-  const ready = !problem && !off && (checked !== undefined || unanswered)
+  const same = rival && labelOf(rival.model) === labelOf(choice.model)
+  const ready = !problem && !off && !rivalOff && !same && (checked !== undefined || unanswered)
 
   function submit(form: FormData) {
-    hub.send({
-      t: 'task.start',
-      machineId: machine,
-      // As the agent resolved it (home as `~`, a subfolder as its repository), so equal folders group as one.
-      repo: checked?.root ?? checked?.path ?? repo,
-      prompt: String(form.get('prompt')),
-      ...choice,
-    })
-    onStart()
+    for (const pick of rival ? [choice, rival] : [choice])
+      hub.send({
+        t: 'task.start',
+        machineId: machine,
+        // As the agent resolved it (home as `~`, a subfolder as its repository), so equal folders group as one.
+        repo: checked?.root ?? checked?.path ?? repo,
+        prompt: String(form.get('prompt')),
+        ...pick,
+        title: rival && labelOf(pick.model),
+      })
+    onStart(rival ? 2 : 1)
   }
 
   return (
@@ -230,6 +245,19 @@ function TaskForm({
           {model.label} can&apos;t run on {machine}: {off}
         </p>
       )}
+      {rivalOff && (
+        <p className={f.problem}>
+          {rivalModel.label} can&apos;t run on {machine}: {rivalOff}
+        </p>
+      )}
+      {same && <p className={f.problem}>Pick a different model to compare with</p>}
+      <div className={f.compare}>
+        <label className={s.check}>
+          <input type="checkbox" checked={!!rival} onChange={e => setRival(e.target.checked ? {} : undefined)} />
+          Compare with
+        </label>
+        {rival && <ModelOptions {...rival} machine={state} onChange={(model, effort) => setRival({ model, effort })} />}
+      </div>
       <footer>
         <span className={s.choices}>
           <ModelOptions {...choice} machine={state} onChange={(model, effort) => setPicks({ model, effort })} />
@@ -274,8 +302,8 @@ export function NewTask({ className, machine, ...props }: Props & { className?: 
               {...props}
               key={start?.opened}
               start={start}
-              onStart={() => {
-                props.onStart()
+              onStart={count => {
+                props.onStart(count)
                 close()
               }}
               onCancel={close}
