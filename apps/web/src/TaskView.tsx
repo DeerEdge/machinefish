@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { Chat } from './Chat'
 import { hub } from './hub'
 import s from './TaskView.module.css'
+import { Terminal } from './Terminal'
 
 // Colour diff lines by their first character; numbering them gives each a stable key.
 const diffRows = (diff: string) =>
@@ -42,8 +43,28 @@ function Diff({ task, onCreatePr }: { task: TaskState; onCreatePr: () => void })
   )
 }
 
+const RAW_EVENTS = 500
+
+/** The task's shell, in its worktree, over the raw stream-json the chat is drawn from. */
+function TaskTerminal({ task }: { task: TaskState }) {
+  return (
+    <div className={s.split}>
+      <Terminal machineId={task.machineId} cwd={`~/.machinefish/worktrees/${task.id}`} />
+      {/* column-reverse starts scrolled to the bottom and stays there as lines arrive */}
+      <div className={s.events}>
+        <pre>
+          {task.events
+            .slice(-RAW_EVENTS)
+            .map(e => JSON.stringify(e))
+            .join('\n')}
+        </pre>
+      </div>
+    </div>
+  )
+}
+
 export function TaskView({ task }: { task: TaskState }) {
-  const [tab, setTab] = useState<'Chat' | 'Diff'>('Chat')
+  const [tab, setTab] = useState<'Chat' | 'Terminal' | 'Diff'>('Chat')
   return (
     <article className={s.task}>
       <header className={s.header}>
@@ -51,14 +72,16 @@ export function TaskView({ task }: { task: TaskState }) {
           <GitBranch /> machinefish/{task.id} · {task.machineId} · {task.status}
         </span>
         <nav className={s.actions}>
-          {(['Chat', 'Diff'] as const).map(t => (
+          {(['Chat', 'Terminal', 'Diff'] as const).map(t => (
             <button type="button" key={t} aria-pressed={t === tab} onClick={() => setTab(t)}>
               {t}
             </button>
           ))}
         </nav>
       </header>
-      {tab === 'Diff' ? (
+      {tab === 'Terminal' ? (
+        <TaskTerminal task={task} />
+      ) : tab === 'Diff' ? (
         <div className={s.scroll}>
           <Diff
             task={task}

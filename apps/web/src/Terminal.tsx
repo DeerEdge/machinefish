@@ -14,7 +14,7 @@ const themeFromTokens = () => ({
   selectionBackground: token('--hover'),
 })
 
-export function Terminal({ machineId }: { machineId: string }) {
+export function Terminal({ machineId, cwd }: { machineId: string; cwd?: string }) {
   const el = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -46,7 +46,7 @@ export function Terminal({ machineId }: { machineId: string }) {
       xterm.options.theme = themeFromTokens()
     })
     retheme.observe(document.documentElement, { attributeFilter: ['data-theme'] })
-    hub.send({ t: 'term.open', ref, machineId, cols: xterm.cols, rows: xterm.rows })
+    hub.send({ t: 'term.open', ref, machineId, cwd, cols: xterm.cols, rows: xterm.rows })
     xterm.focus()
 
     return () => {
@@ -66,7 +66,7 @@ export function Terminal({ machineId }: { machineId: string }) {
       offMsg()
       xterm.dispose()
     }
-  }, [machineId])
+  }, [machineId, cwd])
 
   return <div ref={el} className={s.terminal} />
 }
