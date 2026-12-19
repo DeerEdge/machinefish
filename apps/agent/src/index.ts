@@ -593,7 +593,8 @@ async function readDirectory() {
     skills: holds.skills ? true : undefined,
   })
   // Claude Code caches what each official plugin holds; other directory plugins say so only once installed.
-  type Cached = { components?: { mcpServers?: unknown[]; skills?: unknown[] } }
+  // It also counts installs, which the CLI leaves out for installed plugins.
+  type Cached = { unique_installs?: number; components?: { mcpServers?: unknown[]; skills?: unknown[] } }
   const cached: Record<string, Cached> = await readFile(
     path.join(os.homedir(), '.claude', 'plugins', 'plugin-catalog-cache.json'),
     'utf8',
@@ -611,7 +612,7 @@ async function readDirectory() {
       const m = await readFile(path.join(p.installPath, '.claude-plugin', 'plugin.json'), 'utf8')
         .then(JSON.parse)
         .catch(() => ({}))
-      return entry(p.id, m.description, undefined, {
+      return entry(p.id, m.description, cached[p.id]?.unique_installs, {
         mcp: m.mcpServers || files.includes('.mcp.json'),
         skills: m.skills || files.includes('skills'),
       })
