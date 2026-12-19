@@ -1,7 +1,7 @@
 {
-  "name": "@fleet/desktop",
+  "name": "@machinefish/desktop",
   "version": "0.1.0",
-  "description": "Fleet: an IDE for AI coding agents across your machines",
+  "description": "machinefish: an IDE for AI coding agents across your machines",
   "private": true,
   "type": "module",
   "main": "dist/main.js",
@@ -13,7 +13,7 @@
     "typecheck": "tsc"
   },
   "devDependencies": {
-    "@fleet/protocol": "workspace:*",
+    "@machinefish/protocol": "workspace:*",
     "@types/node": "^26.6.12",
     "electron": "^45.8.1",
     "electron-builder": "^26.18.0",
@@ -24,8 +24,8 @@
     "node-pty": "1.2.0-beta.19"
   },
   "build": {
-    "appId": "io.github.deeredge.fleet",
-    "productName": "Fleet",
+    "appId": "io.github.deeredge.machinefish",
+    "productName": "machinefish",
     "directories": {
       "output": "release"
     },

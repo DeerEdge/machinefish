@@ -1,4 +1,4 @@
-import type { TaskState } from '@fleet/protocol'
+import type { TaskState } from '@machinefish/protocol'
 import { GitBranch, GitPullRequest } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Chat } from './Chat'
@@ -48,7 +48,7 @@ export function TaskView({ task }: { task: TaskState }) {
     <article className={s.task}>
       <header className={s.header}>
         <span className={s.meta}>
-          <GitBranch /> fleet/{task.id} · {task.machineId} · {task.status}
+          <GitBranch /> machinefish/{task.id} · {task.machineId} · {task.status}
         </span>
         <nav className={s.actions}>
           {(['Chat', 'Diff'] as const).map(t => (

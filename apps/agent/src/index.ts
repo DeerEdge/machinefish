@@ -16,16 +16,16 @@ import {
   type Task,
   type TaskEvent,
   unframe,
-} from '@fleet/protocol'
+} from '@machinefish/protocol'
 import { type IPty, spawn } from 'node-pty'
 import { WebSocket } from 'ws'
 
-const HUB_URL = process.env.FLEET_HUB ?? `ws://127.0.0.1:${HUB_PORT}/agent`
+const HUB_URL = process.env.MACHINEFISH_HUB ?? `ws://127.0.0.1:${HUB_PORT}/agent`
 const STATS_MS = 2000
 const platforms: Record<string, OS> = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' }
 const SHELL = process.env.SHELL ?? (process.platform === 'win32' ? 'powershell.exe' : 'bash')
 const terminals = new Map<number, IPty>()
-const WORKTREES = path.join(os.homedir(), '.fleet', 'worktrees')
+const WORKTREES = path.join(os.homedir(), '.machinefish', 'worktrees')
 let hub: WebSocket | undefined
 // Tasks outlive a hub connection, so they report through whichever socket is current.
 const send = (msg: AgentMessage) => hub?.readyState === WebSocket.OPEN && hub.send(JSON.stringify(msg))
@@ -191,9 +191,9 @@ const errorText = (e: unknown) => String((e as { stderr?: string }).stderr || e)
 const MAX_DIFF = 2 << 20
 const opening = new Set<string>()
 // Recorded at creation: the branch the task forked from, or the commit if HEAD was detached.
-const baseKey = (id: string) => `branch.fleet/${id}.fleetbase`
+const baseKey = (id: string) => `branch.machinefish/${id}.machinefishbase`
 // Kept with the branch rather than in memory so follow-ups still resume the conversation after an agent restart.
-const sessionKey = (id: string) => `branch.fleet/${id}.fleetsession`
+const sessionKey = (id: string) => `branch.machinefish/${id}.machinefishsession`
 const children = new Map<string, ChildProcess>()
 const report = (id: string, event: TaskEvent) =>
   send({ t: 'task.event', id, event: { ...event, uuid: crypto.randomUUID() } })
@@ -216,10 +216,10 @@ async function openPr(task: Task) {
     await run('git', ['add', '--all'], dir)
     const title = task.prompt.trim().split('\n')[0].slice(0, 72)
     if (await run('git', ['status', '--porcelain'], dir)) await run('git', ['commit', '-m', title], dir)
-    await run('git', ['push', '-u', 'origin', `fleet/${task.id}`], dir)
+    await run('git', ['push', '-u', 'origin', `machinefish/${task.id}`], dir)
     const base = await run('git', ['config', baseKey(task.id)], dir)
     const onto = /^[0-9a-f]{40}$/.test(base) ? [] : ['--base', base]
-    const url = await run('gh', ['pr', 'create', '--fill', '--head', `fleet/${task.id}`, ...onto], dir)
+    const url = await run('gh', ['pr', 'create', '--fill', '--head', `machinefish/${task.id}`, ...onto], dir)
     report(task.id, { type: 'pr', url })
   } catch (e) {
     report(task.id, { type: 'error', message: errorText(e) })
@@ -268,7 +268,7 @@ async function runTask(task: Task) {
     const base = await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], repo).catch(() =>
       run('git', ['rev-parse', 'HEAD'], repo),
     )
-    await run('git', ['worktree', 'add', '-b', `fleet/${task.id}`, dir], repo)
+    await run('git', ['worktree', 'add', '-b', `machinefish/${task.id}`, dir], repo)
     await run('git', ['config', baseKey(task.id), base], repo)
   } catch (e) {
     return fail(task.id, errorText(e))

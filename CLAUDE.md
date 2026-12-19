@@ -1,4 +1,4 @@
-# Fleet
+# machinefish
 
 Self-hosted control plane and IDE for running AI coding agents, terminals,
 builds and tests across many machines. Plan (local only): `docs/PLAN.md`. UI reference (local only):

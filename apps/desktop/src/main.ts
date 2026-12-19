@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
-import { HUB_PORT } from '@fleet/protocol'
+import { HUB_PORT } from '@machinefish/protocol'
 import { app, BrowserWindow, shell } from 'electron'
 
 const mac = process.platform === 'darwin'
@@ -21,7 +21,7 @@ if (app.isPackaged && process.platform !== 'win32') {
 }
 if (!dev) {
   // Packaged builds ship the UI as a resource; from source the hub finds apps/web/dist itself.
-  if (app.isPackaged) process.env.FLEET_UI_DIR ??= path.join(process.resourcesPath, 'ui')
+  if (app.isPackaged) process.env.MACHINEFISH_UI_DIR ??= path.join(process.resourcesPath, 'ui')
   await import('../../hub/src/index.ts')
   await import('../../agent/src/index.ts')
 }

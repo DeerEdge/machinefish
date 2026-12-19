@@ -1,5 +1,5 @@
 {
-  "name": "@fleet/protocol",
+  "name": "@machinefish/protocol",
   "private": true,
   "type": "module",
   "exports": "./src/index.ts"

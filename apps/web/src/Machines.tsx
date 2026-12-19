@@ -1,4 +1,4 @@
-import type { MachineState } from '@fleet/protocol'
+import type { MachineState } from '@machinefish/protocol'
 import { Monitor } from 'lucide-react'
 import s from './Machines.module.css'
 

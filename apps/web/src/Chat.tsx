@@ -1,4 +1,4 @@
-import type { TaskEvent, TaskState } from '@fleet/protocol'
+import type { TaskEvent, TaskState } from '@machinefish/protocol'
 import {
   ArrowUp,
   Bot,

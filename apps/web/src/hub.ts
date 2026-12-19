@@ -1,4 +1,4 @@
-import { type ClientMessage, type ClientRequest, frame, unframe } from '@fleet/protocol'
+import { type ClientMessage, type ClientRequest, frame, unframe } from '@machinefish/protocol'
 
 type Listener = (msg: ClientMessage) => void
 type ByteListener = (stream: number, data: Uint8Array) => void
