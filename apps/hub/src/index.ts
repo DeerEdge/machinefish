@@ -44,7 +44,9 @@ const taskOnly = ({ events, ...task }: TaskState) => task
 
 // Tasks live on disk so a hub restart keeps them: ~/.machinefish/tasks/<id>/ holds task.json and events.jsonl.
 // Writes go one at a time so events land in order. Tasks still running reconcile when their agent says hello.
-const TASKS = path.join(homedir(), '.machinefish', 'tasks')
+// A hub on another port (a dev build next to the app) keeps its own tasks, settings and grants.
+const DATA = path.join(homedir(), '.machinefish', process.env.MACHINEFISH_PORT ? `hub-${HUB_PORT}` : '')
+const TASKS = path.join(DATA, 'tasks')
 let disk = Promise.resolve()
 const persist = (write: () => Promise<unknown>) => {
   disk = disk.then(write).then(
@@ -70,7 +72,7 @@ for (const id of await readdir(TASKS).catch(() => [])) {
 }
 
 // Retention: finished tasks whose chat has been idle longer than retentionDays are deleted, checked every few hours.
-const SETTINGS = path.join(homedir(), '.machinefish', 'settings.json')
+const SETTINGS = path.join(DATA, 'settings.json')
 let settings: Settings = await readFile(SETTINGS, 'utf8')
   .then(JSON.parse)
   .catch(() => ({}))
@@ -153,7 +155,7 @@ function stopTask(task: TaskState) {
 // Pending handshakes, and machine pairs ("from>to") the user always allows.
 const pending = new Map<string, Handshake & { decide: (answer: Answer) => void }>()
 // Grants live on disk so a restart doesn't ask again; it's an authorization record, so only the owner can read the file.
-const GRANTS = path.join(homedir(), '.machinefish', 'grants.json')
+const GRANTS = path.join(DATA, 'grants.json')
 const allowed = new Set<string>(
   await readFile(GRANTS, 'utf8')
     .then(text => {
