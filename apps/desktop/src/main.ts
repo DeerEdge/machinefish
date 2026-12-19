@@ -160,6 +160,8 @@ function createWindow() {
   load()
 }
 
+// A copy run from source keeps its own data and single-instance lock, so it opens beside the installed app.
+if (!app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), 'machinefish-dev'))
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', () => BrowserWindow.getAllWindows()[0]?.focus())

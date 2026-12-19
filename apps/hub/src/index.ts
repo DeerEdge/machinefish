@@ -52,7 +52,7 @@ const taskOnly = ({ events, ...task }: TaskState) => task
 // Tasks live on disk so a hub restart keeps them: ~/.machinefish/tasks/<id>/ holds task.json and events.jsonl.
 // Writes go one at a time so events land in order. Tasks still running reconcile when their agent says hello.
 // A hub on another port (a dev build next to the app) keeps its own tasks, settings and grants.
-const DATA = path.join(homedir(), '.machinefish', process.env.MACHINEFISH_PORT ? `hub-${HUB_PORT}` : '')
+const DATA = path.join(homedir(), '.machinefish', HUB_PORT === 7070 ? '' : `hub-${HUB_PORT}`)
 const TASKS = path.join(DATA, 'tasks')
 let disk = Promise.resolve()
 const persist = (write: () => Promise<unknown>) => {
