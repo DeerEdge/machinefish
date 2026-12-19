@@ -82,8 +82,15 @@ export function App() {
           machines={machines}
           tasks={tasks}
           selected={focused?.kind === 'task' ? focused.target : ''}
-          onSelect={id => layout.open('task', id)}
-          onOpenTerminal={id => layout.open('terminal', id)}
+          onSelect={id => {
+            layout.open('task', id)
+            setView('Workspace')
+          }}
+          onOpenTerminal={id => {
+            layout.open('terminal', id)
+            setView('Workspace')
+          }}
+          onShowTasks={() => setView('Agents')}
         />
       )}
       <main className={s.main}>
