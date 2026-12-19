@@ -142,17 +142,37 @@ export const modelArgs = ({ model, effort, cli = 'claude' }: Task) => [
       : ['--effort', effort]),
 ]
 
-/** `codex exec` for a Codex worker, new or resumed. Its sandbox may write only the worktree, which leaves out the
- * repository's .git, so it can't commit; its changes are committed for it when it finishes. It never asks for
- * approval: nobody could answer. `-c`, since `exec resume` has no sandbox flag. */
+// A `-c` value in TOML: JSON strings and booleans are valid TOML, and objects become inline tables.
+const toml = (v: unknown): string =>
+  v && typeof v === 'object'
+    ? `{${Object.entries(v)
+        .map(([k, x]) => `${JSON.stringify(k)}=${toml(x)}`)
+        .join(',')}}`
+    : JSON.stringify(v)
+// Codex's sandbox as a permission profile, since its workspace-write mode can't hide files; its proxy lets commands
+// reach any host but this machine's own services, which plain network access would let through.
+const codexProfile = () =>
+  toml({
+    extends: ':workspace',
+    filesystem: Object.fromEntries([...secrets().map(p => [p, 'deny']), ...STORES.map(p => [p, 'write'])]),
+    network: { enabled: true, domains: { '*': 'allow' } },
+  })
+
+/** `codex exec` for a Codex worker, new or resumed. Its sandbox may write the worktree, temp folders and package
+ * stores but not the repository's .git, so it can't commit; its changes are committed for it when it finishes. It
+ * never asks for approval: nobody could answer. `-c`, since `exec resume` has no sandbox flag. */
 export function codexArgs(task: Task, prompt: string, session?: string) {
   const args = [
     '--json',
     ...modelArgs(task),
     '-c',
-    'sandbox_mode="workspace-write"',
-    '-c',
     'approval_policy="never"',
+    '-c',
+    'features.network_proxy=true',
+    '-c',
+    'default_permissions="machinefish"',
+    '-c',
+    `permissions.machinefish=${codexProfile()}`,
     '--',
   ]
   const role = WORKER('leave your changes uncommitted (machinefish commits them to your branch when you finish)')
