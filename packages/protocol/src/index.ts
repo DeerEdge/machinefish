@@ -11,28 +11,48 @@ export type MachineState = MachineInfo & { online: boolean; cpu: number[]; memUs
 
 export type Size = { cols: number; rows: number }
 
+/** A headless agent run in its own git worktree on branch `fleet/<id>`. */
+export type Task = {
+  id: string
+  machineId: string
+  repo: string
+  prompt: string
+  status: 'running' | 'done' | 'failed'
+}
+/** One line of Claude Code's `--output-format stream-json`, passed through untouched. */
+export type TaskEvent = { type: string; [key: string]: unknown }
+export type TaskState = Task & { events: TaskEvent[] }
+
 /** Agent → hub. */
 export type AgentMessage =
-  { t: 'hello'; machine: MachineInfo } | ({ t: 'stats' } & Stats) | { t: 'term.exit'; stream: number }
+  | { t: 'hello'; machine: MachineInfo }
+  | ({ t: 'stats' } & Stats)
+  | { t: 'term.exit'; stream: number }
+  | { t: 'task.event'; id: string; event: TaskEvent }
+  | { t: 'task.exit'; id: string; ok: boolean }
 
 /** Hub → agent. Stream ids are assigned by the hub and unique across the fleet. */
 export type HubMessage =
   | ({ t: 'term.open'; stream: number } & Size)
   | ({ t: 'term.resize'; stream: number } & Size)
   | { t: 'term.close'; stream: number }
+  | { t: 'task.start'; task: Task }
 
 /** Browser → hub. */
 export type ClientRequest =
   | ({ t: 'term.open'; ref: string; machineId: string } & Size)
   | ({ t: 'term.resize'; stream: number } & Size)
   | { t: 'term.close'; stream: number }
+  | { t: 'task.start'; machineId: string; repo: string; prompt: string }
 
 /** Hub → browser. */
 export type ClientMessage =
-  | { t: 'snapshot'; machines: MachineState[] }
+  | { t: 'snapshot'; machines: MachineState[]; tasks: TaskState[] }
   | { t: 'machine'; machine: MachineState }
   | { t: 'term.opened'; ref: string; stream: number }
   | { t: 'term.exit'; stream: number }
+  | { t: 'task'; task: Task }
+  | { t: 'task.event'; id: string; event: TaskEvent }
 
 export const HUB_PORT = 7070
 

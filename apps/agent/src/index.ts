@@ -1,4 +1,8 @@
+import { execFile, spawn as spawnProcess } from 'node:child_process'
 import os from 'node:os'
+import path from 'node:path'
+import { createInterface } from 'node:readline'
+import { promisify } from 'node:util'
 import {
   type AgentMessage,
   frame,
@@ -6,6 +10,7 @@ import {
   type HubMessage,
   type MachineInfo,
   type OS,
+  type Task,
   unframe,
 } from '@fleet/protocol'
 import { type IPty, spawn } from 'node-pty'
@@ -16,6 +21,10 @@ const STATS_MS = 2000
 const platforms: Record<string, OS> = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' }
 const SHELL = process.env.SHELL ?? (process.platform === 'win32' ? 'powershell.exe' : 'bash')
 const terminals = new Map<number, IPty>()
+const WORKTREES = path.join(os.homedir(), '.fleet', 'worktrees')
+let hub: WebSocket | undefined
+// Tasks outlive a hub connection, so they report through whichever socket is current.
+const send = (msg: AgentMessage) => hub?.readyState === WebSocket.OPEN && hub.send(JSON.stringify(msg))
 
 const info: MachineInfo = {
   id: os.hostname().split('.')[0],
@@ -42,9 +51,33 @@ function cpuPercent() {
   return total ? Math.round((busy / total) * 100) : 0
 }
 
+async function runTask(task: Task) {
+  const dir = path.join(WORKTREES, task.id)
+  const fail = (message: string) => {
+    send({ t: 'task.event', id: task.id, event: { type: 'error', message, uuid: crypto.randomUUID() } })
+    send({ t: 'task.exit', id: task.id, ok: false })
+  }
+  try {
+    const repo = task.repo.replace(/^~(?=$|\/)/, os.homedir())
+    await promisify(execFile)('git', ['-C', repo, 'worktree', 'add', '-b', `fleet/${task.id}`, dir])
+  } catch (e) {
+    return fail(String((e as { stderr?: string }).stderr || e).trim())
+  }
+  // acceptEdits: the agent may edit files in its worktree; shell commands still need permission rules.
+  const args = ['-p', task.prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits']
+  const child = spawnProcess('claude', args, { cwd: dir, stdio: ['ignore', 'pipe', 'inherit'] })
+  createInterface({ input: child.stdout }).on('line', line => {
+    try {
+      send({ t: 'task.event', id: task.id, event: JSON.parse(line) })
+    } catch {} // not JSON: nothing to show
+  })
+  child.on('error', e => fail(e.message))
+  child.on('close', code => code !== null && send({ t: 'task.exit', id: task.id, ok: code === 0 }))
+}
+
 function connect(attempt = 0) {
   const ws = new WebSocket(HUB_URL)
-  const send = (msg: AgentMessage) => ws.send(JSON.stringify(msg))
+  hub = ws
   let timer: NodeJS.Timeout | undefined
 
   ws.on('open', () => {
@@ -59,7 +92,8 @@ function connect(attempt = 0) {
       return terminals.get(stream)?.write(Buffer.from(bytes))
     }
     const msg = JSON.parse(String(data)) as HubMessage
-    if (msg.t === 'term.open') {
+    if (msg.t === 'task.start') runTask(msg.task)
+    else if (msg.t === 'term.open') {
       const pty = spawn(SHELL, [], { cols: msg.cols, rows: msg.rows, cwd: os.homedir(), env: process.env })
       terminals.set(msg.stream, pty)
       pty.onData(d => ws.send(frame(msg.stream, Buffer.from(d))))
