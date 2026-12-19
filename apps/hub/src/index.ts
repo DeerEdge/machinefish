@@ -14,7 +14,7 @@ import {
 } from '@fleet/protocol'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
 
-const HISTORY = 30
+const HISTORY = 60
 const machines = new Map<string, MachineState>()
 const agentSockets = new Map<string, WebSocket>()
 const streams = new Map<number, { client: WebSocket; agent: WebSocket }>()
@@ -60,7 +60,8 @@ agents.on('connection', ws => {
     const msg = JSON.parse(String(data)) as AgentMessage
     if (msg.t === 'hello') {
       const prev = machines.get(msg.machine.id)
-      machine = { ...msg.machine, online: true, cpu: prev?.cpu ?? [], memUsed: 0 }
+      // History and the last sample outlive a reconnect, so charts don't restart from empty.
+      machine = { cpu: [], mem: [], netRx: [], netTx: [], ...prev, ...msg.machine, online: true }
       machines.set(machine.id, machine)
       agentSockets.set(machine.id, ws)
     } else if (msg.t === 'task.event') {
@@ -83,8 +84,13 @@ agents.on('connection', ws => {
       if (s) json(s.client, msg)
       return
     } else if (machine) {
-      machine.cpu = [...machine.cpu, msg.cpu].slice(-HISTORY)
-      machine.memUsed = msg.memUsed
+      const { t, ...stats } = msg
+      const push = (history: number[], value: number) => [...history, value].slice(-HISTORY)
+      machine.cpu = push(machine.cpu, stats.cpu)
+      machine.mem = push(machine.mem, stats.memUsed)
+      machine.netRx = push(machine.netRx, stats.netRx)
+      machine.netTx = push(machine.netTx, stats.netTx)
+      machine.stats = stats
     }
     if (machine) broadcast({ t: 'machine', machine })
   })
