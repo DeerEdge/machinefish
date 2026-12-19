@@ -551,6 +551,9 @@ const own = (rel: string) => !rel.startsWith(`synced${path.sep}`)
 // Plugin commands share one queue and nobody can answer a prompt here, so a stuck one must not hold up the rest.
 const INSTALL_TIMEOUT = 5 * 60_000
 
+// Claude's own plugin directory isn't listed among the marketplaces, yet its plugins install anywhere.
+const DIRECTORY = 'anthropic-plugin-directory'
+
 /** This machine's plugins from marketplaces, the marketplaces, and the user's own skill files. */
 async function readConfig(): Promise<Config> {
   const list = async (args: string[]) =>
@@ -562,7 +565,7 @@ async function readConfig(): Promise<Config> {
   const plugins = (await list(['plugin', 'list']))
     .filter(p => !p.scope || p.scope === 'user')
     .map(p => p.id)
-    .filter(id => Object.hasOwn(marketplaces, id.split('@')[1]))
+    .filter(id => id.endsWith(`@${DIRECTORY}`) || Object.hasOwn(marketplaces, id.split('@')[1]))
   const skills: Record<string, string> = {}
   for (const f of await readdir(SKILLS, { recursive: true, withFileTypes: true }).catch(() => [])) {
     const file = path.join(f.parentPath, f.name)
