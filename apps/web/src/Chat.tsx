@@ -1,19 +1,10 @@
 import type { TaskEvent, TaskState } from '@machinefish/protocol'
 import { ArrowUp, Square } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { type Content, contentOf, count, describe, MCP } from './activity'
 import s from './Chat.module.css'
 import { hub } from './hub'
 
-type Content = {
-  type: string
-  id?: string
-  text?: string
-  name?: string
-  input?: Record<string, unknown>
-  tool_use_id?: string
-  content?: string | { text?: string }[]
-  is_error?: boolean
-}
 type Result = { text: string; error: boolean }
 type Tool = { block: Content; result?: Result; steps: Row[] }
 type Row =
@@ -35,10 +26,8 @@ const isReadOnly = (t: Tool) => READ_ONLY.has(t.block.name ?? '')
 const SUBAGENTS = new Set(['Task', 'Agent'])
 const OUTPUT_LINES = 20
 
-const contentOf = (e: TaskEvent) => ((e.message as { content?: Content[] } | undefined)?.content ?? []) as Content[]
 const textOf = (c: Content['content']) => (typeof c === 'string' ? c : (c ?? []).map(p => p.text ?? '').join('\n'))
 const lineCount = (text = '') => (text.trimEnd() ? text.trimEnd().split('\n').length : 0)
-const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 const truncate = (text: string) => {
   const lines = text.split('\n')
   return lines.length > OUTPUT_LINES
@@ -46,13 +35,19 @@ const truncate = (text: string) => {
     : text
 }
 
-// The one argument that identifies a tool call (the command, the file…), with worktree paths made relative.
-const ARG_KEYS = ['command', 'file_path', 'pattern', 'path', 'url', 'query', 'description']
-const argOf = (input: Record<string, unknown> = {}) =>
-  String(input[ARG_KEYS.find(k => k in input) ?? ''] ?? '').replace(
-    /\/[^\s"']*\/\.machinefish\/worktrees\/[^/\s]+\//g,
-    '',
-  )
+// The hub's tools answer in JSON; name the workers they touched (with their status, from a list).
+function workers(text: string) {
+  try {
+    const json = JSON.parse(text)
+    const list: { id?: string; status?: string }[] = Array.isArray(json) ? json : [json]
+    return list
+      .filter(w => w?.id)
+      .map(w => (Array.isArray(json) ? `${w.id} ${w.status ?? ''}`.trim() : w.id))
+      .join(', ')
+  } catch {
+    return ''
+  }
+}
 
 const toolCount = (rows: Row[]): number => rows.reduce((n, r) => n + (r.kind === 'group' ? r.tools.length : 0), 0)
 
@@ -62,6 +57,8 @@ function outcome({ block, result, steps }: Tool) {
   if (!result) return ''
   const { text, error } = result
   if (error) return /Exit code (\d+)/.exec(text)?.[0].replace('Exit code', 'exit') ?? text.split('\n')[0]
+  const ids = block.name?.startsWith(MCP) && workers(text)
+  if (ids) return ids
   const input = block.input ?? {}
   const edits = { Edit: [input], MultiEdit: input.edits, Write: [{ new_string: input.content }] }[block.name ?? '']
   if (Array.isArray(edits)) {
@@ -147,7 +144,7 @@ function Step(props: { status: string; name?: string; arg?: string; outcome?: st
 function ToolStep({ tool, running }: { tool: Tool; running: boolean }) {
   const { block, result, steps } = tool
   return (
-    <Step status={statusOf([tool], running)} name={block.name} arg={argOf(block.input)} outcome={outcome(tool)}>
+    <Step status={statusOf([tool], running)} {...describe(block)} outcome={outcome(tool)}>
       {SUBAGENTS.has(block.name ?? '') ? (
         <Rows rows={steps} running={running} />
       ) : (
