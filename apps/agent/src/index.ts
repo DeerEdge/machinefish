@@ -47,6 +47,10 @@ const shells = new Map<string, Shell>()
 const streamShells = new Map<number, Shell>()
 const SCROLLBACK = 256 * 1024
 const MAX_DETACHED = 16
+// A program's queries to the terminal (colours, device attributes, cursor position, …) in replayed output would be
+// answered again by the reattaching terminal, typing the answers into whatever reads input now, so they're left out.
+const QUERIES =
+  /\x1b\](?:1[0-9]|4;\d+);\?(?:\x07|\x1b\\)|\x1b\[[>=?]?[\d;]*[cn]|\x1b\[\?[\d;]*\$p|\x1b\[>\d*q|\x1b\[\?u/g
 /** What restarting would interrupt: runs in progress, and the terminals whose foreground process isn't their shell
  * (`claude`, `vim`, …; Windows reports the shell). The desktop app asks this before it restarts for an update. */
 export const busy = () => ({
@@ -675,7 +679,7 @@ function connect(attempt = 0) {
       if (shell) {
         if (shell.stream !== undefined) detach(shell.stream)
         shell.pty.resize(msg.cols, msg.rows)
-        if (shell.scrollback) ws.send(frame(msg.stream, Buffer.from(shell.scrollback)))
+        if (shell.scrollback) ws.send(frame(msg.stream, Buffer.from(shell.scrollback.replace(QUERIES, ''))))
       } else {
         const allowed = typeof msg.command === 'string' && Object.hasOwn(ACCOUNT_COMMANDS, msg.command)
         if (msg.command !== undefined && !allowed) return send({ t: 'term.exit', stream: msg.stream })
