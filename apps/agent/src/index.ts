@@ -220,6 +220,8 @@ function osVersion() {
 const BASE_NAME = process.env.MACHINEFISH_MACHINE ?? os.hostname().split('.')[0]
 const NAME_TAKEN = 4009
 let renamed = 0
+// Until the hub takes the new name, so its user hears why once.
+let tell = false
 const info: MachineInfo = {
   id: BASE_NAME,
   os: platforms[process.platform] ?? 'Linux',
@@ -1199,6 +1201,7 @@ function connect(attempt = 0) {
     attempt = 0
     console.log(`connected to ${HUB_URL} as ${info.id}`)
     send({ t: 'hello', machine: info, running: [...children.keys()], outbox: unacked() })
+    if (tell) send({ t: 'notice', text: `renamed from ${BASE_NAME}, which another machine already uses` })
     reportAccounts()
     reportMcp()
     send({ t: 'terminal.sessions', sessions })
@@ -1210,6 +1213,8 @@ function connect(attempt = 0) {
     reportUsage()
   })
   ws.on('message', (data, binary) => {
+    // The hub answers only an agent it took.
+    tell = false
     if (binary) {
       const { stream, data: bytes } = unframe(data as Buffer)
       return streamShells.get(stream)?.pty.write(Buffer.from(bytes))
@@ -1374,7 +1379,10 @@ function connect(attempt = 0) {
   })
   ws.on('close', code => {
     // The hub has another machine by this name: try the next, "name-2", "name-3"…, which it then keeps for us.
-    if (code === NAME_TAKEN) info.id = `${BASE_NAME}-${++renamed + 1}`
+    if (code === NAME_TAKEN) {
+      info.id = `${BASE_NAME}-${++renamed + 1}`
+      tell = true
+    }
     for (const stream of [...streamShells.keys()]) detach(stream)
     for (const w of watches.values()) w.stop?.()
     watches.clear()

@@ -29,7 +29,15 @@ function connect() {
       for (const l of byteListeners) l(stream, data)
     }
   }
-  ws.onclose = () => setTimeout(connect, 2000)
+  ws.onclose = e => {
+    // This computer may not view that hub (any more): what it showed goes, with why, rather than going stale.
+    if (network && e.code === 4003)
+      for (const l of listeners) {
+        l({ t: 'snapshot', machines: [], tasks: [], requests: [], settings: {} })
+        l({ t: 'notice', text: e.reason })
+      }
+    else setTimeout(connect, 2000)
+  }
 }
 
 function write(data: string | Uint8Array<ArrayBuffer>) {
