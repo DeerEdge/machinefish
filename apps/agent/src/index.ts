@@ -1,6 +1,6 @@
 import { type ChildProcess, execFile, execFileSync, spawn as spawnProcess } from 'node:child_process'
 import { readFileSync, realpathSync } from 'node:fs'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -13,6 +13,7 @@ import {
   type HubMessage,
   type MachineInfo,
   type OS,
+  PLUGIN_ID,
   type Proc,
   type Task,
   type TaskEvent,
@@ -211,8 +212,8 @@ function shellDir(dir = '') {
   return os.homedir()
 }
 
-const run = (cmd: string, args: string[], cwd?: string) =>
-  promisify(execFile)(cmd, args, { cwd, maxBuffer: 64 << 20 }).then(r => r.stdout.trim())
+const run = (cmd: string, args: string[], cwd?: string, timeout?: number) =>
+  promisify(execFile)(cmd, args, { cwd, timeout, maxBuffer: 64 << 20 }).then(r => r.stdout.trim())
 const errorText = (e: unknown) => String((e as { stderr?: string }).stderr || e).trim()
 const MAX_DIFF = 2 << 20
 const opening = new Set<string>()
@@ -399,7 +400,11 @@ async function readConfig(): Promise<Config> {
   const marketplaces = Object.fromEntries(
     (await list(['plugin', 'marketplace', 'list'])).map(m => [m.name, m.repo ?? m.url ?? m.path]),
   )
-  const plugins = (await list(['plugin', 'list'])).map(p => p.id).filter(id => id.split('@')[1] in marketplaces)
+  // User scope only: applyConfig installs what's shared at user scope, which would spread one repo's plugins everywhere.
+  const plugins = (await list(['plugin', 'list']))
+    .filter(p => !p.scope || p.scope === 'user')
+    .map(p => p.id)
+    .filter(id => id.split('@')[1] in marketplaces)
   const skills: Record<string, string> = {}
   for (const f of await readdir(SKILLS, { recursive: true, withFileTypes: true }).catch(() => [])) {
     const file = path.join(f.parentPath, f.name)
@@ -439,6 +444,21 @@ async function applyConfig(shared: Config) {
 }
 let applying = Promise.resolve()
 
+/** Installs a plugin at user scope, or project scope in `repo`; the agent executes it, so it checks the input again. */
+async function installPlugin(plugin: string, repo?: string) {
+  if (typeof plugin !== 'string' || !PLUGIN_ID.test(plugin)) throw new Error(`not a plugin id: ${plugin}`)
+  let cwd: string | undefined
+  if (repo !== undefined) {
+    // Only ever the child's cwd, never an argument, so a path can't pass as a flag.
+    cwd = expandHome(String(repo))
+    if (!path.isAbsolute(cwd)) throw new Error(`not an absolute path: ${repo}`)
+    cwd = await realpath(cwd)
+    if (!(await stat(cwd)).isDirectory()) throw new Error(`not a folder: ${repo}`)
+  }
+  // An install waiting on a prompt would hang forever: nobody can answer it here.
+  await run('claude', ['plugin', 'install', plugin, '--scope', cwd ? 'project' : 'user'], cwd, 5 * 60_000)
+}
+
 function connect(attempt = 0) {
   const ws = new WebSocket(HUB_URL)
   hub = ws
@@ -459,7 +479,22 @@ function connect(attempt = 0) {
     }
     const msg = JSON.parse(String(data)) as HubMessage
     if (msg.t === 'config') applying = applying.then(() => applyConfig(msg.config)).catch(console.error)
-    else if (msg.t === 'task.start') runTask(msg.task, msg.token)
+    else if (msg.t === 'plugin.install') {
+      const { plugin, repo } = msg
+      // Queued behind applyConfig: both write Claude's plugin files.
+      applying = applying
+        .then(() => installPlugin(plugin, repo))
+        .then(
+          async () => {
+            send({ t: 'plugin.result', plugin, repo })
+            send({ t: 'config', config: await readConfig() })
+          },
+          e => {
+            send({ t: 'plugin.result', plugin, repo, error: errorText(e) })
+          },
+        )
+        .catch(console.error)
+    } else if (msg.t === 'task.start') runTask(msg.task, msg.token)
     else if (msg.t === 'task.send') continueTask(msg.task, msg.prompt, msg.token)
     else if (msg.t === 'task.stop') children.get(msg.id)?.kill()
     else if (msg.t === 'task.pr') openPr(msg.task)
