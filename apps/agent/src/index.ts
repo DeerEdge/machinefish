@@ -303,7 +303,8 @@ function roleArgs(task: Task, token?: string) {
   // acceptEdits: file edits (and filesystem-only shell commands) in the worktree run unprompted; anything else
   // needs a permission rule, since headless runs cannot ask.
   const commits = ['--permission-mode', 'acceptEdits', '--allowedTools', 'Bash(git add:*)', 'Bash(git commit:*)']
-  if (task.role === 'worker' || !token) return [...commits, '--append-system-prompt', WORKER]
+  // Workers also run the project's checks, so they can test what they wrote.
+  if (task.role === 'worker' || !token) return [...commits, ...CHECKS, '--append-system-prompt', WORKER]
   const servers = { machinefish: { type: 'http', url: MCP_URL, headers: { Authorization: `Bearer ${token}` } } }
   return [
     ...commits,
