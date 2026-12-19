@@ -33,6 +33,7 @@
   --chart-height: 84px;
   --chart-height-sm: 48px;
   --folder-list-height: 240px;
+  --goals-height: 160px; /* the goal list pinned above a chat's composer */
   --swatch: 8px;
   --thumb: 56px; /* an image attached to a chat message */
   --image-preview: 240px; /* an image shown in a chat, before it's opened */

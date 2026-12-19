@@ -1034,7 +1034,9 @@ function connect(attempt = 0) {
         saved.delete(msg.key)
         // The saved folder is the agent's own record, so unlike one the browser names it needn't be a worktree.
         const cwd = restored?.cwd && existsSync(restored.cwd) ? restored.cwd : shellDir(msg.cwd)
-        const pty = spawn(file, args, { cols: msg.cols, rows: msg.rows, cwd, env: process.env })
+        // Claude in a terminal keeps a task list on any model, for the Tasks view; the user's own setting wins.
+        const env = { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', ...process.env }
+        const pty = spawn(file, args, { cols: msg.cols, rows: msg.rows, cwd, env })
         const s: Shell = {
           pty,
           scrollback: restored ? restoredOutput(restored.scrollback) : '',

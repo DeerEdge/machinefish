@@ -25,6 +25,10 @@ function Spark({ values }: { values: number[] }) {
 
 export const Dot = ({ status }: { status: Task['status'] }) => <i className={cx(s.dot, s[status])} />
 
+// How long a finished agent its orchestrator hasn't closed stays listed under it; its chat still shows it.
+const LINGER = 5 * 60_000
+const recent = (t: TaskState) => t.status === 'running' || Date.now() - (t.events.at(-1)?.at ?? 0) < LINGER
+
 // The hub closes a task with the agents it started, once none of them runs.
 const finished = (t: TaskState, all: TaskState[]): boolean =>
   t.status !== 'running' && all.filter(c => c.parentId === t.id).every(c => finished(c, all))
@@ -49,7 +53,7 @@ type RowProps = {
 
 /** An agent and, indented under it, the agents it started, wherever they run. */
 function AgentRow({ task: t, all, online, host = t.machineId, selected, onSelect }: RowProps) {
-  const children = all.filter(c => c.parentId === t.id)
+  const children = all.filter(c => c.parentId === t.id && recent(c))
   return (
     <>
       <div className={s.item}>
@@ -217,7 +221,11 @@ export function Sidebar({ machines, tasks, settings, onShowTasks, onStartTask, o
       </div>
       <div className={s.tasks}>
         <button type="button" className={cx(s.row, s.link)} onClick={onShowTasks}>
-          <ListChecks /> Tasks <span className={s.meta}>{tasks.length}</span>
+          <ListChecks /> Tasks{' '}
+          <span className={s.meta}>
+            {tasks.filter(t => !t.parentId).length +
+              machines.reduce((n, m) => n + ((m.online && m.sessions?.length) || 0), 0)}
+          </span>
         </button>
         <NewTask className={s.add} machines={machines} tasks={tasks} settings={settings} onStart={onStartTask} />
       </div>

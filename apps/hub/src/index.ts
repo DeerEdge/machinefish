@@ -17,6 +17,7 @@ import {
   type Image,
   type MachineState,
   MODELS,
+  nextGoals,
   PLUGIN_ID,
   type Settings,
   type Task,
@@ -124,6 +125,10 @@ function addEvent(task: TaskState, received: TaskEvent) {
   task.events = [...task.events, event].slice(-MAX_EVENTS)
   persist(() => appendFile(path.join(TASKS, task.id, 'events.jsonl'), `${JSON.stringify(event)}\n`))
   broadcast({ t: 'task.event', id: task.id, event })
+  const goals = nextGoals(task.goals, event)
+  if (!goals) return
+  task.goals = goals
+  taskChanged(task)
 }
 /** A peer's message, or undefined if it isn't JSON: one bad message mustn't stop the hub. */
 function parse(data: unknown) {

@@ -10,6 +10,7 @@ import { useDictation } from './dictation'
 import { hub } from './hub'
 import { ModelOptions } from './ModelOptions'
 import { STARTS, Subagent } from './Subagent'
+import { GoalList, progress } from './Tasks'
 
 type Result = { text: string; error: boolean; content: Content['content'] }
 type Tool = { block: Content; result?: Result; steps: Row[] }
@@ -31,6 +32,8 @@ const READ_ONLY = new Map<string, Phrase>([
 ])
 const isReadOnly = (t: Tool) => READ_ONLY.has(t.block.name ?? '')
 const SUBAGENTS = new Set(['Task', 'Agent'])
+// The goal list above the composer shows what these calls amount to.
+const TODOS = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'])
 const OUTPUT_LINES = 20
 
 // Agent output is untrusted: react-markdown never renders raw HTML, links open outside the app, and images of a URL
@@ -161,7 +164,7 @@ function transcript(events: TaskEvent[]) {
             const named = mentioned(c.text)
             if (named.length) out.push({ kind: 'images', key: `${key}${i}images`, images: named })
           }
-          if (c.type !== 'tool_use') continue
+          if (c.type !== 'tool_use' || TODOS.has(c.name ?? '')) continue
           const id = c.id ?? ''
           const tool = {
             block: c,
@@ -418,6 +421,15 @@ export function Chat({ task, focus }: { task: TaskState; focus: boolean }) {
         )}
         <div ref={end} />
       </div>
+      {!!task.goals?.length && (
+        <details className={s.goals} open>
+          <summary className={s.progress}>
+            Goals {progress(task.goals)}
+            <span>{task.goals.find(g => g.status === 'in_progress')?.text}</span>
+          </summary>
+          <GoalList goals={task.goals} />
+        </details>
+      )}
       {task.closed ? (
         <p className={s.closed}>Closed: its worktree was removed</p>
       ) : (
