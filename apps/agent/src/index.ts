@@ -196,7 +196,7 @@ function detach(stream: number) {
   if (shell?.stream === stream) shell.stream = undefined
 }
 const WORKTREES = path.join(os.homedir(), '.machinefish', 'worktrees')
-// Images sent with a chat message, per task; outside the worktree so they aren't committed.
+// Files (images and others) sent with a chat message, per task; outside the worktree so they aren't committed.
 const IMAGES = path.join(os.homedir(), '.machinefish', 'images')
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i
 let hub: WebSocket | undefined
@@ -694,28 +694,40 @@ async function runTask(task: Task, token?: string) {
   }
 }
 
-/** Saves a message's images under names of its own making; returns their paths. */
-async function saveImages(id: string, images: Image[] = []) {
+/** Saves a message's files under their names, made safe and unique; returns their paths. */
+async function saveFiles(id: string, files: Image[] = []) {
   const dir = path.join(IMAGES, id)
   await mkdir(dir, { recursive: true })
   return Promise.all(
-    images.slice(0, 5).map(async ({ name, data }, i) => {
-      const file = path.join(dir, `${Date.now()}-${i}${IMAGE_FILE.exec(name)?.[0] ?? '.png'}`)
+    files.slice(0, 5).map(async ({ name, data }, i) => {
+      const file = path.join(dir, `${Date.now()}-${i}-${name.replace(/[^\w.-]/g, '_')}`)
       await writeFile(file, Buffer.from(data, 'base64'))
       return file
     }),
   )
 }
+const withFiles = (prompt: string, files: string[]) =>
+  files.length ? `${prompt}\n\nAttached files:\n${files.join('\n')}` : prompt
 
-async function continueTask(task: Task, prompt: string, token?: string, images?: Image[]) {
+async function continueTask(task: Task, prompt: string, token?: string, attached?: Image[]) {
   try {
-    const session = await run('git', ['config', sessionKey(task.id)], path.join(WORKTREES, task.id))
-    const files = await saveImages(task.id, images)
-    if (task.cli === 'codex') return await codex(task, prompt, token, session, files)
+    const dir = path.join(WORKTREES, task.id)
+    // /clear: the next message starts a new session in the same worktree.
+    if (prompt.trim() === '/clear') {
+      await gitWrite(['config', '--unset', sessionKey(task.id)], dir).catch(() => {})
+      report(task.id, { type: 'note', text: 'Cleared: the next message starts a new session' })
+      return deliver({ t: 'task.exit', id: task.id, ok: true })
+    }
+    const session = await run('git', ['config', sessionKey(task.id)], dir).catch(() => undefined)
+    const files = await saveFiles(task.id, attached)
+    // Codex is given images to look at, and reads other files by path in its sandbox.
+    const images = files.filter(f => IMAGE_FILE.test(f))
+    const others = files.filter(f => !IMAGE_FILE.test(f))
+    if (task.cli === 'codex') return await codex(task, withFiles(prompt, others), token, session, images)
     // Claude reads them with its Read tool, which needs their folder added.
-    const text = files.length ? `${prompt}\n\nAttached images:\n${files.join('\n')}` : prompt
     const dirs = files.length ? ['--add-dir', path.join(IMAGES, task.id)] : []
-    claude(task.id, ['-p', text, '--resume', session, ...dirs, ...(await claudeArgs(task, token))])
+    const resume = session ? ['--resume', session] : []
+    claude(task.id, ['-p', withFiles(prompt, files), ...resume, ...dirs, ...(await claudeArgs(task, token))])
   } catch (e) {
     fail(task.id, errorText(e))
   }
@@ -725,6 +737,8 @@ async function continueTask(task: Task, prompt: string, token?: string, images?:
 const TASK_ID = /^[0-9a-f]{8}$/
 
 const MAX_IMAGE = 10e6
+// For the @ menu: enough for most repositories, few enough to send each time it opens.
+const MAX_FILES = 20_000
 const MAX_FIRST_COMMIT = 5000
 /** An image file its chat may show: one in the task's worktree or images folder, after resolving links so none leads
  * elsewhere; relative paths are the worktree's. */
@@ -1260,6 +1274,14 @@ function connect(attempt = 0) {
       readImage(msg.task, String(msg.path))
         .catch(() => undefined)
         .then(data => send({ t: 'image', id: msg.id, data }))
+    else if (msg.t === 'files')
+      (TASK_ID.test(msg.task)
+        ? run('git', ['ls-files', '--cached', '--others', '--exclude-standard'], path.join(WORKTREES, msg.task))
+        : Promise.reject()
+      ).then(
+        out => send({ t: 'files', id: msg.id, files: out.split('\n').filter(Boolean).slice(0, MAX_FILES) }),
+        () => send({ t: 'files', id: msg.id }),
+      )
     else if (msg.t === 'task.acked') {
       // The hub no longer has those tasks.
       if (msg.all)

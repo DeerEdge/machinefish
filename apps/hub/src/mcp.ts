@@ -47,7 +47,7 @@ const summary = (t: Task) => ({
 })
 
 /** The run's final answer, or while it runs, the latest thing it said. */
-function output(t: TaskState) {
+export function output(t: TaskState) {
   for (const e of t.events.toReversed()) {
     if (e.type === 'result') return String(e.result ?? '')
     const content = e.type === 'assistant' ? (e.message as { content?: { type: string; text?: string }[] }).content : []

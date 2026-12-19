@@ -208,7 +208,7 @@ export function App() {
       <main className={s.main}>
         {view === 'Workspace' ? (
           layout.columns.length ? (
-            <Blocks layout={layout} tasks={tasks} machines={machines} />
+            <Blocks layout={layout} tasks={tasks} machines={machines} onStart={startingTask} />
           ) : (
             !network && (
               <StartTask
