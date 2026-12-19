@@ -392,11 +392,13 @@ async function continueTask(task: Task, prompt: string, token?: string) {
 const SKILLS = path.join(os.homedir(), '.claude', 'skills')
 // Account skills (skills/synced) and built-in plugins arrive with Claude itself, so only the rest is shared.
 const own = (rel: string) => !rel.startsWith(`synced${path.sep}`)
+// Plugin commands share one queue and nobody can answer a prompt here, so a stuck one must not hold up the rest.
+const INSTALL_TIMEOUT = 5 * 60_000
 
 /** This machine's plugins from marketplaces, the marketplaces, and the user's own skill files. */
 async function readConfig(): Promise<Config> {
   const list = async (args: string[]) =>
-    JSON.parse(await run('claude', [...args, '--json'])) as Record<string, string>[]
+    JSON.parse(await run('claude', [...args, '--json'], undefined, INSTALL_TIMEOUT)) as Record<string, string>[]
   const marketplaces = Object.fromEntries(
     (await list(['plugin', 'marketplace', 'list'])).map(m => [m.name, m.repo ?? m.url ?? m.path]),
   )
@@ -414,9 +416,6 @@ async function readConfig(): Promise<Config> {
   }
   return { plugins, marketplaces, skills }
 }
-
-// An install waiting on a prompt would hang forever, and installs queue behind each other: nobody can answer it here.
-const INSTALL_TIMEOUT = 5 * 60_000
 
 /** Adds what other machines have and this one lacks; never removes or overwrites anything. */
 async function applyConfig(shared: Config) {
@@ -437,12 +436,15 @@ async function applyConfig(shared: Config) {
       added = true
     }, console.error)
   }
+  // Other machines' configs reach the command line, so nothing in them may pass as a flag.
   for (const [name, source] of Object.entries(shared.marketplaces))
-    if (!(name in mine.marketplaces)) await step(`marketplace ${name}`, ['plugin', 'marketplace', 'add', source])
+    if (!(name in mine.marketplaces) && !String(source).startsWith('-'))
+      await step(`marketplace ${name}`, ['plugin', 'marketplace', 'add', source])
   // User scope: synced plugins are there for every project, as skills should be. Plugins whose marketplace declares a
   // command to run need it accepted, which is left to the user (the install fails and is logged).
   for (const id of shared.plugins)
-    if (!mine.plugins.includes(id)) await step(`plugin ${id}`, ['plugin', 'install', id, '--scope', 'user'])
+    if (!mine.plugins.includes(id) && PLUGIN_ID.test(id))
+      await step(`plugin ${id}`, ['plugin', 'install', id, '--scope', 'user'])
   if (added) send({ t: 'config', config: await readConfig() })
 }
 let applying = Promise.resolve()
