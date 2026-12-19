@@ -43,6 +43,7 @@
 
 .title {
   overflow: hidden;
+  font-family: var(--font-pixel);
   color: var(--text);
   text-overflow: ellipsis;
   white-space: nowrap;
