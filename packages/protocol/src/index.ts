@@ -241,8 +241,10 @@ export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 /** `name@marketplace`: letters, digits, `.`, `_`, `-`, starting with a letter or digit, so it can't pass as a flag. */
 export const PLUGIN_ID = /^\w[\w.-]*@\w[\w.-]*$/
 
-// MACHINEFISH_PORT lets a second instance (a dev build next to the app) run beside the first.
-export const HUB_PORT = Number(globalThis.process?.env.MACHINEFISH_PORT) || 7070
+// The installed app's hub listens on 7070; `pnpm dev` defaults to 7071 so the source runs beside it, and
+// MACHINEFISH_PORT picks any other.
+const env = globalThis.process?.env
+export const HUB_PORT = Number(env?.MACHINEFISH_PORT) || (env?.npm_lifecycle_event === 'dev' ? 7071 : 7070)
 
 // Terminal bytes travel as binary frames: a 4-byte big-endian stream id, then the payload.
 // The hub routes on the id alone and never decodes the payload.
