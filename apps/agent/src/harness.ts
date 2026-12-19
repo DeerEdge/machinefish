@@ -197,7 +197,9 @@ export function codexArgs(task: Task, prompt: string, session?: string, images: 
     ...images.flatMap(file => ['-i', file]),
     '--',
   ]
-  const role = WORKER('leave your changes uncommitted (machinefish commits them to your branch when you finish)')
+  const role = `${WORKER('leave your changes uncommitted')} machinefish commits them to your branch when you \
+finish. Your sandbox can't write the repository's .git, so never run git add, git commit or any other command that \
+changes it, even if the task asks you to commit; git status, diff and log work.`
   return ['exec', ...(session ? ['resume', ...args, session, prompt] : [...args, `${role}\n\n${prompt}`])]
 }
 
