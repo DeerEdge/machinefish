@@ -32,6 +32,8 @@
   --swatch: 8px;
   --core-height: 10px;
   --num-col: 64px;
+  --chat-width: 760px; /* a readable line length for prose */
+  --rule: 2px;
 
   /* The logo is a sprite, so it keeps one palette in both themes. */
   --fish-outline: #1f2d4d;

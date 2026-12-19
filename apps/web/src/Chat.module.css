@@ -5,68 +5,203 @@
   min-height: 0;
 }
 
+/* One centered column, like a document, however wide the block is. */
 .messages {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: var(--space-1);
-  padding: 0 var(--space-5) var(--space-4);
+  padding: 0 max(var(--space-5), (100% - var(--chat-width)) / 2) var(--space-5);
   overflow: auto;
 }
 
 .composer {
   display: flex;
-  align-items: flex-end;
+  flex-direction: column;
   gap: var(--space-2);
-  margin: 0 var(--space-3) var(--space-3);
-  padding: var(--space-2);
+  margin: 0 max(var(--space-3), (100% - var(--chat-width)) / 2) var(--space-3);
+  padding: var(--space-3) var(--space-3) var(--space-2) var(--space-4);
+  border: 1px solid var(--hover);
   border-radius: var(--radius-lg);
-  background: var(--hover);
+  background: var(--raised);
+}
+
+.composer:focus-within {
+  border-color: var(--muted);
 }
 
 .composer textarea {
-  flex: 1;
   max-height: 200px;
-  padding: var(--space-1) var(--space-2);
+  padding: 0;
   border: none;
   background: none;
   color: var(--text);
   font: inherit;
+  line-height: 1.5;
   field-sizing: content;
   resize: none;
   outline: none;
 }
 
-.composer button {
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.hint {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.bar button {
   padding: var(--space-2);
-  border-radius: var(--radius-md);
+  border-radius: 50%;
   background: var(--text);
   color: var(--raised);
 }
 
-.messages p {
-  margin: 0;
+.bar button:disabled {
+  background: var(--hover);
+  color: var(--muted);
+  cursor: default;
+}
+
+/* The user's turns: a bubble on the right, starting a new stretch of the conversation. */
+.prompt {
+  align-self: flex-end;
+  max-width: 85%;
+  margin: var(--space-5) 0 var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--hover);
   white-space: pre-wrap;
 }
 
-.prompt {
-  margin-top: var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--hover);
-  font-family: var(--font-mono);
+.prompt:first-child {
+  margin-top: var(--space-4);
 }
 
-.prompt::before {
-  content: "> ";
+/* The agent's prose, rendered from markdown. */
+.text {
+  margin: var(--space-4) 0;
+  line-height: 1.6;
+  overflow-wrap: break-word;
+}
+
+.text * {
+  margin: 0;
+}
+
+.text > * + *,
+.text li > * + *,
+.text blockquote > * + * {
+  margin-top: var(--space-3);
+}
+
+.text :is(h1, h2, h3, h4, h5, h6) {
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.text :is(h1, h2) {
+  font-size: var(--text-lg);
+}
+
+.text > :is(h1, h2, h3, h4, h5, h6):not(:first-child) {
+  margin-top: var(--space-5);
+}
+
+.text strong {
+  font-weight: 600;
+}
+
+.text :is(ul, ol) {
+  padding-left: var(--space-5);
+}
+
+.text li + li {
+  margin-top: var(--space-1);
+}
+
+.text li::marker {
   color: var(--muted);
 }
 
-.text {
-  padding: var(--space-2) 0;
-  line-height: 1.55;
+.text a {
+  color: var(--info);
+  text-decoration: underline;
+  text-decoration-color: var(--hover);
+  text-underline-offset: var(--space-1);
 }
 
+.text a:hover {
+  text-decoration-color: currentcolor;
+}
+
+.text blockquote {
+  padding-left: var(--space-4);
+  border-left: var(--rule) solid var(--hover);
+  color: var(--muted);
+}
+
+.text hr {
+  border: none;
+  border-top: 1px solid var(--hover);
+}
+
+.text :not(pre) > code {
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--hover);
+  font: var(--text-sm) var(--font-mono);
+}
+
+.text pre {
+  border: 1px solid var(--hover);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  overflow: hidden;
+}
+
+/* Only the code scrolls sideways; the language label stays put. */
+.text pre code {
+  display: block;
+  padding: var(--space-3) var(--space-4);
+  overflow-x: auto;
+  font: var(--text-sm) / 1.5 var(--font-mono);
+}
+
+.lang {
+  display: block;
+  padding: var(--space-1) var(--space-4);
+  border-bottom: 1px solid var(--hover);
+  color: var(--muted);
+  font: var(--text-xs) var(--font-mono);
+}
+
+.text table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.text :is(th, td) {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--hover);
+  text-align: left;
+  vertical-align: top;
+}
+
+.text th {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+/* Tool calls: quiet one-line rows, so the prose carries the conversation. */
 .step {
   color: var(--muted);
   font: var(--text-sm) var(--font-mono);
@@ -77,6 +212,7 @@
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-1) var(--space-2);
+  margin: 0 calc(-1 * var(--space-2));
   border-radius: var(--radius-sm);
   cursor: pointer;
   list-style: none;
@@ -94,9 +230,17 @@
 }
 
 .arg {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.file {
+  padding: 0 var(--space-2);
+  border: 1px solid var(--hover);
+  border-radius: var(--radius-sm);
+  color: var(--text);
 }
 
 .outcome {
@@ -140,7 +284,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  margin: var(--space-1) 0 var(--space-2) var(--space-3);
+  margin: var(--space-1) 0 var(--space-2) var(--space-2);
   padding-left: var(--space-3);
   border-left: 1px solid var(--hover);
 }
@@ -148,21 +292,35 @@
 .detail pre {
   max-height: 320px;
   margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
   overflow: auto;
   font: var(--text-xs) / 1.5 var(--font-mono);
   white-space: pre-wrap;
+}
+
+.detail .text {
+  margin: var(--space-1) 0;
+  color: var(--muted);
+  font: var(--text-sm) / 1.5 var(--font-sans);
 }
 
 .failed {
   color: var(--danger);
 }
 
+.note,
+.error {
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+}
+
 .note {
   color: var(--muted);
-  font-size: var(--text-sm);
 }
 
 .error {
   color: var(--danger);
-  font-size: var(--text-sm);
 }
