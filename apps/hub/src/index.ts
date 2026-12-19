@@ -1,5 +1,6 @@
-import { readFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import {
   type AgentMessage,
@@ -85,7 +86,33 @@ function stopTask(task: TaskState) {
 
 // Pending handshakes, and machine pairs ("from>to") the user always allows.
 const pending = new Map<string, Handshake & { decide: (answer: Answer) => void }>()
-const allowed = new Set<string>()
+// Grants live on disk so a restart doesn't ask again; it's an authorization record, so only the owner can read the file.
+const GRANTS = path.join(homedir(), '.machinefish', 'grants.json')
+const allowed = new Set<string>(
+  await readFile(GRANTS, 'utf8')
+    .then(text => {
+      const list: unknown = JSON.parse(text)
+      if (Array.isArray(list) && list.every(p => typeof p === 'string')) return list
+      throw new Error('not an array of strings')
+    })
+    .catch(e => {
+      if (e.code !== 'ENOENT') console.error(`ignoring ${GRANTS}:`, e)
+      return []
+    }),
+)
+// One save at a time, so an older snapshot can't land last; the rename keeps a crash from truncating the file.
+let saving = Promise.resolve()
+const saveGrants = () => {
+  saving = saving
+    .then(async () => {
+      await mkdir(path.dirname(GRANTS), { recursive: true })
+      await writeFile(`${GRANTS}.tmp`, JSON.stringify([...allowed]), { mode: 0o600 })
+      // The mode only applies to a new file, and a crash can leave the .tmp behind.
+      await chmod(`${GRANTS}.tmp`, 0o600)
+      await rename(`${GRANTS}.tmp`, GRANTS)
+    })
+    .catch(e => console.error(`couldn't save ${GRANTS}:`, e))
+}
 const requests = () => [...pending.values()].map(({ decide, ...r }) => r)
 
 /** Lets an orchestrator act on another machine once the user allows it; its tool call waits until then. */
@@ -99,7 +126,10 @@ function permit(caller: TaskState, to: string, action: string) {
       clearTimeout(timer)
       pending.delete(id)
       broadcast({ t: 'requests', requests: requests() })
-      if (answer === 'always') allowed.add(pair)
+      if (answer === 'always') {
+        allowed.add(pair)
+        saveGrants()
+      }
       if (answer === 'deny') reject(new Error(`Not allowed to act on ${to}: the user declined or didn't answer.`))
       else resolve()
     }
