@@ -1,4 +1,15 @@
-import type { MachineState, Settings, TokenDay, ToolUsage } from '@machinefish/protocol'
+import {
+  CATALOG,
+  costBasis,
+  type MachineState,
+  PROVIDERS,
+  type Provider,
+  type Settings,
+  type Spent,
+  type TokenDay,
+  type ToolUsage,
+  unavailable,
+} from '@machinefish/protocol'
 import { Monitor } from 'lucide-react'
 import { AgentLogo } from './AgentLogo'
 import { hub } from './hub'
@@ -127,9 +138,59 @@ function Tokens({ days }: { days: TokenDay[] }) {
   )
 }
 
-/** The model new chats start on, then per machine, the CLIs' accounts with their sign-in, then plan limits and token
- * use per tool as the machine's agent reads them from local files. */
-export function Usage({ machines, settings, onRun }: { machines: MachineState[]; settings: Settings; onRun: Run }) {
+type Props = { machines: MachineState[]; settings: Settings; spent: Spent }
+
+/** A monthly cap on each provider an API key pays for on some machine, beside what it paid this month. One with a cap
+ * or a spend already stays listed, so it can be changed after the key goes. */
+function Budgets({ machines, settings, spent }: Props) {
+  const billed = (p: Provider) =>
+    CATALOG.some(m => m.provider === p && machines.some(on => !unavailable(m, on) && costBasis(m, on) === 'api'))
+  const providers = (Object.keys(PROVIDERS) as Provider[]).filter(
+    p => 'key' in PROVIDERS[p] && (billed(p) || settings.budgets?.[p] !== undefined || spent[p]),
+  )
+  if (!providers.length) return null
+  const set = (p: Provider, value: string) => {
+    const cap = Number(value) > 0 ? Number(value) : undefined
+    if (cap !== settings.budgets?.[p])
+      hub.send({ t: 'settings', settings: { ...settings, budgets: { ...settings.budgets, [p]: cap } } })
+  }
+  return (
+    <div className={s.budgets}>
+      <span>Monthly budgets for API keys</span>
+      {providers.map(p => {
+        const cap = settings.budgets?.[p]
+        const used = spent[p] ?? 0
+        return (
+          <label key={p} className={s.budget} data-over={cap !== undefined && used >= cap}>
+            <b>{PROVIDERS[p].label}</b> ${used.toFixed(2)} of
+            <span>
+              {cap !== undefined && '$'}
+              <input
+                key={cap}
+                type="number"
+                min="0"
+                step="any"
+                placeholder="no cap"
+                aria-label={`${PROVIDERS[p].label} monthly budget in USD`}
+                defaultValue={cap}
+                onBlur={e => set(p, e.target.value)}
+                onKeyDown={e => e.key === 'Enter' && e.currentTarget.blur()}
+              />
+            </span>
+            this month
+          </label>
+        )
+      })}
+      <small>
+        At its cap, a provider&apos;s API-key models start nothing more; plans and local models cost $0 here.
+      </small>
+    </div>
+  )
+}
+
+/** The model new chats start on and the API-key budgets, then per machine, the CLIs' accounts with their sign-in, then
+ * plan limits and token use per tool as the machine's agent reads them from local files. */
+export function Usage({ machines, settings, spent, onRun }: Props & { onRun: Run }) {
   if (!machines.length) return <p className={m.empty}>No machines connected.</p>
   return (
     <div className={m.grid}>
@@ -143,6 +204,7 @@ export function Usage({ machines, settings, onRun }: { machines: MachineState[];
         />
         <span className={m.meta}>New tasks start on it; on a machine that can&apos;t run it, the form says why.</span>
       </div>
+      <Budgets machines={machines} settings={settings} spent={spent} />
       {machines.map(({ id, online, usage, accounts }) => (
         <section key={id} className={cx(m.card, !online && m.offline)}>
           <h3 className={m.name}>

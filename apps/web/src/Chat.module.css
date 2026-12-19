@@ -16,6 +16,7 @@
 }
 
 .composer {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -93,6 +94,37 @@
   field-sizing: content;
   resize: none;
   outline: none;
+}
+
+/* What an `@` may name, above the composer. */
+.mentions {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  max-height: var(--mentions-height);
+  overflow-y: auto;
+  margin: 0 0 var(--space-1);
+  padding: var(--space-1);
+  border: 1px solid var(--hover);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  box-shadow: 0 var(--space-2) var(--space-5) color-mix(in srgb, var(--bg) 70%, transparent);
+  font: var(--text-xs) var(--font-mono);
+}
+
+.mentions [role="option"] {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.mentions [aria-selected="true"] {
+  background: var(--hover);
+}
+
+.mentions small {
+  color: var(--muted);
 }
 
 .bar {
