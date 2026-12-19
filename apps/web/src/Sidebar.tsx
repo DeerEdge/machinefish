@@ -118,7 +118,11 @@ function SessionRow({
         title={t.cwd}
         onClick={onOpen}
       >
-        <i className={cx(s.dot, t.status === 'busy' && s.running)} title={t.status} />
+        {/* Claude reports `shell` while it waits on a background command, which is working too. */}
+        <i
+          className={cx(s.dot, (t.status === 'busy' || t.status === 'shell') && s.running)}
+          title={t.status === 'shell' ? 'running a background command' : t.status}
+        />
         <AgentLogo agent={t.cli} />
         <span className={s.text}>
           <span className={s.title}>{t.name}</span>
