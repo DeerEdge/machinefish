@@ -317,8 +317,14 @@ const joins = (req: IncomingMessage) => {
   const want = Buffer.from(joinToken)
   return given.length === want.length && timingSafeEqual(given, want)
 }
-// The hub listens on IPv4 only, so this is the one loopback address a connection can come from.
-const local = (req: IncomingMessage) => req.socket.remoteAddress === '127.0.0.1'
+// The hub listens on IPv4 only, so this is the one loopback address a connection can come from. A tunnel or reverse
+// proxy on this computer (cloudflared, ngrok) connects from it too, so a request is local only if it names this
+// computer as its host and carries no proxy's headers.
+const PROXIED = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip']
+const local = (req: IncomingMessage) =>
+  req.socket.remoteAddress === '127.0.0.1' &&
+  /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host ?? '') &&
+  !PROXIED.some(h => h in req.headers)
 // Agents that joined from another computer with the token, cut off when network mode is turned off.
 const remote = new WeakSet<WebSocket>()
 // Agents and views of computers paired over the DHT, by the computer's key.
