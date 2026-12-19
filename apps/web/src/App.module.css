@@ -14,6 +14,15 @@
   background: color-mix(in srgb, var(--surface) 88%, transparent);
 }
 
+:global([data-titlebar="inset"]) .header {
+  padding-left: var(--titlebar-inset);
+  -webkit-app-region: drag;
+}
+
+.header :is(button, .views) {
+  -webkit-app-region: no-drag;
+}
+
 .brand {
   font-family: var(--font-pixel);
   font-size: var(--text-xl);
