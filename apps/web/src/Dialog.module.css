@@ -21,6 +21,16 @@
   font-weight: 500;
 }
 
+.form .check {
+  flex-direction: row;
+  align-items: center;
+  color: var(--text);
+}
+
+.check input[type="number"] {
+  width: var(--number-input);
+}
+
 .dialog::backdrop {
   background: color-mix(in srgb, var(--bg) 60%, transparent);
 }
