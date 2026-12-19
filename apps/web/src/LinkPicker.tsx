@@ -10,6 +10,8 @@ declare global {
       openIn(url: string, browser?: string): Promise<void>
       /** Starts macOS Dictation in the focused field; macOS only. */
       dictate?(): Promise<void>
+      /** The local path of a dropped file, or '' if it has none (Electron dropped File.path). */
+      pathForFile(file: File): string
       /** The newer release, if any (packaged app only). */
       checkUpdate(): Promise<{ version: string; current: string; page: string; staged?: boolean } | undefined>
       /** Downloads it next to the app, which restarts into it once idle (macOS); elsewhere opens the release page. */
