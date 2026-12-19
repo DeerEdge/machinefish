@@ -8,6 +8,7 @@ import s from './Chat.module.css'
 import { useDictation } from './dictation'
 import { hub } from './hub'
 import { ModelOptions } from './ModelOptions'
+import { STARTS, Subagent } from './Subagent'
 
 type Result = { text: string; error: boolean }
 type Tool = { block: Content; result?: Result; steps: Row[] }
@@ -178,6 +179,8 @@ function Step(props: StepProps) {
 
 function ToolStep({ tool, running }: { tool: Tool; running: boolean }) {
   const { block, result, steps } = tool
+  if (STARTS.includes(block.name ?? '') && !result?.error)
+    return <Subagent block={block} id={result && workers(result.text)} />
   return (
     <Step
       status={statusOf([tool], running)}

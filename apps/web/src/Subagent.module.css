@@ -1,0 +1,81 @@
+.card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  margin: var(--space-1) 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--hover);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  color: var(--muted);
+  font: var(--text-sm) var(--font-mono);
+  text-align: left;
+  cursor: pointer;
+}
+
+.card:disabled {
+  cursor: default;
+}
+
+.card:hover:enabled {
+  border-color: var(--muted);
+}
+
+.card svg {
+  flex: none;
+  width: var(--icon);
+  height: var(--icon);
+}
+
+.card b {
+  flex: none;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.meta {
+  flex: none;
+}
+
+.prompt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+.status::before {
+  content: "";
+  width: var(--swatch);
+  height: var(--swatch);
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.status[data-status="done"]::before {
+  background: var(--success);
+}
+
+.status[data-status="failed"]::before {
+  background: var(--danger);
+}
+
+.status[data-status="running"]::before {
+  background: var(--info);
+  animation: pulse 1s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
