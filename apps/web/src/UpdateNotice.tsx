@@ -6,6 +6,8 @@ type Update = { version: string; current: string; page: string; staged?: boolean
 type Busy = { runs: number; terminals: string[] }
 const HOUR = 3_600_000
 const SKIPPED = 'machinefish.skippedUpdate'
+/** Sent on window when a check from Settings finds an update. */
+export const FOUND = 'machinefish.updateFound'
 
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
 /** "2 agents and 1 terminal (claude) are running", or '' when nothing is. */
@@ -33,9 +35,18 @@ export function UpdateNotice() {
     const timer = setInterval(check, HOUR)
     window.addEventListener('focus', check)
     const off = window.machinefish?.onUpdateBusy(setBusy)
+    // Settings found one: show it even if it was put off.
+    const found = () => {
+      localStorage.removeItem(SKIPPED)
+      setSkipped(null)
+      setWaiting(false)
+      check()
+    }
+    window.addEventListener(FOUND, found)
     return () => {
       clearInterval(timer)
       window.removeEventListener('focus', check)
+      window.removeEventListener(FOUND, found)
       off?.()
     }
   }, [])

@@ -98,11 +98,11 @@ let update: Update | undefined
 let staging = false
 // GitHub allows 60 unauthenticated requests an hour, so a check within 10 minutes of the last gets its answer.
 let checked = 0
-ipcMain.handle('update.check', async () => {
-  // Once one is staged, it's the one the app restarts into.
-  if (update?.staged || Date.now() - checked < 10 * 60_000) return update
+ipcMain.handle('update.check', async (_e, force?: boolean) => {
+  // Once one is staged, it's the one the app restarts into. Asked for (from Settings), it checks now and says why not.
+  if (update?.staged || (!force && Date.now() - checked < 10 * 60_000)) return update
   checked = Date.now()
-  update = await checkUpdate().catch(() => update)
+  update = await (force ? checkUpdate() : checkUpdate().catch(() => update))
   return update
 })
 ipcMain.handle('update.install', async e => {

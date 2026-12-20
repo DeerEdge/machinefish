@@ -33,7 +33,7 @@ const newer = (a: string, b: string) => {
 export async function checkUpdate(): Promise<Update | undefined> {
   if (!app.isPackaged) return
   const res = await fetch(LATEST, { headers: { accept: 'application/vnd.github+json' } })
-  if (!res.ok) return
+  if (!res.ok) throw new Error(`GitHub answered ${res.status}`)
   const release = (await res.json()) as {
     tag_name: string
     html_url: string
