@@ -51,7 +51,7 @@ type Transcript = {
 }
 const transcripts = new Map<string, Transcript>()
 
-function scan(t: Transcript, line: string) {
+function scan(t: Transcript, line: string, live: boolean) {
   try {
     // The Bash call says what the command is for; its result names the job; a notification, or TaskStop's result,
     // says it ended.
@@ -76,10 +76,13 @@ function scan(t: Transcript, line: string) {
   for (const [, notified, stopped] of line.matchAll(
     /<task-id>([\w-]+)<\/task-id>|Successfully stopped task: ([\w-]+)/g,
   )) {
+    // Its first mention ended it; later ones (a resumed or compacted session quoting it) don't. Without a time, one
+    // read as it's written ended now, and one from an earlier read when it started, so a restart doesn't bring back
+    // every job the session ever ran.
     const job = t.jobs.get(notified ?? stopped)
-    if (!job) continue
+    if (job?.status !== 'running') continue
     job.status = 'done'
-    job.at = Date.parse(/"timestamp":"([^"]+)"/.exec(line)?.[1] ?? '') || Date.now()
+    job.at = Date.parse(/"timestamp":"([^"]+)"/.exec(line)?.[1] ?? '') || (live ? Date.now() : job.at)
   }
 }
 
@@ -91,11 +94,12 @@ async function read(file: string) {
   const size = st?.size ?? 0
   if (size <= t.offset) return t
   // A line still being written is left for the next read.
+  const live = t.offset > 0
   let rest = ''
   for await (const chunk of createReadStream(file, { start: t.offset, end: size - 1, encoding: 'utf8' })) {
     const lines = (rest + chunk).split('\n')
     rest = lines.pop() ?? ''
-    for (const line of lines) scan(t, line)
+    for (const line of lines) scan(t, line, live)
   }
   t.offset = size - Buffer.byteLength(rest)
   return t
