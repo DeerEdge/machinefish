@@ -27,7 +27,7 @@ import {
   titleOf,
 } from './activity'
 import s from './Chat.module.css'
-import { atPath, ChatTask, mentioned, type Picture, Pictures, picturesOf, Thumb } from './ChatImage'
+import { atPath, ChatTask, fit, Gallery, mentioned, type Picture, Pictures, picturesOf, Thumb } from './ChatImage'
 import { DictationOff } from './DictationOff'
 import { useDictation } from './dictation'
 import { hub, network } from './hub'
@@ -77,10 +77,26 @@ const math = (text: string) =>
     )
     .join('')
 const MARKDOWN: Components = {
+  // A paragraph of nothing but images is a gallery.
+  p: ({ node, children }) =>
+    node?.children.every(c => (c.type === 'text' ? !c.value.trim() : c.type === 'element' && c.tagName === 'img')) ? (
+      <Gallery>{children}</Gallery>
+    ) : (
+      <p>{children}</p>
+    ),
   a: ({ node: _, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
   img: ({ src, alt }) =>
     /^https:\/\//i.test(String(src)) ? (
-      <img className={s.web} src={String(src)} alt={alt} title={alt} referrerPolicy="no-referrer" loading="lazy" />
+      <img
+        className={s.web}
+        src={String(src)}
+        alt={alt}
+        title={alt}
+        referrerPolicy="no-referrer"
+        loading="lazy"
+        onLoad={fit}
+        onError={fit}
+      />
     ) : /^([a-z][\w+.-]*:|\/\/)/i.test(String(src)) ? (
       <a href={String(src)} target="_blank" rel="noreferrer">
         {alt || String(src)}
