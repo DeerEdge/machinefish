@@ -27,45 +27,97 @@ const MAX_COLUMNS = 3
 const withoutCommands = (key: string, value: unknown) => (key === 'command' ? undefined : value)
 // Another hub's view keeps its layout for that window only, and leaves this hub's alone.
 const storage = network ? sessionStorage : localStorage
-const load = (): Column[] => JSON.parse(storage.getItem('layout') ?? '[]')
+type View = { columns: Column[]; focused: string; maximized: string }
+const EMPTY: View = { columns: [], focused: '', maximized: '' }
+/** `links`: chats shown in another's view (models compared side by side), by the chat whose view it is. */
+type Views = { current: string; views: Record<string, View>; links?: Record<string, string> }
+// The layout from before views were per chat becomes the view of none.
+const load = (): Views =>
+  JSON.parse(storage.getItem('views') ?? 'null') ?? {
+    current: '',
+    views: {
+      '': {
+        columns: JSON.parse(storage.getItem('layout') ?? '[]'),
+        focused: storage.getItem('focused') ?? '',
+        maximized: storage.getItem('maximized') ?? '',
+      },
+    },
+  }
 
-/** Blocks tiled into columns, Wave-style: new blocks fill columns left to right, then stack in the shortest. */
-export function useLayout() {
-  const [columns, setColumns] = useState(load)
-  const [focused, setFocused] = useState(() => storage.getItem('focused') ?? '')
-  const [maximized, setMaximized] = useState(() => storage.getItem('maximized') ?? '')
+/** Blocks tiled into columns, Wave-style: new blocks fill columns left to right, then stack in the shortest. Each chat
+ * keeps its own view, named by `chatOf` (a task's top chat, a Claude session's key): opening a chat's block switches to
+ * its view, as it was left; other blocks open in the view shown. */
+export function useLayout(chatOf: (block: Pick<Block, 'kind' | 'target' | 'session'>) => string | undefined) {
+  const [state, setState] = useState(load)
+  useEffect(() => storage.setItem('views', JSON.stringify(state, withoutCommands)), [state])
+  const { columns, focused, maximized } = state.views[state.current] ?? EMPTY
+  const update = (change: (view: View) => View, chat?: string) =>
+    setState(s => {
+      const current = chat ?? s.current
+      // The view of no chat (the layout from before, or blocks opened before any chat) becomes the first chat's.
+      const { '': none, ...views } = s.views
+      const view = views[current] ?? none ?? EMPTY
+      const next = change(view)
+      return next === view && current === s.current ? s : { ...s, current, views: { ...views, [current]: next } }
+    })
 
-  useEffect(() => storage.setItem('layout', JSON.stringify(columns, withoutCommands)), [columns])
-  useEffect(() => storage.setItem('focused', focused), [focused])
-  useEffect(() => storage.setItem('maximized', maximized), [maximized])
-
-  /** `id` reopens a terminal's shell by its key, or a session's chat, focusing its block if there is one. */
+  /** `id` reopens a terminal's shell by its key, or a session's chat, focusing its block if there is one; `chat` names
+   * the view to open it in instead of its own. */
   function open(
     kind: Block['kind'],
     target: string,
-    { id, command, cwd, session, worker, title }: Partial<Omit<Block, 'kind' | 'target'>> = {},
+    {
+      id,
+      command,
+      cwd,
+      session,
+      worker,
+      title,
+      chat,
+    }: Partial<Omit<Block, 'kind' | 'target'>> & { chat?: string } = {},
   ) {
-    // A task has one view, so reopening it focuses the existing block; other terminals are independent shells.
-    const existing = columns
-      .flatMap(c => c.blocks)
-      .find(b => (id ? b.id === id : kind === 'task' && b.kind === kind && b.target === target))
-    setMaximized('')
-    if (existing) return setFocused(existing.id)
-    const block = { id: id ?? crypto.randomUUID(), kind, target, command, cwd, session, worker, title }
-    setFocused(block.id)
-    setColumns(cs => {
-      if (cs.length < MAX_COLUMNS) return [...cs, { id: crypto.randomUUID(), blocks: [block] }]
-      const shortest = cs.reduce((a, b) => (b.blocks.length < a.blocks.length ? b : a))
-      return cs.map(c => (c === shortest ? { ...c, blocks: [...c.blocks, block] } : c))
+    const own = chatOf({ kind, target, session })
+    if (chat && own) setState(s => ({ ...s, links: { ...s.links, [own]: chat } }))
+    update(
+      view => {
+        // A task has one view, so reopening it focuses the existing block; other terminals are independent shells.
+        const existing = view.columns
+          .flatMap(c => c.blocks)
+          .find(b => (id ? b.id === id : kind === 'task' && b.kind === kind && b.target === target))
+        if (existing) return { ...view, focused: existing.id, maximized: '' }
+        const block = { id: id ?? crypto.randomUUID(), kind, target, command, cwd, session, worker, title }
+        const cs = view.columns
+        const shortest = cs.reduce((a, b) => (b.blocks.length < a.blocks.length ? b : a), cs[0])
+        return {
+          focused: block.id,
+          maximized: '',
+          columns:
+            cs.length < MAX_COLUMNS
+              ? [...cs, { id: crypto.randomUUID(), blocks: [block] }]
+              : cs.map(c => (c === shortest ? { ...c, blocks: [...c.blocks, block] } : c)),
+        }
+      },
+      chat ?? (own && (state.links?.[own] ?? own)),
+    )
+  }
+
+  /** Closes the block in every view; a view left empty goes, unless it's shown. */
+  const close = (id: string) =>
+    setState(s => {
+      const views: Record<string, View> = {}
+      for (const [chat, view] of Object.entries(s.views)) {
+        const columns = view.columns
+          .map(c => ({ ...c, blocks: c.blocks.filter(b => b.id !== id) }))
+          .filter(c => c.blocks.length)
+        if (columns.length || chat === s.current)
+          views[chat] = { ...view, columns, maximized: view.maximized === id ? '' : view.maximized }
+      }
+      return { ...s, views }
     })
-  }
+  const setFocused = (id: string) => update(view => (view.focused === id ? view : { ...view, focused: id }))
+  const toggleMaximized = (id: string) => update(view => ({ ...view, maximized: view.maximized === id ? '' : id }))
 
-  function close(id: string) {
-    if (maximized === id) setMaximized('')
-    setColumns(cs => cs.map(c => ({ ...c, blocks: c.blocks.filter(b => b.id !== id) })).filter(c => c.blocks.length))
-  }
+  const blocks = Object.values(state.views).flatMap(v => v.columns.flatMap(c => c.blocks))
 
-  const toggleMaximized = (id: string) => setMaximized(m => (m === id ? '' : id))
-
-  return { columns, focused, setFocused, maximized, toggleMaximized, open, close }
+  return { columns, focused, setFocused, maximized, toggleMaximized, open, close, blocks }
 }
