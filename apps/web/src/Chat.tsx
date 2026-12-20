@@ -814,7 +814,8 @@ export function Chat({ readOnly, ...props }: ComposerProps & { readOnly?: boolea
         )}
         <div ref={end} />
       </div>
-      {!!task.goals?.length && (
+      {/* Done once every goal is and the run has ended; the Tasks view keeps the list. */}
+      {!!task.goals?.length && (task.status === 'running' || task.goals.some(g => g.status !== 'completed')) && (
         <details className={s.goals} open>
           <summary className={s.progress}>
             Goals {progress(task.goals)}
