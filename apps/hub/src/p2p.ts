@@ -40,6 +40,9 @@ let keyPair: ReturnType<typeof DHT.keyPair>
 let dht: DHT | undefined
 // Started only once there's someone to reach: the DHT sees this computer's address.
 const node = () => (dht ??= new DHT({ keyPair }))
+// Behind some routers each new connection has to punch through again, which the DHT allows only every 20 seconds, so
+// a view's connections would fail; reusing the route a hub's lasting connection (its watch) opened avoids that.
+const dial = (key: Buffer) => node().connect(key, { reusableSocket: true })
 let listening: Promise<void> | undefined
 
 // This hub's side: the computers it paired, its unused codes (their secret's hash → expiry), each paired
@@ -108,7 +111,7 @@ export async function openP2p(dir: string, server: Server, onChange: (notice?: s
 
 const listen = () =>
   (listening ??= node()
-    .createServer(accept)
+    .createServer({ reusableSocket: true }, accept)
     .listen(keyPair)
     .catch(e => {
       listening = undefined
@@ -204,7 +207,7 @@ export async function join(code: string, permission: unknown) {
 }
 
 async function ask(hub: Buffer, key: string, secret: Buffer, permission: Permission) {
-  const stream = node().connect(hub)
+  const stream = dial(hub)
   const reply = await new Promise<{ name?: unknown; error?: unknown }>(resolve => {
     stream.on('error', (e: Error) => {
       console.error(`p2p: ${e.message}`)
@@ -274,7 +277,7 @@ function sync(key: string) {
  * it when that changes, so having heard, it asks again soon; unanswered, less and less often. */
 function watch(key: string, wait = 1000) {
   if (watches.has(key) || !networks.has(key)) return
-  const stream = node().connect(Buffer.from(key, 'hex'))
+  const stream = dial(Buffer.from(key, 'hex'))
   let heard = false
   watches.set(key, stream)
   stream.on('error', () => {}) // it closes either way
@@ -330,7 +333,7 @@ function tunnel(key: string) {
   const made = tunnels.get(key)
   if (made) return made.port
   const tcp = createServer(socket => {
-    const stream = node().connect(Buffer.from(key, 'hex'))
+    const stream = dial(Buffer.from(key, 'hex'))
     stream.on('open', () => report(key))
     stream.on('error', (e: Error) => {
       console.error(`p2p: ${e.message}`)
