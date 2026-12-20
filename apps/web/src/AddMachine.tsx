@@ -39,7 +39,7 @@ function PermissionPicker(props: { label: string; value: Permission; onChange: (
 }
 
 /** This window, showing a joined hub read-only. */
-function viewOf(key: string) {
+export function viewOf(key: string) {
   const query = new URLSearchParams(location.search)
   query.set('network', key)
   return `?${query}`
@@ -50,7 +50,7 @@ function Pairing() {
   const [code, setCode] = useState<{ code: string; expires: number }>()
   const [lists, setLists] = useState<{ peers: Peer[]; networks: Peer[] }>({ peers: [], networks: [] })
   const [entered, setEntered] = useState('')
-  const [permission, setPermission] = useState<Permission>('share')
+  const [permission, setPermission] = useState<Permission>('read')
   const [joining, setJoining] = useState<{ error?: string; busy?: true }>({})
   useEffect(() => {
     const off = hub.on(msg => {
@@ -71,7 +71,8 @@ function Pairing() {
       <h3>With an access code</h3>
       <p className={d.muted}>
         On a computer with the machinefish app, enter the code under Join a network. It works once, until it expires,
-        and connects the two computers directly, end-to-end encrypted, even on different networks.
+        and connects the two computers directly, end-to-end encrypted, even on different networks. Each can then view
+        the other&apos;s machines and agents, read-only; sharing a computer to run on is chosen when joining.
       </p>
       {code && (
         <>
@@ -102,8 +103,8 @@ function Pairing() {
 
       <h3>Join a network</h3>
       <p className={d.muted}>
-        Enter the access code another computer&apos;s machinefish made. Read shows its machines and agents here, without
-        changing anything there; Share lends it this computer, to run terminals and agents on.
+        Enter the access code another computer&apos;s machinefish made. Both computers can then view each other&apos;s
+        machines and agents, read-only; Share also lends it this computer, to run terminals and agents on.
       </p>
       <form
         className={s.join}

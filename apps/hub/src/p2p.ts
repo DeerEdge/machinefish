@@ -56,11 +56,13 @@ const drop = (key: string, keep?: Socket) => {
 // The joining side: the hubs this computer joined (with what it chose to do there, once a hub allowed less), why one
 // can't be reached, a loopback port per hub that carries each connection to it, the agent sharing this computer with
 // it, and the connection that hears what it may do there.
-const networks = new Map<string, Entry & { chose?: Permission }>()
+const networks = new Map<string, Entry & { chose?: Permission; auto?: true }>()
 const errors = new Map<string, string>()
 const tunnels = new Map<string, { tcp: TcpServer; port: Promise<number> }>()
 const sharing = new Map<string, Promise<ChildProcess>>()
 const watches = new Map<string, Socket>()
+// Hubs this computer is joining, which may view it as soon as they've paired, before it hears they have.
+const joining = new Set<string>()
 
 // Authorization records, so only the owner can read them; one save at a time, renamed into place.
 let saving = Promise.resolve()
@@ -121,8 +123,9 @@ function accept(stream: Socket) {
   stream.once('data', (first: Buffer) => {
     // Kept open while it's paired, so dropping its connections tells it to ask again.
     if (String(first) === WATCH) {
-      const grant = JSON.stringify({ permission: peers.get(key)?.permission ?? null })
-      return peers.has(key) ? stream.write(grant) : stream.end(grant)
+      const permission = peers.get(key)?.permission ?? (joining.has(key) ? 'read' : null)
+      const grant = JSON.stringify({ permission })
+      return permission ? stream.write(grant) : stream.end(grant)
     }
     // A joining computer opens with its request in JSON; a paired one speaks HTTP, as over TCP.
     if (first[0] === 0x7b) return stream.end(JSON.stringify(pair(stream, key, first)))
@@ -152,6 +155,12 @@ function pair(stream: Socket, key: string, request: Buffer) {
     peers.set(key, { name: String(name).slice(0, 64), permission })
     drop(key, stream)
     save('peers.json', peers)
+    // Pairing goes both ways: joining lets this hub view the joining computer too.
+    if (!networks.has(key)) {
+      networks.set(key, { name: String(name).slice(0, 64), permission: 'read', auto: true })
+      save('networks.json', networks)
+      sync(key)
+    }
     changed()
     return { name: NAME }
   } catch {
@@ -184,6 +193,17 @@ export async function join(code: string, permission: unknown) {
   const bytes = Buffer.from((bits.match(/.{8}/g) ?? []).map(b => Number.parseInt(b, 2)))
   const [hub, secret] = [bytes.subarray(0, 32), bytes.subarray(32)]
   if (hub.equals(keyPair.publicKey)) return 'That code is from this computer; enter it on another one.'
+  const key = hex(hub)
+  joining.add(key)
+  try {
+    await listen()
+    return await ask(hub, key, secret, permission)
+  } finally {
+    joining.delete(key)
+  }
+}
+
+async function ask(hub: Buffer, key: string, secret: Buffer, permission: Permission) {
   const stream = node().connect(hub)
   const reply = await new Promise<{ name?: unknown; error?: unknown }>(resolve => {
     stream.on('error', (e: Error) => {
@@ -202,9 +222,12 @@ export async function join(code: string, permission: unknown) {
   })
   stream.destroy()
   if (reply.error) return String(reply.error)
-  const key = hex(hub)
-  networks.set(key, { name: String(reply.name).slice(0, 64), permission })
+  const name = String(reply.name).slice(0, 64)
+  networks.set(key, { name, permission })
+  // Pairing goes both ways: that hub may view this computer too.
+  if (!peers.has(key)) peers.set(key, { name, permission: 'read' })
   save('networks.json', networks)
+  save('peers.json', peers)
   sync(key)
   changed()
 }
@@ -277,6 +300,10 @@ function granted(key: string, data: Buffer) {
   }
   const network = networks.get(key)
   if (!network || !(permission === null || known(permission))) return false
+  if (permission && network.auto) {
+    delete network.auto
+    save('networks.json', networks)
+  }
   const chose = network.chose ?? network.permission
   const now = permission && meet(chose, permission)
   if (now === network.permission) return true
@@ -284,7 +311,16 @@ function granted(key: string, data: Buffer) {
   else networks.delete(key)
   save('networks.json', networks)
   sync(key)
-  changed(now ? `Your access to ${network.name} is now ${PERMISSIONS[now]}.` : `${network.name} revoked your access.`)
+  // Revoked, the pairing ends both ways; `auto`: that hub joined here but never answered as paired (an older version
+  // that pairs one way), so its access here stays.
+  if (permission === null && !network.auto) unpair(key)
+  changed(
+    now
+      ? `Your access to ${network.name} is now ${PERMISSIONS[now]}.`
+      : network.auto
+        ? undefined
+        : `${network.name} revoked your access.`,
+  )
   return true
 }
 
@@ -343,19 +379,31 @@ export const lists = () => ({
 export function setPeer(key: string, permission?: Permission) {
   const peer = peers.get(key)
   if (!peer || (permission && !known(permission))) return
-  if (permission) peer.permission = permission
-  else peers.delete(key)
-  // Permissions are checked as a connection opens, so its connections start over; revoked, they can't.
-  drop(key)
-  save('peers.json', peers)
+  if (permission) {
+    peer.permission = permission
+    // Permissions are checked as a connection opens, so its connections start over.
+    drop(key)
+    save('peers.json', peers)
+  } else unpair(key)
   changed()
 }
 
 export function leave(key: string) {
-  if (!networks.delete(key)) return
-  save('networks.json', networks)
-  sync(key)
+  if (!networks.has(key)) return
+  unpair(key)
   changed()
+}
+
+/** Ends a pairing both ways: neither computer can view or use the other any more. */
+function unpair(key: string) {
+  if (peers.delete(key)) {
+    drop(key)
+    save('peers.json', peers)
+  }
+  if (networks.delete(key)) {
+    save('networks.json', networks)
+    sync(key)
+  }
 }
 
 /** Whether a paired computer's agent may use a machine name: the one it took first, which no one else has; `known`:

@@ -1,66 +1,103 @@
-import type { Handshake, MachineState, Settings, Spent, TaskEvent, TaskState } from '@machinefish/protocol'
-import { useEffect, useState } from 'react'
-import { hub } from './hub'
+import type {
+  ClientMessage,
+  Handshake,
+  MachineState,
+  Peer,
+  Settings,
+  Spent,
+  TaskEvent,
+  TaskState,
+} from '@machinefish/protocol'
+import { useEffect, useReducer, useState } from 'react'
+import { connect, hub } from './hub'
 
 const isPartial = (e: TaskEvent) => e.type === 'partial'
 
+type State = {
+  machines: MachineState[]
+  tasks: Record<string, TaskState>
+  requests: Handshake[]
+  loaded: boolean
+  settings: Settings
+  spent: Spent
+  notice: string
+}
+const initial: State = { machines: [], tasks: {}, requests: [], loaded: false, settings: {}, spent: {}, notice: '' }
+
+function reduce(s: State, msg: ClientMessage): State {
+  if (msg.t === 'snapshot')
+    return {
+      ...s,
+      machines: msg.machines,
+      tasks: Object.fromEntries(msg.tasks.map(t => [t.id, t])),
+      requests: msg.requests,
+      settings: msg.settings,
+      loaded: true,
+    }
+  if (msg.t === 'requests') return { ...s, requests: msg.requests }
+  if (msg.t === 'settings') return { ...s, settings: msg.settings }
+  if (msg.t === 'spent') return { ...s, spent: msg.spent }
+  if (msg.t === 'notice') return { ...s, notice: msg.text }
+  if (msg.t === 'tasks.removed')
+    return { ...s, tasks: Object.fromEntries(Object.entries(s.tasks).filter(([id]) => !msg.ids.includes(id))) }
+  if (msg.t === 'machine.removed') return { ...s, machines: s.machines.filter(m => m.id !== msg.id) }
+  if (msg.t === 'machine') return { ...s, machines: [...s.machines.filter(m => m.id !== msg.machine.id), msg.machine] }
+  if (msg.t === 'task') {
+    // A run that stopped mid-reply never sends the message its partial stood for.
+    const events = (s.tasks[msg.task.id]?.events ?? []).filter(e => msg.task.status === 'running' || !isPartial(e))
+    return { ...s, tasks: { ...s.tasks, [msg.task.id]: { ...msg.task, events } } }
+  }
+  if (msg.t === 'task.event') {
+    const task = s.tasks[msg.id]
+    if (!task) return s
+    // Each partial holds the whole text so far, and the complete message replaces it.
+    const replaces = isPartial(msg.event) || msg.event.type === 'assistant'
+    const events = replaces ? task.events.filter(e => !isPartial(e)) : task.events
+    return { ...s, tasks: { ...s.tasks, [msg.id]: { ...task, events: [...events, msg.event] } } }
+  }
+  return s
+}
+
+const shown = (s: State) => ({
+  ...s,
+  machines: s.machines.toSorted((a, b) => a.id.localeCompare(b.id)),
+  tasks: Object.values(s.tasks),
+})
+
 /** Live machines and tasks from the hub. */
 export function useMachinefish() {
-  const [machines, setMachines] = useState<MachineState[]>([])
-  const [tasks, setTasks] = useState<Record<string, TaskState>>({})
-  const [requests, setRequests] = useState<Handshake[]>([])
-  const [loaded, setLoaded] = useState(false)
-  const [settings, setSettings] = useState<Settings>({})
-  const [spent, setSpent] = useState<Spent>({})
-  const [notice, setNotice] = useState('')
-  useEffect(
-    () =>
-      hub.on(msg => {
-        if (msg.t === 'snapshot') {
-          setMachines(msg.machines)
-          setTasks(Object.fromEntries(msg.tasks.map(t => [t.id, t])))
-          setRequests(msg.requests)
-          setSettings(msg.settings)
-          setLoaded(true)
-        } else if (msg.t === 'requests') setRequests(msg.requests)
-        else if (msg.t === 'settings') setSettings(msg.settings)
-        else if (msg.t === 'spent') setSpent(msg.spent)
-        else if (msg.t === 'notice') setNotice(msg.text)
-        else if (msg.t === 'tasks.removed')
-          setTasks(ts => Object.fromEntries(Object.entries(ts).filter(([id]) => !msg.ids.includes(id))))
-        else if (msg.t === 'machine.removed') setMachines(ms => ms.filter(m => m.id !== msg.id))
-        else if (msg.t === 'machine') setMachines(ms => [...ms.filter(m => m.id !== msg.machine.id), msg.machine])
-        else if (msg.t === 'task')
-          setTasks(ts => {
-            // A run that stopped mid-reply never sends the message its partial stood for.
-            const events = (ts[msg.task.id]?.events ?? []).filter(e => msg.task.status === 'running' || !isPartial(e))
-            return { ...ts, [msg.task.id]: { ...msg.task, events } }
-          })
-        else if (msg.t === 'task.event')
-          setTasks(ts => {
-            const task = ts[msg.id]
-            if (!task) return ts
-            // Each partial holds the whole text so far, and the complete message replaces it.
-            const replaces = isPartial(msg.event) || msg.event.type === 'assistant'
-            const events = replaces ? task.events.filter(e => !isPartial(e)) : task.events
-            return { ...ts, [msg.id]: { ...task, events: [...events, msg.event] } }
-          })
-      }),
-    [],
-  )
+  const [state, dispatch] = useReducer(reduce, initial)
+  useEffect(() => hub.on(dispatch), [])
   // Shown for a while, then put away.
   useEffect(() => {
-    if (!notice) return
-    const timer = setTimeout(() => setNotice(''), 10_000)
+    if (!state.notice) return
+    const timer = setTimeout(() => dispatch({ t: 'notice', text: '' }), 10_000)
     return () => clearTimeout(timer)
-  }, [notice])
-  return {
-    machines: machines.toSorted((a, b) => a.id.localeCompare(b.id)),
-    tasks: Object.values(tasks),
-    requests,
-    loaded,
-    settings,
-    spent,
-    notice,
-  }
+  }, [state.notice])
+  return shown(state)
+}
+
+export type Network = Peer & Pick<ReturnType<typeof shown>, 'machines' | 'tasks'>
+
+/** The hubs this computer joined and may view, each with its live machines and tasks. */
+export function useNetworks(enabled: boolean) {
+  const [joined, setJoined] = useState<Peer[]>([])
+  const [states, setStates] = useState<Record<string, State>>({})
+  useEffect(() => {
+    if (!enabled) return
+    const off = hub.on(msg => {
+      if (msg.t === 'peers') setJoined(msg.networks.filter(n => n.permission !== 'share'))
+    })
+    hub.send({ t: 'peers' })
+    return off
+  }, [enabled])
+  const keys = joined.map(n => n.key).join()
+  useEffect(() => {
+    const views = keys ? keys.split(',').map(key => [key, connect(key)] as const) : []
+    for (const [key, view] of views) view.on(msg => setStates(s => ({ ...s, [key]: reduce(s[key] ?? initial, msg) })))
+    return () => {
+      for (const [, view] of views) view.close()
+    }
+  }, [keys])
+  return joined.map((n): Network => ({ ...n, ...shown(states[n.key] ?? initial) }))
 }
