@@ -5,7 +5,8 @@ import { network } from './hub'
 /** `target`: a task's id, or the machine's id for the rest ('' for a browser). `command`: a terminal that runs a sign-in
  * or sign-out instead of a shell. `cwd`: where a terminal's shell starts. `session`: the terminal key of the Claude
  * session a session block shows as a chat, or, with `worker`, one of its subagents or background commands, titled
- * `title` once that's no longer listed, as a browser block is by its page's. `url`: the page a browser block shows. */
+ * `title` once that's no longer listed, as a browser block is by its active tab's page's. `tabs`: the pages a browser
+ * block's tabs show ('' for none), `tab` the one shown; `url`, its one page from before tabs, opens as its only tab. */
 export type Block = {
   id: string
   kind: 'terminal' | 'task' | 'session' | 'machine' | 'browser'
@@ -16,6 +17,8 @@ export type Block = {
   worker?: string
   title?: string
   size?: number
+  tabs?: string[]
+  tab?: number
   url?: string
 }
 /** `size`, a column's or a block's: its share of the width, or of its column's height, as a weight against its
@@ -79,7 +82,6 @@ export function useLayout(chatOf: (block: Pick<Block, 'kind' | 'target' | 'sessi
       session,
       worker,
       title,
-      url,
       chat,
     }: Partial<Omit<Block, 'kind' | 'target'>> & { chat?: string } = {},
   ) {
@@ -92,7 +94,7 @@ export function useLayout(chatOf: (block: Pick<Block, 'kind' | 'target' | 'sessi
           .flatMap(c => c.blocks)
           .find(b => (id ? b.id === id : kind === 'task' && b.kind === kind && b.target === target))
         if (existing) return { ...view, focused: existing.id, maximized: '' }
-        const block = { id: id ?? crypto.randomUUID(), kind, target, command, cwd, session, worker, title, url }
+        const block = { id: id ?? crypto.randomUUID(), kind, target, command, cwd, session, worker, title }
         const cs = view.columns
         const shortest = cs.reduce((a, b) => (b.blocks.length < a.blocks.length ? b : a), cs[0])
         return {

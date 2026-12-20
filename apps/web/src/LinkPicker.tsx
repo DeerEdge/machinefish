@@ -12,6 +12,10 @@ declare global {
       dictate?(): Promise<boolean>
       /** Opens the Dictation setting in System Settings; macOS only. */
       dictationSettings?(): Promise<void>
+      /** A browser block's page (by its webContents id) asked for a new window, at `url`; returns an unsubscribe. */
+      onBrowserOpen(listener: (page: number, url: string, background: boolean) => void): () => void
+      /** Cmd/Ctrl+T or W was pressed in a browser block's page; returns an unsubscribe. */
+      onBrowserKey(listener: (page: number, key: 't' | 'w') => void): () => void
       /** The local path of a dropped file, or '' if it has none (Electron dropped File.path). */
       pathForFile(file: File): string
       /** The system's folder picker, when `machine` is this computer: the folder picked, if any; else undefined. */

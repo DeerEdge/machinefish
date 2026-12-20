@@ -221,13 +221,22 @@ function createWindow() {
     // A page can go to about:blank without will-navigate, and a block moved then comes back at it; it shows nothing.
     if (params.src !== 'about:blank' && !web(params.src)) e.preventDefault()
   })
-  // A page's new window opens in its block instead, staying in that session. It goes only to web pages: a file
-  // dropped on it, or a link to file:, about: or blob:, would show what isn't the web, or be saved as one that can't
-  // load after a restart.
+  // A page's new window opens as a tab of its block instead (the UI finds the block by the page's id), staying in that
+  // session; a Cmd/Ctrl- or middle-clicked link's opens behind it. It goes only to web pages: a file dropped on it, or
+  // a link to file:, about: or blob:, would show what isn't the web, or be saved as one that can't load after a restart.
   win.webContents.on('did-attach-webview', (_e, page) => {
-    page.setWindowOpenHandler(({ url }) => {
-      if (web(url)) page.loadURL(url).catch(() => {})
+    page.setWindowOpenHandler(({ url, disposition }) => {
+      if (web(url)) win.webContents.send('browser.open', page.id, url, disposition === 'background-tab')
       return { action: 'deny' }
+    })
+    // Keys pressed in a page never reach the UI's own listeners, and Cmd/Ctrl+W would close the window: the block's
+    // tab shortcuts go to it instead.
+    page.on('before-input-event', (e, input) => {
+      const key = input.key.toLowerCase()
+      if (input.type !== 'keyDown' || !(mac ? input.meta : input.control) || input.shift || input.alt) return
+      if (key !== 't' && key !== 'w') return
+      e.preventDefault()
+      win.webContents.send('browser.key', page.id, key)
     })
     const webOnly = (e: Electron.Event, url: string) => web(url) || e.preventDefault()
     page.on('will-navigate', webOnly)
