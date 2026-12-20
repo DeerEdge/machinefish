@@ -1,5 +1,6 @@
 import type { MachineState, TaskState } from '@machinefish/protocol'
 import { Maximize2, Minimize2, SquareTerminal, X } from 'lucide-react'
+import { type CSSProperties, Fragment, useId, useRef, useState } from 'react'
 import { AgentLogo } from './AgentLogo'
 import { titleOf } from './activity'
 import s from './Blocks.module.css'
@@ -8,26 +9,123 @@ import { SessionChat } from './SessionChat'
 import { Workspace } from './Subagent'
 import { TaskView } from './TaskView'
 import { Terminal } from './Terminal'
-import type { Block, useLayout } from './useLayout'
+import { type Block, MAX_COLUMNS, type Side, type useLayout } from './useLayout'
 
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
+// Sizes are flex weights, set inline as the only way to give each column or block its own.
+const grow = (size = 1) => ({ '--grow': size }) as CSSProperties
+// How much of a block's width, at either side, drops a block into a new column there rather than above or below it.
+const EDGE = 0.25
+const BLOCK_TYPE = 'application/x-machinefish-block'
 
-type Props = { layout: ReturnType<typeof useLayout>; tasks: TaskState[]; machines: MachineState[]; onStart: () => void }
+type Layout = ReturnType<typeof useLayout>
+type Props = { layout: Layout; tasks: TaskState[]; machines: MachineState[]; onStart: () => void }
+type Drag = { id: string; to?: string; side?: Side }
+type Sized = { id: string; size?: number }
 
-function BlockView({ block, layout, tasks, machines, onStart }: Props & { block: Block }) {
+/** The gap between two columns (`vertical`) or two stacked blocks, dragged or arrowed to share their room differently. */
+function Resizer({ a, b, vertical, resize }: { a: Sized; b: Sized; vertical: boolean; resize: Layout['resize'] }) {
+  const start = useRef<{ at: number; sizes: number[] }>(undefined)
+  const [wa, wb] = [a.size ?? 1, b.size ?? 1]
+  const measure = (el: Element) =>
+    [el.previousElementSibling, el.nextElementSibling].map(
+      e => e?.getBoundingClientRect()[vertical ? 'width' : 'height'] ?? 0,
+    )
+  // Moves the gap `by` pixels from where the two measured `[pa, pb]`. Each keeps its minimum unless the two haven't
+  // room for both, and the pair keeps its total weight, so other columns or blocks keep theirs.
+  const shift = (el: Element, [pa, pb]: number[], by: number) => {
+    const token = getComputedStyle(el).getPropertyValue(vertical ? '--column-min' : '--block-min')
+    const min = Math.min(parseFloat(token), (pa + pb) / 2)
+    const px = Math.min(Math.max(pa + by, min), pa + pb - min)
+    resize({ [a.id]: ((wa + wb) * px) / (pa + pb), [b.id]: ((wa + wb) * (pa + pb - px)) / (pa + pb) })
+  }
+  const pos = (e: { clientX: number; clientY: number }) => (vertical ? e.clientX : e.clientY)
+  return (
+    <hr
+      tabIndex={0}
+      aria-orientation={vertical ? 'vertical' : 'horizontal'}
+      aria-valuenow={Math.round((100 * wa) / (wa + wb))}
+      aria-label={vertical ? 'Resize columns' : 'Resize blocks'}
+      className={cx(s.resizer, vertical && s.vertical)}
+      onPointerDown={e => {
+        e.currentTarget.setPointerCapture(e.pointerId)
+        start.current = { at: pos(e), sizes: measure(e.currentTarget) }
+      }}
+      onPointerMove={e => start.current && shift(e.currentTarget, start.current.sizes, pos(e) - start.current.at)}
+      onLostPointerCapture={() => {
+        start.current = undefined
+      }}
+      onKeyDown={e => {
+        const sign = { [vertical ? 'ArrowLeft' : 'ArrowUp']: -1, [vertical ? 'ArrowRight' : 'ArrowDown']: 1 }[e.key]
+        if (!sign) return
+        e.preventDefault()
+        const sizes = measure(e.currentTarget)
+        shift(e.currentTarget, sizes, (sign * (sizes[0] + sizes[1])) / 20)
+      }}
+    />
+  )
+}
+
+function BlockView({
+  block,
+  layout,
+  tasks,
+  machines,
+  onStart,
+  drag,
+  setDrag,
+}: Props & { block: Block; drag?: Drag; setDrag: (drag?: Drag) => void }) {
   const task = block.kind === 'task' ? tasks.find(t => t.id === block.target) : undefined
   const machine = machines.find(m => m.id === block.target)
   const session = block.kind === 'session' ? machine?.sessions?.find(t => t.key === block.session) : undefined
   const worker = session?.workers.find(w => w.id === block.worker)
   const isMax = layout.maximized === block.id
+  const header = useRef<HTMLElement>(null)
+  const title = useId()
   return (
+    // Named by its title, so each block is a region of its own to assistive tech.
     <section
+      aria-labelledby={title}
       className={cx(s.block, layout.focused === block.id && s.focused, isMax && s.max)}
       onPointerDown={() => layout.setFocused(block.id)}
+      style={grow(block.size)}
+      data-drop={drag?.to === block.id ? drag.side : undefined}
+      // Only the header moves the block, not text or images dragged inside it.
+      onDragStart={e => {
+        if (e.target !== header.current) return
+        e.dataTransfer.setData(BLOCK_TYPE, block.id)
+        setDrag({ id: block.id })
+      }}
+      onDragEnd={() => setDrag(undefined)}
+      onDragOver={e => {
+        if (!drag || drag.id === block.id) return
+        e.preventDefault()
+        const r = e.currentTarget.getBoundingClientRect()
+        const x = (e.clientX - r.left) / r.width
+        // A new column fits if there's room for one, or if the dragged block leaves its own column empty.
+        const split =
+          layout.columns.length < MAX_COLUMNS ||
+          layout.columns.some(c => c.blocks.length === 1 && c.blocks[0].id === drag.id)
+        const edge = split && (x < EDGE ? 'left' : x > 1 - EDGE && 'right')
+        const side = edge || (e.clientY - r.top < r.height / 2 ? 'top' : 'bottom')
+        if (drag.to !== block.id || drag.side !== side) setDrag({ ...drag, to: block.id, side })
+      }}
+      onDragLeave={e => {
+        if (drag?.to === block.id && !e.currentTarget.contains(e.relatedTarget as Node | null)) setDrag({ id: drag.id })
+      }}
+      // Caught on the way down, so a chat's or terminal's own drop handling doesn't take a block for files.
+      onDropCapture={e => {
+        if (drag?.to !== block.id || !drag.side) return
+        e.preventDefault()
+        e.stopPropagation()
+        layout.move(drag.id, block.id, drag.side)
+        // The dragged block may have moved to another column and been mounted anew, so its drag end goes unheard.
+        setDrag(undefined)
+      }}
     >
-      <header className={s.header}>
+      <header ref={header} className={s.header} draggable>
         {block.kind === 'terminal' || worker?.job ? <SquareTerminal /> : <AgentLogo agent={task?.cli ?? 'claude'} />}
-        <span className={s.title}>
+        <span id={title} className={s.title}>
           {block.kind === 'terminal'
             ? (block.command ?? 'Terminal')
             : block.kind === 'session'
@@ -89,16 +187,23 @@ function BlockView({ block, layout, tasks, machines, onStart }: Props & { block:
 }
 
 export function Blocks(props: Props) {
-  const { columns, maximized } = props.layout
+  const { columns, maximized, resize } = props.layout
+  const [drag, setDrag] = useState<Drag>()
   return (
     // Hidden, not unmounted, while another block is maximized, so terminals keep their shells.
     <div className={cx(s.grid, !!maximized && s.maximized)}>
-      {columns.map(c => (
-        <div key={c.id} className={cx(s.column, c.blocks.some(b => b.id === maximized) && s.max)}>
-          {c.blocks.map(b => (
-            <BlockView key={b.id} block={b} {...props} />
-          ))}
-        </div>
+      {columns.map((c, i) => (
+        <Fragment key={c.id}>
+          {i > 0 && <Resizer a={columns[i - 1]} b={c} vertical resize={resize} />}
+          <div className={cx(s.column, c.blocks.some(b => b.id === maximized) && s.max)} style={grow(c.size)}>
+            {c.blocks.map((b, j) => (
+              <Fragment key={b.id}>
+                {j > 0 && <Resizer a={c.blocks[j - 1]} b={b} vertical={false} resize={resize} />}
+                <BlockView block={b} {...props} drag={drag} setDrag={setDrag} />
+              </Fragment>
+            ))}
+          </div>
+        </Fragment>
       ))}
     </div>
   )
