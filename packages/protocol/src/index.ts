@@ -194,6 +194,9 @@ export type Task = {
   seq?: number
   /** Its latest goal list, which the hub keeps from its events. */
   goals?: Goal[]
+  /** The CLI session it was opened from (a PastSession's id): its agent shows that session's transcript instead of
+   * starting a run, and its first message resumes it. */
+  session?: string
   /** What its runs used: their tokens, and the USD of the metered ones (an API key; plans and local models add $0). */
   spend?: Spend
 }
@@ -226,12 +229,14 @@ export type Config = { plugins: string[]; marketplaces: Record<string, string>; 
 /** `retentionDays`: delete finished chats idle that long; `claudeCleanup`: also set Claude Code's own on every machine;
  * `network`: accept agents from other computers (with the join token), not just this one; `folders`: machine id → the
  * folder the start form begins with there; `resumeClaude` (on unless false): a terminal restored after a restart
- * resumes the Claude session it had; `budgets`: a monthly USD cap per provider on what API keys pay for. */
+ * resumes the Claude session it had; `budgets`: a monthly USD cap per provider on what API keys pay for; `added`:
+ * machine id → the folders cloned or opened there, which the sidebar lists before any chat runs in them. */
 export type Settings = {
   retentionDays?: number
   claudeCleanup?: boolean
   network?: boolean
   folders?: Record<string, string>
+  added?: Record<string, string[]>
   resumeClaude?: boolean
   model?: string
   budgets?: Spent
@@ -248,6 +253,26 @@ export const DEFAULT_FOLDER = '~/machinefish'
  * starts a repository, or makes a first commit, for its worktree to branch from); `root`: its work tree's top level,
  * when the folder is below it, since a task's worktree is of the whole repository. */
 export type Folder = { path: string; dirs: string[]; git: boolean; empty?: boolean; root?: string }
+
+/** A Claude Code or Codex session on a machine, found from the CLI's own transcripts: `title` is its own (Claude's)
+ * or else its first prompt, `cwd` the folder it ran in (home as `~`), `at` when it last changed, in ms since the epoch. */
+export type PastSession = { cli: Cli; id: string; cwd: string; title: string; at: number }
+
+/** The repository `git clone` fetches for what the user typed: an https or ssh URL, scp-like `user@host:path`, or
+ * GitHub's `owner/repo`; and the folder it makes. Every part starts with a letter or digit, so none can pass as a flag
+ * or name another transport; credentials in the URL aren't accepted. */
+export function cloneTarget(typed: string) {
+  const s = typed.trim()
+  // A user only for ssh, where it names the account; in an https URL it would be a credential.
+  const url = /^\w[\w.-]*\/\w[\w.-]*$/.test(s)
+    ? `https://github.com/${s}`
+    : /^(https:\/\/|ssh:\/\/(\w[\w.-]*@)?)\w[\w.-]*(:\d+)?\/[\w~][\w./~+-]*$/.test(s) ||
+        /^\w[\w.-]*@\w[\w.-]*:[\w~/][\w./~+-]*$/.test(s)
+      ? s
+      : undefined
+  const name = url && /(\w[\w.-]*?)(\.git)?\/*$/.exec(url)?.[1]
+  return url && name ? { url, name } : undefined
+}
 
 /** What another computer needs to join: the token its agent sends, and this hub's port and IPv4 addresses. */
 export type Join = { token: string; port: number; addresses: string[] }
@@ -307,6 +332,10 @@ export type AgentMessage =
   /** More of what a `session.watch` follows, as chat events; a background command's output comes whole each time, as
    * one `{ type: 'output', text }`. */
   | { t: 'session.events'; id: number; events: TaskEvent[] }
+  /** Its newest sessions, answering `sessions.list`. */
+  | { t: 'sessions.list'; id: number; sessions: PastSession[] }
+  /** How a clone goes: git's latest progress line, then the new folder (`path`, home as `~`) or why it failed. */
+  | { t: 'repo.clone'; id: number; progress?: string; path?: string; error?: string }
 
 /** A plugin the machine's marketplaces offer: `name@marketplace`, a short description, installs where known, and
  * whether it provides MCP servers or skills, where known. */
@@ -359,6 +388,10 @@ export type HubMessage =
   | { t: 'session.unwatch'; id: number }
   /** Types `text` into the session's terminal and presses Enter. */
   | { t: 'session.send'; key: string; text: string }
+  /** Lists the machine's Claude Code and Codex sessions; `id` is the hub's, as for `folder`. */
+  | { t: 'sessions.list'; id: number }
+  /** Clones `url` (as typed; see cloneTarget) into a new folder in `parent`; `id` is the hub's, as for `folder`. */
+  | { t: 'repo.clone'; id: number; url: string; parent: string }
 
 /** Browser → hub. */
 /** A file pasted or dropped into a chat (an image or any other), base64-encoded. */
@@ -434,6 +467,14 @@ export type ClientRequest =
   | { t: 'session.send'; machineId: string; key: string; text: string }
   /** Looks for `q` in what was said in the task chats the hub has; answered with `search` to this browser only. */
   | { t: 'search'; q: string }
+  /** Every online machine's past CLI sessions, answered per machine with `sessions.list` to this browser only. */
+  | { t: 'sessions.list' }
+  /** Opens one of them as a chat on its machine, in the folder it ran in. */
+  | { t: 'session.import'; machineId: string; cli: Cli; session: string; repo: string; title: string }
+  /** Answered with `repo.clone` to this browser only; the new folder is added to the machine's `added`. */
+  | { t: 'repo.clone'; machineId: string; url: string; parent: string }
+  /** Adds a folder to the machine's `added`. */
+  | { t: 'folder.add'; machineId: string; path: string }
 
 /** Hub → browser. */
 export type ClientMessage =
@@ -471,6 +512,9 @@ export type ClientMessage =
   | { t: 'session.events'; ref: string; events: TaskEvent[] }
   /** The task chats that mention `q`, most recently active first, with a bit of the latest message that does. */
   | { t: 'search'; q: string; hits: { id: string; snippet: string }[] }
+  | { t: 'sessions.list'; machineId: string; sessions: PastSession[] }
+  /** `url` as asked. */
+  | { t: 'repo.clone'; machineId: string; url: string; progress?: string; path?: string; error?: string }
 
 /** `name@marketplace`: letters, digits, `.`, `_`, `-`, starting with a letter or digit, so it can't pass as a flag. */
 export const PLUGIN_ID = /^\w[\w.-]*@\w[\w.-]*$/

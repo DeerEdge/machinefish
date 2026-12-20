@@ -11,7 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -24,6 +24,7 @@ import {
   type Branch,
   type Cli,
   type Config,
+  cloneTarget,
   DEFAULT_FOLDER,
   type DirectoryEntry,
   type Folder,
@@ -50,7 +51,15 @@ import {
 import { type IPty, spawn } from 'node-pty'
 import { WebSocket } from 'ws'
 import { type CodexOrchestrator, codexArgs, codexEvents, modelArgs, roleArgs, toml, UNSANDBOXED } from './harness.ts'
-import { follow, sessionFile, terminalSessions } from './sessions.ts'
+import {
+  follow,
+  pastEvents,
+  pastSessions,
+  pastTranscript,
+  projectOf,
+  sessionFile,
+  terminalSessions,
+} from './sessions.ts'
 import { claudeRateLimit, readUsage } from './usage.ts'
 
 const HUB_URL = process.env.MACHINEFISH_HUB ?? `ws://127.0.0.1:${HUB_PORT}/agent`
@@ -772,6 +781,10 @@ async function claudeArgs(task: Task, token?: string) {
 async function runTask(task: Task, token?: string) {
   const dir = path.join(WORKTREES, task.id)
   try {
+    // An imported session's transcript shows first, so its chat has it even if its folder can't take a worktree.
+    const transcript = task.session && (await pastTranscript(task.cli ?? 'claude', task.session, WORKTREES))
+    if (task.session && !transcript) throw new Error(`There's no session ${task.session} on this machine`)
+    if (transcript) for (const event of await pastEvents(task.cli ?? 'claude', transcript)) report(task.id, event)
     const repo = expandHome(task.repo)
     if (task.repo === DEFAULT_FOLDER) await mkdir(repo, { recursive: true })
     // Otherwise git fails to start in it and reports "spawn git ENOENT", which reads as if git were missing.
@@ -780,6 +793,8 @@ async function runTask(task: Task, token?: string) {
     // branch from, so a repository without one gets a first commit of the files already there, which the task's
     // worktree then has too (by machinefish if no one is configured).
     if (!task.ref && !(await run('git', ['rev-parse', '--verify', '-q', 'HEAD'], repo).catch(() => ''))) {
+      // An imported session's folder is the user's own, which isn't made a repository or committed to unasked.
+      if (task.session) throw new Error(`${task.repo} has no git commits, so this session can't go on in a worktree`)
       const repository = await run('git', ['rev-parse', '--git-dir'], repo).then(
         () => true,
         // Any other failure (such as a repository owned by someone else) is git's to report below.
@@ -810,6 +825,16 @@ async function runTask(task: Task, token?: string) {
     await gitWrite(['worktree', 'add', '-b', `machinefish/${task.id}`, ...start], repo)
     await gitWrite(['config', baseKey(task.id), base], repo)
     reportBranches()
+    if (task.session && transcript) {
+      // Claude Code resumes only the sessions of the folder it runs in, so the worktree gets a copy to carry on.
+      if (task.cli !== 'codex') {
+        const project = projectOf(await realpath(dir))
+        await mkdir(project, { recursive: true })
+        await copyFile(transcript, path.join(project, `${task.session}.jsonl`))
+      }
+      await saveSession(task.id, task.session)
+      return deliver({ t: 'task.exit', id: task.id, ok: true })
+    }
     if (task.cli === 'codex') await codex(task, task.prompt, token)
     else claude(task.id, ['-p', task.prompt, ...(await claudeArgs(task, token))])
   } catch (e) {
@@ -854,6 +879,55 @@ async function continueTask(task: Task, prompt: string, token?: string, attached
   } catch (e) {
     fail(task.id, errorText(e))
   }
+}
+
+const CLONE_TIMEOUT = 10 * 60_000
+/** Clones a repository into a new folder in `parent`, sending git's progress as it goes. */
+function cloneRepo(id: number, typed: string, parent: string) {
+  const target = cloneTarget(String(typed))
+  const dir = expandHome(String(parent))
+  if (!target) return send({ t: 'repo.clone', id, error: 'Not a repository URL git can clone' })
+  if (!path.isAbsolute(dir)) return send({ t: 'repo.clone', id, error: 'The folder must start with ~ or /' })
+  const dest = path.join(dir, target.name)
+  // `--`: neither can be taken as an option. No prompts: nobody can answer them, so a sign-in or host key git needs
+  // fails instead; detached, so ssh has no terminal to ask on either.
+  const git = spawnProcess('git', ['clone', '--progress', '--', target.url, dest], {
+    env: {
+      ...process.env,
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes',
+    },
+    stdio: ['ignore', 'ignore', 'pipe'],
+    detached: true,
+  })
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    // Its whole group, as git's helpers (ssh, git-remote-https) would otherwise keep going; Windows has no groups.
+    try {
+      if (git.pid) process.kill(-git.pid, 'SIGKILL')
+    } catch {
+      git.kill('SIGKILL')
+    }
+  }, CLONE_TIMEOUT)
+  let tail = ''
+  let sent = 0
+  const last = () => tail.split(/[\r\n]+/).findLast(l => l.trim()) ?? ''
+  git.stderr?.on('data', (chunk: Buffer) => {
+    tail = (tail + chunk).slice(-4096)
+    if (Date.now() - sent < 500) return
+    sent = Date.now()
+    send({ t: 'repo.clone', id, progress: last() })
+  })
+  git.on('error', e => (tail = e.message)) // git missing; 'close' still follows
+  git.on('close', code => {
+    clearTimeout(timer)
+    if (code === 0) return send({ t: 'repo.clone', id, path: shown(dest) })
+    const error = timedOut
+      ? `Stopped after ${CLONE_TIMEOUT / 60_000} minutes; remove ${shown(dest)} to try again`
+      : last()
+    send({ t: 'repo.clone', id, error: error || 'git failed' })
+  })
 }
 
 // The hub's ids name folders and branches here, so only its own shape passes.
@@ -1397,7 +1471,13 @@ function connect(attempt = 0) {
     else if (msg.t === 'folder') {
       if (typeof msg.path !== 'string') return send({ t: 'folder', id: msg.id })
       readFolder(msg.path).then(folder => send({ t: 'folder', id: msg.id, folder }))
-    } else if (msg.t === 'image')
+    } else if (msg.t === 'sessions.list')
+      pastSessions(WORKTREES).then(
+        found => send({ t: 'sessions.list', id: msg.id, sessions: found.map(s => ({ ...s, cwd: shown(s.cwd) })) }),
+        () => send({ t: 'sessions.list', id: msg.id, sessions: [] }),
+      )
+    else if (msg.t === 'repo.clone') cloneRepo(msg.id, msg.url, msg.parent)
+    else if (msg.t === 'image')
       readImage(msg.task, String(msg.path))
         .catch(() => undefined)
         .then(data => send({ t: 'image', id: msg.id, data }))

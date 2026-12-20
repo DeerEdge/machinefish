@@ -85,6 +85,8 @@ a.row:hover,
 }
 
 .project {
+  flex: 1;
+  min-width: 0;
   padding-left: var(--space-4);
   font-weight: 500;
 }

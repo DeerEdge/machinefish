@@ -64,7 +64,8 @@ const diffRequests = new Map<string, WebSocket>()
 // The plugin directory is megabytes and changes rarely: one machine lists it once, then the hub serves it.
 let directory: DirectoryEntry[] | undefined
 const directoryRequests = new Set<WebSocket>()
-// Folder lookups for the start form, by the hub's id: who asked, about which machine and path.
+// Folder lookups for the start form, by the hub's id: who asked, about which machine and path (a clone's URL; none
+// for a list of sessions).
 const folderRequests = new Map<number, { client: WebSocket; machineId: string; path: string }>()
 let nextFolder = 1
 // Images and file lists a chat asked its task's machine for, by the hub's id likewise.
@@ -176,9 +177,12 @@ function taskChanged(task: Task) {
   })
   broadcast({ t: 'task', task: saved })
 }
+/** A time an agent reports, if it's one that has passed; else now, so no browser is handed a date it can't show. */
+const past = (at: unknown) => (typeof at === 'number' && at >= 0 && at <= Date.now() ? at : Date.now())
 function addEvent(task: TaskState, received: TaskEvent) {
-  // Stamped on arrival: prompts, Codex's events and the agent's own (a PR, an error) carry no time of their own.
-  const event = { ...received, at: Date.now() }
+  // Stamped on arrival: prompts, Codex's events and the agent's own (a PR, an error) carry no time of their own. An
+  // imported session's past messages keep theirs.
+  const event = { ...received, at: past(received.at) }
   task.events = [...task.events, event].slice(-MAX_EVENTS)
   persist(() => appendFile(path.join(TASKS, task.id, 'events.jsonl'), `${JSON.stringify(event)}\n`))
   broadcast({ t: 'task.event', id: task.id, event })
@@ -303,8 +307,8 @@ function startTask({ role, ...fields }: StartFields) {
   const task: Task = {
     ...fields,
     role,
-    // Its model's; Claude's (unset) for its default.
-    cli: findModel(fields.model)?.cli === 'codex' ? 'codex' : undefined,
+    // Its model's, or an imported session's; Claude's (unset) for its default.
+    cli: (fields.session ? fields.cli : findModel(fields.model)?.cli) === 'codex' ? 'codex' : undefined,
     id: crypto.randomUUID().slice(0, 8),
     status: 'running',
   }
@@ -312,7 +316,8 @@ function startTask({ role, ...fields }: StartFields) {
   tasks.set(task.id, state)
   json(agent, { t: 'task.start', task: { ...task, prompt: withChats(task.prompt) }, token: tokenFor(task) })
   taskChanged(task)
-  addPrompt(state, task.prompt)
+  // An imported session's prompts come with its transcript.
+  if (!task.session) addPrompt(state, task.prompt)
   return task
 }
 
@@ -354,6 +359,24 @@ function cleanUp(task: TaskState, discard?: true) {
   closing.set(task.id, { ...taskOnly(task), discard })
   json(agent, { t: 'task.close', task: taskOnly(task), discard })
 }
+function saveSettings() {
+  mkdir(path.dirname(SETTINGS), { recursive: true })
+    .then(() => writeFile(SETTINGS, JSON.stringify(settings)))
+    .catch(e => console.error("couldn't save settings:", e))
+  broadcast({ t: 'settings', settings })
+  for (const agent of agentSockets.values()) if (!via.has(agent)) json(agent, { t: 'settings', settings })
+}
+// Enough for any one machine's projects, few enough that settings stay small.
+const MAX_ADDED = 100
+const MAX_PATH = 1024
+/** Lists a folder under its machine, which otherwise shows only the folders its chats ran in. */
+function addFolder(machineId: string, folder: string) {
+  const list = settings.added?.[machineId] ?? []
+  if (list.includes(folder) || list.length >= MAX_ADDED || folder.length > MAX_PATH) return
+  settings = { ...settings, added: { ...settings.added, [machineId]: [...list, folder] } }
+  saveSettings()
+}
+
 /** Forgets tasks and has their agents clean up after them; `discarded`'s work goes too. */
 function forget(list: TaskState[], discarded?: TaskState) {
   for (const task of list) {
@@ -677,6 +700,30 @@ agents.on('connection', ws => {
         path: asked.path,
         folder: valid ? folder : undefined,
       })
+    } else if (msg.t === 'sessions.list') {
+      const asked = folderRequests.get(msg.id)
+      if (!asked || asked.machineId !== machine?.id) return
+      folderRequests.delete(msg.id)
+      const sessions = (Array.isArray(msg.sessions) ? msg.sessions : [])
+        .filter(s => ['claude', 'codex'].includes(s?.cli) && [s.id, s.title, s.cwd].every(v => typeof v === 'string'))
+        .map(s => ({ ...s, at: past(s.at) }))
+      return json(asked.client, { t: 'sessions.list', machineId: asked.machineId, sessions })
+    } else if (msg.t === 'repo.clone') {
+      const asked = folderRequests.get(msg.id)
+      if (!asked || asked.machineId !== machine?.id) return
+      const folder = typeof msg.path === 'string' && msg.path ? msg.path : undefined
+      const error = typeof msg.error === 'string' ? msg.error : undefined
+      if (folder) addFolder(asked.machineId, folder)
+      if (folder || error) folderRequests.delete(msg.id)
+      const progress = typeof msg.progress === 'string' ? msg.progress : undefined
+      return json(asked.client, {
+        t: 'repo.clone',
+        machineId: asked.machineId,
+        url: asked.path,
+        progress,
+        path: folder,
+        error,
+      })
     } else if (msg.t === 'image') {
       const asked = imageRequests.get(msg.id)
       if (!asked || tasks.get(asked.id)?.machineId !== machine?.id) return
@@ -800,6 +847,31 @@ clients.on('connection', ws => {
       const over = machine && overBudget(hub, findModel(pick.model), machine)
       if (over) return json(ws, { t: 'notice', text: over })
       startTask({ machineId, repo, prompt, parentId, title, ref, ...pick })
+    } else if (msg.t === 'session.import') {
+      const { machineId, cli, session, repo } = msg
+      if (!['claude', 'codex'].includes(cli) || typeof session !== 'string' || typeof repo !== 'string' || !repo) return
+      // A computer shared to run agents on keeps its own chats private, as sessions.list does.
+      const agent = agentSockets.get(machineId)
+      if (agent && via.has(agent)) return
+      startTask({ machineId, repo, prompt: String(msg.title).slice(0, 200), cli, session })
+    } else if (msg.t === 'sessions.list') {
+      for (const [machineId, agent] of agentSockets) {
+        // Shared to run agents on, not to show its owner's own chats.
+        if (via.has(agent)) continue
+        const id = nextFolder++
+        folderRequests.set(id, { client: ws, machineId, path: '' })
+        json(agent, { t: 'sessions.list', id })
+      }
+    } else if (msg.t === 'repo.clone') {
+      const { machineId, url, parent } = msg
+      const agent = agentSockets.get(machineId)
+      if (!agent || typeof url !== 'string' || typeof parent !== 'string') return
+      const id = nextFolder++
+      folderRequests.set(id, { client: ws, machineId, path: url })
+      json(agent, { t: 'repo.clone', id, url, parent })
+    } else if (msg.t === 'folder.add') {
+      if (agentSockets.has(msg.machineId) && typeof msg.path === 'string' && msg.path)
+        addFolder(msg.machineId, msg.path)
     } else if (msg.t === 'join') {
       const addresses = Object.values(networkInterfaces())
         .flatMap(list => list ?? [])
@@ -873,7 +945,7 @@ clients.on('connection', ws => {
       const agent = agentSockets.get(msg.machineId)
       if (agent) json(agent, { t: 'term.kill', key: msg.key })
     } else if (msg.t === 'settings') {
-      const { retentionDays, claudeCleanup, network, folders, resumeClaude, model, budgets } = msg.settings
+      const { retentionDays, claudeCleanup, network, folders, resumeClaude, model, budgets, added } = msg.settings
       const days =
         typeof retentionDays === 'number' &&
         Number.isInteger(retentionDays) &&
@@ -890,6 +962,17 @@ clients.on('connection', ws => {
           folders && typeof folders === 'object'
             ? Object.fromEntries(Object.entries(folders).filter(([, f]) => typeof f === 'string' && f))
             : undefined,
+        added:
+          added && typeof added === 'object'
+            ? Object.fromEntries(
+                Object.entries(added)
+                  .filter(([id, l]) => machines.has(id) && Array.isArray(l))
+                  .map(([id, l]) => [
+                    id,
+                    l.filter(f => typeof f === 'string' && f && f.length <= MAX_PATH).slice(0, MAX_ADDED),
+                  ]),
+              )
+            : undefined,
         resumeClaude: resumeClaude !== false,
         model: findModel(model)?.id,
         // Only for providers an API key pays.
@@ -904,11 +987,7 @@ clients.on('connection', ws => {
         listen()
         if (!settings.network) for (const agent of agents.clients) if (remote.has(agent)) agent.terminate()
       }
-      mkdir(path.dirname(SETTINGS), { recursive: true })
-        .then(() => writeFile(SETTINGS, JSON.stringify(settings)))
-        .catch(e => console.error("couldn't save settings:", e))
-      broadcast({ t: 'settings', settings })
-      for (const agent of agentSockets.values()) if (!via.has(agent)) json(agent, { t: 'settings', settings })
+      saveSettings()
       sweeping()
     } else if (msg.t === 'plugin.install') {
       const { machineId, plugin, repo } = msg

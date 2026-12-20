@@ -100,7 +100,7 @@ function milestonesOf(task: TaskState) {
   return items
 }
 
-function ago(at: number) {
+export function ago(at: number) {
   const min = Math.floor((Date.now() - at) / 60_000)
   if (min < 1) return 'now'
   return min < 60 ? `${min}m` : min < 1440 ? `${Math.floor(min / 60)}h` : `${Math.floor(min / 1440)}d`

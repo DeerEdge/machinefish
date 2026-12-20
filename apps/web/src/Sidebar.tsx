@@ -1,10 +1,12 @@
 import type { MachineState, Settings, Task, TaskState, TerminalSession } from '@machinefish/protocol'
 import { FolderGit2, Gauge, ListChecks, Monitor, Search, SquareTerminal, X } from 'lucide-react'
+import { AddFolder } from './AddFolder'
 import { AddMachine, viewOf } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
 import { now, titleOf } from './activity'
 import { hub } from './hub'
 import { NewTask, type Props as StartProps } from './NewTask'
+import { OpenSession } from './OpenSession'
 import { SHORTCUT } from './Search'
 import s from './Sidebar.module.css'
 import { sessionBlock } from './useLayout'
@@ -224,6 +226,9 @@ function MachineTree({
   // Agents a terminal started show under its Claude session, or without one (or once it's gone) at the top.
   const top = (t: TaskState) => !t.parentId || (!sessionKeys.has(t.parentId) && !all.some(p => p.id === t.parentId))
   const repos = Map.groupBy(tasks.filter(top), t => folderKey(t.repo, m.home))
+  // Folders cloned or opened here show before any chat runs in them; another hub's settings aren't this one's.
+  for (const folder of view ? [] : (start.settings.added?.[m.id] ?? []))
+    if (!repos.has(folderKey(folder, m.home))) repos.set(folderKey(folder, m.home), [])
   return (
     <>
       <div className={s.machineRow}>
@@ -254,8 +259,11 @@ function MachineTree({
         ))}
       {[...repos].map(([repo, list]) => (
         <div key={repo}>
-          <div className={cx(s.row, s.project)} title={repo}>
-            <FolderGit2 /> {repo.split('/').pop()}
+          <div className={s.tasks}>
+            <div className={cx(s.row, s.project)} title={repo}>
+              <FolderGit2 /> {repo.split('/').pop()}
+            </div>
+            {m.online && !view && <NewTask className={s.add} machine={m.id} folder={repo} {...start} />}
           </div>
           {list.map(t => (
             <AgentRow
@@ -314,6 +322,9 @@ export function Sidebar({
       <button type="button" className={cx(s.row, s.link)} onClick={onUsage}>
         <Gauge /> Usage & Accounts
       </button>
+      <AddFolder className={cx(s.row, s.link)} machines={machines} settings={settings} clone />
+      <AddFolder className={cx(s.row, s.link)} machines={machines} settings={settings} />
+      <OpenSession className={cx(s.row, s.link)} machines={machines} tasks={tasks} onStart={onStartTask} />
       <div className={s.section}>
         Machines
         <AddMachine className={s.add} settings={settings} />

@@ -1,0 +1,14 @@
+/* Laid out as Search's results, but plain buttons in the tab order, so they light up on hover and focus. */
+.sessions {
+  margin: 0;
+  list-style: none;
+}
+
+.sessions button {
+  width: 100%;
+}
+
+.sessions button:is(:hover, :focus-visible) {
+  background: var(--hover);
+  outline: none;
+}
