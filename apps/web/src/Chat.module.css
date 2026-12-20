@@ -58,6 +58,13 @@
   cursor: pointer;
 }
 
+.web {
+  display: block;
+  max-width: 100%;
+  max-height: calc(var(--thumb) * 3);
+  border-radius: var(--radius-md);
+}
+
 .image img {
   display: block;
   width: var(--thumb);

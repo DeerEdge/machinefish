@@ -9,8 +9,11 @@ import {
 } from '@machinefish/protocol'
 import { ArrowUp, GitFork, Mic, Pencil, Square, X } from 'lucide-react'
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import Markdown, { type Components } from 'react-markdown'
+import Markdown, { type Components, type Options } from 'react-markdown'
+import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
+import remarkMath from 'remark-math'
+import 'katex/dist/katex.min.css'
 import {
   type Content,
   contentOf,
@@ -54,13 +57,31 @@ const WEB = new Set(['WebSearch', 'WebFetch'])
 const TODOS = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'])
 const OUTPUT_LINES = 20
 
-// Agent output is untrusted: react-markdown never renders raw HTML, links open outside the app, and images of a URL
-// become links so a reply can't make the app fetch one on its own; an image's path is asked of the task's machine.
-const GFM = [remarkGfm]
+// Agent output is untrusted: react-markdown never renders raw HTML and links open outside the app. Images on the web
+// load without saying where from (agents can fetch any URL anyway), other URLs stay links, and an image's path is
+// asked of the task's machine.
+const GFM: Options['remarkPlugins'] = [remarkGfm, [remarkMath, { singleDollarTextMath: false }]]
+const MATH = [rehypeKatex]
+// Prices ("$5 and $10") aren't math: as in pandoc, inline $…$ has no space just inside either dollar and no digit
+// after it. Those become $$…$$, which remark-math reads as inline math, and other single dollars stay text; code is
+// left alone.
+const INLINE_MATH = /(?<![\\$\w])\$(?![\s$])((?:\\.|[^$\\\n])+?)(?<![\s\\])\$(?![\d$])/g
+const math = (text: string) =>
+  text
+    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/)
+    .map((part, i) =>
+      // A line of its own $$…$$ is display math, which remark-math wants with $$ on lines of their own.
+      i % 2
+        ? part
+        : part.replace(/^[ \t]*\$\$([^\n]+?)\$\$[ \t]*$/gm, '$$$$\n$1\n$$$$').replace(INLINE_MATH, '$$$$$1$$$$'),
+    )
+    .join('')
 const MARKDOWN: Components = {
   a: ({ node: _, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
   img: ({ src, alt }) =>
-    /^([a-z][\w+.-]*:|\/\/)/i.test(String(src)) ? (
+    /^https:\/\//i.test(String(src)) ? (
+      <img className={s.web} src={String(src)} alt={alt} title={alt} referrerPolicy="no-referrer" loading="lazy" />
+    ) : /^([a-z][\w+.-]*:|\/\/)/i.test(String(src)) ? (
       <a href={String(src)} target="_blank" rel="noreferrer">
         {alt || String(src)}
       </a>
@@ -276,8 +297,8 @@ function ToolStep({ tool, running }: { tool: Tool; running: boolean }) {
       {result &&
         (WEB.has(block.name ?? '') && !result.error ? (
           <div className={s.text}>
-            <Markdown remarkPlugins={GFM} components={MARKDOWN}>
-              {markdownLinks(result.text)}
+            <Markdown remarkPlugins={GFM} rehypePlugins={MATH} components={MARKDOWN}>
+              {math(markdownLinks(result.text))}
             </Markdown>
           </div>
         ) : (
@@ -368,8 +389,8 @@ function Rows({ rows, running, task }: { rows: Row[]; running: boolean; task?: T
       <Prompt key={r.key} task={task} text={r.text} />
     ) : r.kind === 'text' ? (
       <div key={r.key} className={s.text}>
-        <Markdown remarkPlugins={GFM} components={MARKDOWN}>
-          {r.text}
+        <Markdown remarkPlugins={GFM} rehypePlugins={MATH} components={MARKDOWN}>
+          {math(r.text)}
         </Markdown>
       </div>
     ) : r.kind === 'images' ? (
