@@ -51,6 +51,9 @@
   --search-height: 400px; /* its results, before they scroll */
   --search-top: 12vh;
   --rule: 2px;
+  /* The least a resized column or block keeps, so none can be dragged away to nothing. */
+  --column-min: 200px;
+  --block-min: 80px;
   --menu-height: 70vh;
   --menu-hint-width: 320px; /* why a model can't be picked */
 
@@ -75,6 +78,7 @@
   --warning: #c98a12;
   --success: #2e9a57;
   --pixel: rgb(40 40 70 / 0.16);
+  --drop: color-mix(in srgb, var(--info) 24%, transparent); /* where a dragged block will land */
   color-scheme: light;
 }
 

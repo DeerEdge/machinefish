@@ -15,13 +15,18 @@ export type Block = {
   session?: string
   worker?: string
   title?: string
+  size?: number
 }
-type Column = { id: string; blocks: Block[] }
+/** `size`, a column's or a block's: its share of the width, or of its column's height, as a weight against its
+ * neighbours'. Unset is 1, so layouts saved before resizing, and blocks just opened, split evenly. */
+type Column = { id: string; blocks: Block[]; size?: number }
+/** Where a block dropped on another goes: above or below it, or into a new column left or right of its column. */
+export type Side = 'top' | 'bottom' | 'left' | 'right'
 
 /** The block showing a terminal session's chat, or a worker's. */
 export const sessionBlock = (key: string, worker?: string) => `${key}/${worker ?? 'chat'}`
 
-const MAX_COLUMNS = 3
+export const MAX_COLUMNS = 3
 
 // A reloaded block reattaches to its shell by key, so it mustn't carry a command to run again.
 const withoutCommands = (key: string, value: unknown) => (key === 'command' ? undefined : value)
@@ -117,7 +122,44 @@ export function useLayout(chatOf: (block: Pick<Block, 'kind' | 'target' | 'sessi
   const setFocused = (id: string) => update(view => (view.focused === id ? view : { ...view, focused: id }))
   const toggleMaximized = (id: string) => update(view => ({ ...view, maximized: view.maximized === id ? '' : id }))
 
+  /** Moves block `id` to `side` of block `to`; the two (or the new column and `to`'s) split the room `to` had. */
+  const move = (id: string, to: string, side: Side) =>
+    update(view => {
+      const block = view.columns.flatMap(c => c.blocks).find(b => b.id === id)
+      const columns = view.columns.map(c => ({ ...c, blocks: c.blocks.filter(b => b.id !== id) }))
+      const at = columns.findIndex(c => c.blocks.some(b => b.id === to))
+      if (!block || id === to || at < 0) return view
+      const column = columns[at]
+      if (side === 'left' || side === 'right') {
+        const size = (column.size ?? 1) / 2
+        const added = { id: crypto.randomUUID(), blocks: [{ ...block, size: undefined }], size }
+        columns.splice(at, 1, ...(side === 'left' ? [added, { ...column, size }] : [{ ...column, size }, added]))
+      } else {
+        const blocks = column.blocks.flatMap(b => {
+          if (b.id !== to) return [b]
+          const size = (b.size ?? 1) / 2
+          const pair = [
+            { ...b, size },
+            { ...block, size },
+          ]
+          return side === 'top' ? pair.reverse() : pair
+        })
+        columns[at] = { ...column, blocks }
+      }
+      return { ...view, columns: columns.filter(c => c.blocks.length) }
+    })
+  /** Sets the sizes of columns and blocks, by id. */
+  const resize = (sizes: Record<string, number>) =>
+    update(view => ({
+      ...view,
+      columns: view.columns.map(c => ({
+        ...c,
+        size: sizes[c.id] ?? c.size,
+        blocks: c.blocks.map(b => ({ ...b, size: sizes[b.id] ?? b.size })),
+      })),
+    }))
+
   const blocks = Object.values(state.views).flatMap(v => v.columns.flatMap(c => c.blocks))
 
-  return { columns, focused, setFocused, maximized, toggleMaximized, open, close, blocks }
+  return { columns, focused, setFocused, maximized, toggleMaximized, open, close, move, resize, blocks }
 }

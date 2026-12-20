@@ -1,25 +1,45 @@
 .grid {
   display: flex;
-  gap: var(--space-2);
   min-width: 0;
   min-height: 0;
 }
 
 .column {
   display: flex;
-  flex: 1;
+  flex: var(--grow);
   flex-direction: column;
-  gap: var(--space-2);
   min-width: 0;
 }
 
-.maximized :is(.column, .block):not(.max) {
+.maximized :is(.column, .block, .resizer):not(.max) {
   display: none;
 }
 
+/* The gap between columns or stacked blocks, which resizes them. */
+.resizer {
+  flex: none;
+  height: var(--space-2);
+  margin: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.resizer.vertical {
+  width: var(--space-2);
+  height: auto;
+  cursor: col-resize;
+}
+
+.resizer:is(:hover, :focus-visible) {
+  background: var(--hover);
+}
+
 .block {
+  position: relative;
   display: flex;
-  flex: 1;
+  flex: var(--grow);
   flex-direction: column;
   min-height: 0;
   border-radius: var(--radius-lg);
@@ -32,11 +52,37 @@
   outline-color: var(--info);
 }
 
+.block[data-drop]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--drop);
+  pointer-events: none;
+}
+
+.block[data-drop="top"]::after {
+  bottom: 50%;
+}
+
+.block[data-drop="bottom"]::after {
+  top: 50%;
+}
+
+/* The outer quarters, as EDGE in Blocks.tsx. */
+.block[data-drop="left"]::after {
+  right: 75%;
+}
+
+.block[data-drop="right"]::after {
+  left: 75%;
+}
+
 .header {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
+  cursor: grab;
   color: var(--muted);
   font-size: var(--text-sm);
 }
