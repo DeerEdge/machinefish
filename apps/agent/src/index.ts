@@ -1262,7 +1262,8 @@ async function readMcp(): Promise<McpServer[]> {
   const servers = claude.split('\n').flatMap((line): McpServer[] => {
     const [, name, target, state] = /^(.+?): (.*) - (.+)$/.exec(line) ?? []
     if (!name) return []
-    const url = /^(https?:\/\/\S+) \((?:HTTP|SSE)\)$/.exec(target)?.[1]
+    // claude.ai connectors list their URL without a transport.
+    const url = /^(https?:\/\/\S+)(?: \((?:HTTP|SSE)\))?$/.exec(target)?.[1]
     return [{ cli: 'claude', name, url, status: states.find(([re]) => re.test(state))?.[1] ?? 'unchecked' }]
   })
   const auth: Record<string, McpServer['status']> = {
