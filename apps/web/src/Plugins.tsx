@@ -279,10 +279,13 @@ export function Plugins({ machines, onRun }: { machines: MachineState[]; onRun: 
                     </span>
                     <span className={s.name}>
                       <span className={tone}>{label}</span>
-                      {c.status === 'needs-auth' && c.url && (
+                      {/* Claude Code calls a server that works without an account (as Parallel's does) connected
+                          whether or not it's signed in, so it can sign in for what needs one. */}
+                      {c.url && (c.status === 'needs-auth' || (c.cli === 'claude' && c.status === 'connected')) && (
                         <button
                           type="button"
-                          title={`Runs ${c.cli} mcp login ${c.name} on ${c.machine.id}, which opens a browser there`}
+                          className={c.status === 'connected' ? s.muted : undefined}
+                          title={`Runs ${c.cli} mcp login ${c.name} on ${c.machine.id}, which opens a browser there${c.status === 'connected' ? ', for what needs an account' : ''}`}
                           disabled={!c.machine.online}
                           onClick={() => onRun(c.machine.id, `${c.cli} mcp login ${c.name}`)}
                         >
