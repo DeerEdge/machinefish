@@ -45,25 +45,37 @@ export function viewOf(key: string) {
   return `?${query}`
 }
 
-/** Access codes: this hub makes them for other computers, and joins the hubs whose codes it's given. */
-function Pairing() {
-  const [code, setCode] = useState<{ code: string; expires: number }>()
+/** The computers paired with this hub, and the hubs it joined. */
+export function usePeers() {
   const [lists, setLists] = useState<{ peers: Peer[]; networks: Peer[] }>({ peers: [], networks: [] })
-  const [entered, setEntered] = useState('')
-  const [permission, setPermission] = useState<Permission>('read')
-  const [joining, setJoining] = useState<{ error?: string; busy?: true }>({})
   useEffect(() => {
     const off = hub.on(msg => {
       if (msg.t === 'peers') setLists(msg)
-      else if (msg.t === 'code') setCode(msg)
-      else if (msg.t === 'network.join') {
-        setJoining({ error: msg.error })
-        if (!msg.error) setEntered('')
-      }
     })
     hub.send({ t: 'peers' })
     return off
   }, [])
+  return lists
+}
+
+/** Access codes: this hub makes them for other computers, and joins the hubs whose codes it's given. */
+function Pairing() {
+  const [code, setCode] = useState<{ code: string; expires: number }>()
+  const lists = usePeers()
+  const [entered, setEntered] = useState('')
+  const [permission, setPermission] = useState<Permission>('read')
+  const [joining, setJoining] = useState<{ error?: string; busy?: true }>({})
+  useEffect(
+    () =>
+      hub.on(msg => {
+        if (msg.t === 'code') setCode(msg)
+        else if (msg.t === 'network.join') {
+          setJoining({ error: msg.error })
+          if (!msg.error) setEntered('')
+        }
+      }),
+    [],
+  )
   const until = code && new Date(code.expires).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 
   return (

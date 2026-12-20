@@ -1,4 +1,4 @@
-import { History, Plus, SquareTerminal, SunMoon } from 'lucide-react'
+import { Globe, History, Plus, SquareTerminal, SunMoon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import s from './App.module.css'
 import { firstLine, titleOf } from './activity'
@@ -65,6 +65,11 @@ export function App() {
   const terminalOn = machines.find(m => m.online && m.id === near) ?? machines.find(m => m.online)
   const openTerminal = (id: string, options?: Parameters<typeof layout.open>[2]) => {
     layout.open('terminal', id, options)
+    setView('Workspace')
+  }
+  // One block per machine, focused if it's open.
+  const openMachine = (id: string) => {
+    layout.open('machine', id, { id: `machine/${id}` })
     setView('Workspace')
   }
   const openSession = (machineId: string, key: string, worker?: string) => {
@@ -153,6 +158,20 @@ export function App() {
             Read only · back to this computer
           </a>
         )}
+        {!network && window.machinefish && (
+          <button
+            type="button"
+            aria-label="New browser"
+            title="New browser"
+            onClick={() => {
+              layout.open('browser', '')
+              setView('Workspace')
+            }}
+          >
+            <Globe />
+            <Plus />
+          </button>
+        )}
         {!network && (
           <button
             type="button"
@@ -206,7 +225,7 @@ export function App() {
             layout.open('task', id)
             setView('Workspace')
           }}
-          onOpenTerminal={openTerminal}
+          onOpenMachine={openMachine}
           onOpenSession={openSession}
           onSearch={() => setSearching(true)}
           onShowTasks={() => setView('Tasks')}
@@ -217,7 +236,7 @@ export function App() {
       <main className={s.main}>
         {view === 'Workspace' ? (
           layout.columns.length ? (
-            <Blocks layout={layout} tasks={tasks} machines={machines} onStart={startingTask} />
+            <Blocks layout={layout} tasks={tasks} machines={machines} settings={settings} onStart={startingTask} />
           ) : (
             !network && (
               <StartTask

@@ -2,13 +2,13 @@ import type { AccountCommand } from '@machinefish/protocol'
 import { useEffect, useState } from 'react'
 import { network } from './hub'
 
-/** `target`: a task's id, or the machine's id for the rest. `command`: a terminal that runs a sign-in or sign-out
- * instead of a shell. `cwd`: where a terminal's shell starts. `session`: the terminal key of the Claude session a
- * session block shows as a chat, or, with `worker`, one of its subagents or background commands, titled `title` once
- * that's no longer listed. */
+/** `target`: a task's id, or the machine's id for the rest ('' for a browser). `command`: a terminal that runs a sign-in
+ * or sign-out instead of a shell. `cwd`: where a terminal's shell starts. `session`: the terminal key of the Claude
+ * session a session block shows as a chat, or, with `worker`, one of its subagents or background commands, titled
+ * `title` once that's no longer listed, as a browser block is by its page's. `url`: the page a browser block shows. */
 export type Block = {
   id: string
-  kind: 'terminal' | 'task' | 'session'
+  kind: 'terminal' | 'task' | 'session' | 'machine' | 'browser'
   target: string
   command?: AccountCommand
   cwd?: string
@@ -16,6 +16,7 @@ export type Block = {
   worker?: string
   title?: string
   size?: number
+  url?: string
 }
 /** `size`, a column's or a block's: its share of the width, or of its column's height, as a weight against its
  * neighbours'. Unset is 1, so layouts saved before resizing, and blocks just opened, split evenly. */
@@ -78,6 +79,7 @@ export function useLayout(chatOf: (block: Pick<Block, 'kind' | 'target' | 'sessi
       session,
       worker,
       title,
+      url,
       chat,
     }: Partial<Omit<Block, 'kind' | 'target'>> & { chat?: string } = {},
   ) {
@@ -90,7 +92,7 @@ export function useLayout(chatOf: (block: Pick<Block, 'kind' | 'target' | 'sessi
           .flatMap(c => c.blocks)
           .find(b => (id ? b.id === id : kind === 'task' && b.kind === kind && b.target === target))
         if (existing) return { ...view, focused: existing.id, maximized: '' }
-        const block = { id: id ?? crypto.randomUUID(), kind, target, command, cwd, session, worker, title }
+        const block = { id: id ?? crypto.randomUUID(), kind, target, command, cwd, session, worker, title, url }
         const cs = view.columns
         const shortest = cs.reduce((a, b) => (b.blocks.length < a.blocks.length ? b : a), cs[0])
         return {
@@ -117,6 +119,20 @@ export function useLayout(chatOf: (block: Pick<Block, 'kind' | 'target' | 'sessi
         if (columns.length || chat === s.current)
           views[chat] = { ...view, columns, maximized: view.maximized === id ? '' : view.maximized }
       }
+      return { ...s, views }
+    })
+  /** Changes a block in every view, such as the page a browser block shows, so it's restored with the layout. */
+  const edit = (id: string, fields: Partial<Block>) =>
+    setState(s => {
+      const views: Record<string, View> = {}
+      for (const [chat, view] of Object.entries(s.views))
+        views[chat] = {
+          ...view,
+          columns: view.columns.map(c => ({
+            ...c,
+            blocks: c.blocks.map(b => (b.id === id ? { ...b, ...fields } : b)),
+          })),
+        }
       return { ...s, views }
     })
   const setFocused = (id: string) => update(view => (view.focused === id ? view : { ...view, focused: id }))
@@ -161,5 +177,5 @@ export function useLayout(chatOf: (block: Pick<Block, 'kind' | 'target' | 'sessi
 
   const blocks = Object.values(state.views).flatMap(v => v.columns.flatMap(c => c.blocks))
 
-  return { columns, focused, setFocused, maximized, toggleMaximized, open, close, move, resize, blocks }
+  return { columns, focused, setFocused, maximized, toggleMaximized, open, close, move, resize, edit, blocks }
 }

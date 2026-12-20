@@ -436,6 +436,12 @@ const local = (req: IncomingMessage) =>
 const remote = new WeakSet<WebSocket>()
 // Agents and views of computers paired over the DHT, by the computer's key.
 const via = new WeakMap<WebSocket, string>()
+// A paired computer's view isn't told how machines reach this hub, nor which computers share with it.
+const shown = (ws: WebSocket, machine: MachineState) =>
+  via.has(ws) ? { ...machine, remote: undefined, peer: undefined } : machine
+const broadcastMachine = (machine: MachineState) => {
+  for (const ws of clients.clients) json(ws, { t: 'machine', machine: shown(ws, machine) })
+}
 // What a paired computer's view may ask for: what it can see, never a change, a terminal, a sign-in or the token.
 const READ_ONLY = new Set(['image', 'session.watch', 'session.unwatch', 'search'])
 const NAME_TAKEN = 4009
@@ -591,7 +597,17 @@ agents.on('connection', ws => {
       if (key ? !claim(key, id, known) : named(id)) return ws.close(NAME_TAKEN)
       const prev = machines.get(msg.machine.id)
       // History and the last sample outlive a reconnect, so charts don't restart from empty.
-      machine = { cpu: [], mem: [], netRx: [], netTx: [], ...prev, ...msg.machine, online: true }
+      machine = {
+        cpu: [],
+        mem: [],
+        netRx: [],
+        netTx: [],
+        ...prev,
+        ...msg.machine,
+        online: true,
+        remote: remote.has(ws) || undefined,
+        peer: key,
+      }
       machines.set(machine.id, machine)
       agentSockets.set(machine.id, ws)
       seen[machine.id] = Date.now()
@@ -720,7 +736,7 @@ agents.on('connection', ws => {
       machine.netTx = push(machine.netTx, stats.netTx)
       machine.stats = stats
     }
-    if (machine) broadcast({ t: 'machine', machine })
+    if (machine) broadcastMachine(machine)
   }
   ws.on('close', () => {
     endStreams(s => s.agent === ws, 'client')
@@ -733,14 +749,14 @@ agents.on('connection', ws => {
     seen[machine.id] = Date.now()
     saveSeen()
     machine.online = false
-    broadcast({ t: 'machine', machine })
+    broadcastMachine(machine)
   })
 })
 
 clients.on('connection', ws => {
   json(ws, {
     t: 'snapshot',
-    machines: [...machines.values()],
+    machines: [...machines.values()].map(m => shown(ws, m)),
     tasks: [...tasks.values()],
     requests: requests(),
     settings,

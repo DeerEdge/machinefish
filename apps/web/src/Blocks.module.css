@@ -105,6 +105,10 @@
   font: var(--text-xs) var(--font-mono);
 }
 
+.host:empty {
+  padding: 0;
+}
+
 .header button {
   padding: var(--space-1);
   background: none;
