@@ -20,8 +20,10 @@ declare global {
       focus(): Promise<void>
       /** This app's version. */
       version(): Promise<string>
-      /** The newer release, if any (packaged app only). */
-      checkUpdate(): Promise<{ version: string; current: string; page: string; staged?: boolean } | undefined>
+      /** The newer release, if any (packaged app only); `force` asks GitHub now, and fails when it can't. */
+      checkUpdate(
+        force?: boolean,
+      ): Promise<{ version: string; current: string; page: string; staged?: boolean } | undefined>
       /** Downloads it next to the app, which restarts into it once idle (macOS); elsewhere opens the release page. */
       installUpdate(): Promise<void>
       /** Download progress of an update being installed, 0–100; returns an unsubscribe. */

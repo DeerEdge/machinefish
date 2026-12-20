@@ -4,7 +4,7 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron')
 contextBridge.exposeInMainWorld('machinefish', {
   browsers: () => ipcRenderer.invoke('browsers'),
   openIn: (url, browser) => ipcRenderer.invoke('open-in', url, browser),
-  checkUpdate: () => ipcRenderer.invoke('update.check'),
+  checkUpdate: force => ipcRenderer.invoke('update.check', force),
   installUpdate: () => ipcRenderer.invoke('update.install'),
   onUpdateProgress: listener => {
     const forward = (_e, percent) => listener(percent)

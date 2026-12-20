@@ -2,6 +2,7 @@ import { DEFAULT_FOLDER, type MachineState, type Settings as SettingsType } from
 import { useEffect, useState } from 'react'
 import s from './Dialog.module.css'
 import { hub } from './hub'
+import { FOUND } from './UpdateNotice'
 
 /** Whether this browser or app shows system notifications for chats (on unless turned off): its own setting, not the
  * hub's, since each needs its own permission. */
@@ -18,6 +19,17 @@ export function Settings({ settings, machines }: { settings: SettingsType; machi
   useEffect(() => {
     window.machinefish?.version().then(setVersion)
   }, [])
+  const [checking, setChecking] = useState('')
+  async function checkUpdates() {
+    setChecking('Checking…')
+    try {
+      const update = await window.machinefish?.checkUpdate(true)
+      setChecking(update ? `${update.version} is available` : "You're up to date")
+      if (update) window.dispatchEvent(new Event(FOUND))
+    } catch {
+      setChecking("Couldn't reach GitHub")
+    }
+  }
   function save(form: FormData) {
     localStorage.setItem('notify', form.get('notify') ? 'on' : 'off')
     // A browser asks once; the desktop app allows them.
@@ -83,8 +95,16 @@ export function Settings({ settings, machines }: { settings: SettingsType; machi
             <input name={`folder:${m.id}`} defaultValue={settings.folders?.[m.id]} placeholder={DEFAULT_FOLDER} />
           </label>
         ))}
-        {version && <p className={s.muted}>machinefish {version}</p>}
         <footer>
+          {version && (
+            <div className={s.choices}>
+              <span className={s.muted}>machinefish {version}</span>
+              <button type="button" disabled={checking === 'Checking…'} onClick={checkUpdates}>
+                Check for updates
+              </button>
+              <span className={s.muted}>{checking}</span>
+            </div>
+          )}
           <button type="submit" className={s.primary}>
             Save
           </button>
