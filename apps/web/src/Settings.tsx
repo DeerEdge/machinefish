@@ -2,7 +2,7 @@ import { DEFAULT_FOLDER, type MachineState, type Settings as SettingsType } from
 import { useEffect, useState } from 'react'
 import s from './Dialog.module.css'
 import { hub } from './hub'
-import { FOUND } from './UpdateNotice'
+import { checkUpdate, installUpdate, restartLater, running, useUpdate } from './UpdateNotice'
 
 /** Whether this browser or app shows system notifications for chats (on unless turned off): its own setting, not the
  * hub's, since each needs its own permission. */
@@ -19,16 +19,14 @@ export function Settings({ settings, machines }: { settings: SettingsType; machi
   useEffect(() => {
     window.machinefish?.version().then(setVersion)
   }, [])
+  const { update, progress, busy, waiting } = useUpdate()
   const [checking, setChecking] = useState('')
   async function checkUpdates() {
     setChecking('Checking…')
-    try {
-      const update = await window.machinefish?.checkUpdate(true)
-      setChecking(update ? `${update.version} is available` : "You're up to date")
-      if (update) window.dispatchEvent(new Event(FOUND))
-    } catch {
-      setChecking("Couldn't reach GitHub")
-    }
+    await checkUpdate(true).then(
+      () => setChecking("You're up to date"),
+      () => setChecking("Couldn't reach GitHub"),
+    )
   }
   function save(form: FormData) {
     localStorage.setItem('notify', form.get('notify') ? 'on' : 'off')
@@ -99,10 +97,41 @@ export function Settings({ settings, machines }: { settings: SettingsType; machi
           {version && (
             <div className={s.choices}>
               <span className={s.muted}>machinefish {version}</span>
-              <button type="button" disabled={checking === 'Checking…'} onClick={checkUpdates}>
-                Check for updates
-              </button>
-              <span className={s.muted}>{checking}</span>
+              {update?.staged ? (
+                waiting ? (
+                  <span className={s.muted}>Restarts into {update.version} once nothing is running</span>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className={`${s.slim} ${busy && running(busy) ? s.alert : ''}`}
+                      onClick={() => window.machinefish?.restartUpdate()}
+                    >
+                      Restart now
+                    </button>
+                    <button type="button" className={`${s.slim} ${s.primary}`} onClick={restartLater}>
+                      Restart when idle
+                    </button>
+                  </>
+                )
+              ) : typeof progress === 'number' ? (
+                <>
+                  <progress className={s.meter} max={100} value={progress} aria-label="Update download" />
+                  <span className={s.muted}>{progress < 100 ? `${progress}%` : 'Unpacking…'}</span>
+                </>
+              ) : update ? (
+                <button type="button" className={`${s.slim} ${s.primary}`} onClick={installUpdate}>
+                  Update to {update.version}
+                </button>
+              ) : (
+                <>
+                  <button type="button" className={s.slim} disabled={checking === 'Checking…'} onClick={checkUpdates}>
+                    Check for updates
+                  </button>
+                  <span className={s.muted}>{checking}</span>
+                </>
+              )}
+              {typeof progress === 'object' && <span className={s.error}>{progress.error}</span>}
             </div>
           )}
           <button type="submit" className={s.primary}>
