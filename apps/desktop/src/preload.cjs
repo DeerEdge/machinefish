@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('machinefish', {
   pathForFile: file => webUtils.getPathForFile(file),
   pickFolder: machine => ipcRenderer.invoke('folder.pick', machine),
   focus: () => ipcRenderer.invoke('focus'),
+  version: () => ipcRenderer.invoke('version'),
   ...(process.platform === 'darwin' && {
     dictate: () => ipcRenderer.invoke('dictate'),
     dictationSettings: () => ipcRenderer.invoke('dictation.settings'),
