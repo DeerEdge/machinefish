@@ -85,6 +85,7 @@ function BlockView({
   const isMax = layout.maximized === block.id
   const header = useRef<HTMLElement>(null)
   const title = useId()
+  const pages = block.tabs ?? [block.url ?? '']
   return (
     // Named by its title, so each block is a region of its own to assistive tech.
     <section
@@ -148,7 +149,7 @@ function BlockView({
                   : ((task && titleOf(task)) ?? 'Task')}
         </span>
         <span className={s.host}>
-          {block.kind === 'browser' ? URL.parse(block.url ?? '')?.host : (task?.machineId ?? block.target)}
+          {block.kind === 'browser' ? URL.parse(pages[block.tab ?? 0] ?? '')?.host : (task?.machineId ?? block.target)}
         </span>
         <button
           type="button"
@@ -183,7 +184,9 @@ function BlockView({
           )
         ) : block.kind === 'browser' ? (
           <Browser
-            url={block.url}
+            tabs={pages}
+            tab={block.tab ?? 0}
+            title={block.title}
             focus={layout.focused === block.id}
             onChange={fields => layout.edit(block.id, fields)}
             onFocus={() => layout.setFocused(block.id)}

@@ -1,7 +1,46 @@
 .browser {
   display: grid;
-  grid-template-rows: auto 1fr;
+  grid-template-rows: auto auto 1fr;
   min-height: 0;
+}
+
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-3) var(--space-1);
+  overflow-x: auto;
+}
+
+/* Tabs share the strip, each up to a width, so many still fit before it scrolls. */
+.tab {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: var(--browser-tab-width);
+  border-radius: var(--radius-sm);
+}
+
+.tab:has([aria-current="true"]) {
+  background: var(--hover);
+}
+
+.tabs button {
+  padding: var(--space-1);
+  background: none;
+  color: var(--muted);
+}
+
+.tabs :is(button:hover, button:focus-visible, [aria-current="true"]) {
+  color: var(--text);
+}
+
+.tabs .name {
+  overflow: hidden;
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .bar {
@@ -34,9 +73,14 @@
   font-size: var(--text-sm);
 }
 
-/* The page, and the cover over it while a block is dragged, share the cell; the cover comes later, so on top. */
+/* The pages, and the cover over them while a block is dragged, share the cell; the cover comes later, so on top. */
 .page {
-  grid-area: 2 / 1;
+  grid-area: 3 / 1;
   width: 100%;
   height: 100%;
+}
+
+/* Not display: none, which Electron's docs warn breaks a <webview>'s own layout. */
+.hidden {
+  visibility: hidden;
 }

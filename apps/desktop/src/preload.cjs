@@ -17,6 +17,16 @@ contextBridge.exposeInMainWorld('machinefish', {
     ipcRenderer.on('update.busy', forward)
     return () => ipcRenderer.off('update.busy', forward)
   },
+  onBrowserOpen: listener => {
+    const forward = (_e, page, url, background) => listener(page, url, background)
+    ipcRenderer.on('browser.open', forward)
+    return () => ipcRenderer.off('browser.open', forward)
+  },
+  onBrowserKey: listener => {
+    const forward = (_e, page, key) => listener(page, key)
+    ipcRenderer.on('browser.key', forward)
+    return () => ipcRenderer.off('browser.key', forward)
+  },
   pathForFile: file => webUtils.getPathForFile(file),
   pickFolder: machine => ipcRenderer.invoke('folder.pick', machine),
   focus: () => ipcRenderer.invoke('focus'),

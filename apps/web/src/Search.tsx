@@ -7,7 +7,7 @@ import { hub } from './hub'
 import s from './Search.module.css'
 
 /** Cmd+K on a Mac, Ctrl+K elsewhere. */
-const MAC = /Mac|iPhone|iPad/.test(navigator.userAgent)
+export const MAC = /Mac|iPhone|iPad/.test(navigator.userAgent)
 export const SHORTCUT = MAC ? '⌘K' : 'Ctrl K'
 const MAX_RESULTS = 50
 
