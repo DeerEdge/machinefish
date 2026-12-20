@@ -40,15 +40,23 @@ const CODEX_HOME = process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex')
 
 /** Claude Code reads CLAUDE.md and Codex AGENTS.md, neither the other's: a repository with only one gives its
  * instructions to the other CLI too, with the run rather than as a file written into the repository. */
-function sharedInstructions(cli: Cli, { id }: Task) {
+function sharedInstructions(cli: Cli, { id, repo, session }: Task) {
   const [own, other] =
     cli === 'claude' ? [['CLAUDE.md', '.claude/CLAUDE.md'], 'AGENTS.md'] : [['AGENTS.md'], 'CLAUDE.md']
   const dir = path.join(MACHINEFISH, 'worktrees', id)
-  if (own.some(f => existsSync(path.join(dir, f)))) return
+  // An imported session's transcript names the folder it began in throughout: the user's own checkout, which its
+  // runs must leave alone. Said on every run, as neither CLI keeps instructions in the session.
+  const moved =
+    session &&
+    `This conversation began in ${repo.replace(/^~(?=$|\/)/, os.homedir())}. It now continues in ${dir}, a git \
+worktree of the same repository on its own branch: a file the conversation names there is the same file here. Read \
+and change files only here, never in the folder it began in.`
+  if (own.some(f => existsSync(path.join(dir, f)))) return moved
   try {
-    return `The repository's ${other}, its instructions for you:\n\n${readFileSync(path.join(dir, other), 'utf8')}`
+    const theirs = `The repository's ${other}, its instructions for you:\n\n${readFileSync(path.join(dir, other), 'utf8')}`
+    return moved ? `${moved}\n\n${theirs}` : theirs
   } catch {
-    return // neither file
+    return moved // neither file
   }
 }
 

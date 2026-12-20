@@ -3,12 +3,21 @@ import { createReadStream } from 'node:fs'
 import { open, readdir, readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
-import { type Goal, nextGoals, type TaskEvent, type TerminalSession } from '@machinefish/protocol'
+import {
+  type Cli,
+  type Goal,
+  nextGoals,
+  type PastSession,
+  type TaskEvent,
+  type TerminalSession,
+} from '@machinefish/protocol'
 
 // Claude Code's own records of its running sessions, subagents and background commands. They're undocumented, so
-// anything unexpected is skipped. Names, descriptions, goals and statuses only, but for `follow`, whose chats show a
-// session's messages to the user it is theirs.
+// anything unexpected is skipped. Names, descriptions, goals and statuses only, but for `follow` and an imported
+// session's `pastEvents`, whose chats show a session's messages to the user it is theirs, and `pastSessions`, which
+// lists past sessions by title or first prompt for that user to pick from.
 const CLAUDE = process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude')
 const MAX_WORKERS = 12
 const MAX_TEXT = 120
@@ -23,7 +32,7 @@ const json = (file: string) =>
     .then(JSON.parse)
     .catch(() => undefined)
 
-const projectOf = (cwd: string) => path.join(CLAUDE, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
+export const projectOf = (cwd: string) => path.join(CLAUDE, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
 
 async function subagents(dir: string): Promise<Worker[]> {
   const metas = (await readdir(dir).catch(() => [])).filter(n => n.endsWith('.meta.json'))
@@ -241,4 +250,153 @@ export function follow({ file, job }: { file: string; job?: boolean }, send: (ev
     clearTimeout(timer)
     timer = undefined
   }
+}
+
+const CODEX = process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex')
+const MAX_PAST = 200
+const TITLE_TAIL = 64 << 10
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+/** The first line of a transcript's first megabyte that `pick` makes something of, read no further than that. */
+async function firstOf<T>(file: string, pick: (e: Record<string, unknown>, line: string) => T | undefined) {
+  const input = createReadStream(file, { end: TAIL })
+  try {
+    for await (const line of createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY }))
+      try {
+        const found = pick(JSON.parse(line), line)
+        if (found !== undefined) return found
+      } catch {} // not the shape expected
+  } finally {
+    input.destroy()
+  }
+}
+
+/** A Codex user message's text, leaving out the context Codex adds as messages of the user's (`<environment_context>`,
+ * …). */
+function codexPrompt(e: Record<string, unknown>) {
+  const p = e.payload as { type?: string; role?: string; content?: { type: string; text?: string }[] } | undefined
+  if (e.type !== 'response_item' || p?.type !== 'message' || p.role !== 'user') return
+  return p.content?.find(c => c.type === 'input_text' && c.text && !c.text.startsWith('<'))?.text
+}
+
+/** What the picker shows of a transcript: its folder and first prompt from its start; a Claude session's own title
+ * (one the user gave it, else its generated one) from its end, where Claude Code keeps appending it. */
+async function describe(cli: Cli, file: string, at: number): Promise<PastSession | undefined> {
+  if (cli === 'codex') {
+    let meta: { id?: unknown; cwd?: unknown } | undefined
+    const prompt = await firstOf(file, e => {
+      if (e.type === 'session_meta') meta = e.payload as typeof meta
+      return codexPrompt(e)
+    })
+    const { id, cwd } = meta ?? {}
+    if (prompt && typeof id === 'string' && typeof cwd === 'string') return { cli, id, cwd, title: text(prompt), at }
+    return
+  }
+  const first = await firstOf(file, (e, line) => {
+    const event = e.type === 'user' && typeof e.cwd === 'string' && chatEvent(line)
+    return event && event.type === 'prompt' ? { cwd: e.cwd as string, prompt: String(event.text) } : undefined
+  })
+  if (!first) return
+  const { size } = await stat(file)
+  const tail = (await bytes(file, Math.max(0, size - TITLE_TAIL), size)).toString().split('\n')
+  const titled = (type: string) => tail.findLast(l => l.startsWith(`{"type":"${type}"`))
+  const named = (line?: string) => {
+    try {
+      const e = JSON.parse(line ?? '')
+      return e.customTitle ?? e.aiTitle
+    } catch {} // none, or cut off by the tail's start
+  }
+  const title = named(titled('custom-title')) ?? named(titled('ai-title'))
+  return { cli, id: path.basename(file, '.jsonl'), cwd: first.cwd, title: text(title || first.prompt), at }
+}
+
+// What each transcript read showed, by file and while its time is unchanged, so the picker opening again reads only
+// the transcripts that changed since.
+let described = new Map<string, { at: number; session?: PastSession }>()
+
+/** The newest Claude Code and Codex sessions, from their transcripts' times and first lines only; machinefish's own
+ * runs, in `worktrees`, are its chats already. */
+export async function pastSessions(worktrees: string) {
+  const projects = path.join(CLAUDE, 'projects')
+  const rollouts = path.join(CODEX, 'sessions')
+  const ours = path.basename(projectOf(worktrees))
+  const claude = (
+    await Promise.all(
+      (
+        await readdir(projects).catch(() => [])
+      )
+        .filter(dir => !dir.startsWith(ours))
+        .map(async dir =>
+          (
+            await readdir(path.join(projects, dir)).catch(() => [])
+          )
+            .filter(n => SESSION_ID.test(n.replace(/\.jsonl$/, '')))
+            .map(n => path.join(projects, dir, n)),
+        ),
+    )
+  ).flat()
+  const codex = (await readdir(rollouts, { recursive: true }).catch(() => []))
+    .filter(n => /(^|\/)rollout-[^/]*\.jsonl$/.test(n))
+    .map(n => path.join(rollouts, n))
+  const files = await Promise.all(
+    [
+      ...claude.map(file => ({ cli: 'claude' as const, file })),
+      ...codex.map(file => ({ cli: 'codex' as const, file })),
+    ].map(async f => ({ ...f, at: (await stat(f.file).catch(() => undefined))?.mtimeMs ?? 0 })),
+  )
+  const found: PastSession[] = []
+  const read = new Map<string, { at: number; session?: PastSession }>()
+  for (const { cli, file, at } of files.sort((a, b) => b.at - a.at)) {
+    if (found.length === MAX_PAST) break
+    const known = described.get(file)
+    const session = known?.at === at ? known.session : await describe(cli, file, Math.round(at)).catch(() => undefined)
+    read.set(file, { at, session })
+    if (session && !session.cwd.startsWith(worktrees + path.sep)) found.push(session)
+  }
+  described = read
+  return found
+}
+
+/** A session's transcript, found by its id alone, which must be a session id so it can't lead anywhere else. */
+export async function pastTranscript(cli: Cli, id: string, worktrees: string) {
+  if (!SESSION_ID.test(id)) return
+  if (cli === 'codex') {
+    const rollouts = path.join(CODEX, 'sessions')
+    const name = (await readdir(rollouts, { recursive: true }).catch(() => [])).find(n => n.endsWith(`-${id}.jsonl`))
+    return name && path.join(rollouts, name)
+  }
+  const projects = path.join(CLAUDE, 'projects')
+  // Not a copy machinefish made for a task's worktree, which carries on apart from the original.
+  const ours = path.basename(projectOf(worktrees))
+  for (const dir of (await readdir(projects).catch(() => [])).filter(d => !d.startsWith(ours))) {
+    const file = path.join(projects, dir, `${id}.jsonl`)
+    if (await stat(file).catch(() => undefined)) return file
+  }
+}
+
+/** A Codex transcript line as the chat's event: what the user and Codex said, without its tool calls. */
+function codexEvent(line: string): TaskEvent | undefined {
+  try {
+    const e = JSON.parse(line)
+    const at = Date.parse(e.timestamp) || undefined
+    const prompt = codexPrompt(e)
+    if (prompt) return { type: 'prompt', text: prompt, at }
+    const p = e.payload
+    if (e.type !== 'response_item' || p?.type !== 'message' || p.role !== 'assistant') return
+    const said = (p.content as { type: string; text?: string }[]).filter(c => c.type === 'output_text' && c.text)
+    if (said.length)
+      return { type: 'assistant', message: { content: said.map(c => ({ type: 'text', text: c.text })) }, at }
+  } catch {} // not the shape expected
+}
+
+/** A transcript's last stretch as chat events, as a chat following it would open on. */
+export async function pastEvents(cli: Cli, file: string) {
+  const { size } = await stat(file)
+  const start = Math.max(0, size - TAIL)
+  const lines = (await bytes(file, start, size)).toString().split('\n')
+  // A line cut off by where reading starts, or one still being written, would only fail to parse.
+  return lines
+    .slice(start ? 1 : 0)
+    .map(cli === 'codex' ? codexEvent : chatEvent)
+    .filter(e => e !== undefined)
 }

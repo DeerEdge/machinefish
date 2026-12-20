@@ -41,7 +41,7 @@ const recentFolders = (tasks: TaskState[], machine: string) => [
 ]
 
 /** What agents answered about folders, by machine and path as asked; null when there's no folder there. */
-function useFolders() {
+export function useFolders() {
   const [folders, setFolders] = useState<Record<string, Folder | null>>({})
   useEffect(
     () =>
@@ -52,6 +52,48 @@ function useFolders() {
     [],
   )
   return (machineId: string, path: string) => folders[JSON.stringify([machineId, path])]
+}
+
+/** A machine's folders, browsed through its agent one level at a time from `from`; `onPick` gets the one chosen. */
+export function FolderBrowser({
+  machine,
+  from,
+  onPick,
+}: {
+  machine: string
+  from: string
+  onPick: (path: string) => void
+}) {
+  const [browsing, setBrowsing] = useState(from)
+  const answer = useFolders()(machine, browsing)
+  // The open folder stays listed until the next one's answer arrives, so the list doesn't flicker.
+  const [listing, setListing] = useState<Folder>()
+  useEffect(() => {
+    if (answer) setListing(answer)
+  }, [answer])
+  useEffect(() => {
+    hub.send({ t: 'folder', machineId: machine, path: browsing })
+  }, [machine, browsing])
+  if (!listing) return null
+  return (
+    <div className={f.browser}>
+      <header>
+        <span>{listing.path}</span>
+        <button type="button" onClick={() => onPick(listing.path)}>
+          Use this folder
+        </button>
+      </header>
+      <ul>
+        {['..', ...listing.dirs].map(d => (
+          <li key={d}>
+            <button type="button" onClick={() => setBrowsing(`${listing.path}/${d}`)}>
+              {d}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
 }
 
 /** Machine, repository and prompt; Enter starts the task (Shift+Enter for a new line). */
@@ -81,19 +123,10 @@ function TaskForm({
   // Until one is typed or picked: the machine's default folder, so a task can start with just a prompt.
   const [typed, setTyped] = useState(start?.folder)
   const repo = typed ?? settings.folders?.[machine] ?? DEFAULT_FOLDER
+  // Where the folder browser opened, while it's open.
   const [browsing, setBrowsing] = useState(start && !start.folder ? '~' : undefined)
-  const folder = useFolders()
-  const checked = folder(machine, repo)
-  const answer = browsing === undefined ? undefined : folder(machine, browsing)
-  // The open folder stays listed until the next one's answer arrives, so the list doesn't flicker.
-  const [listing, setListing] = useState<Folder>()
-  useEffect(() => {
-    if (answer) setListing(answer)
-  }, [answer])
-  const closeBrowser = () => {
-    setBrowsing(undefined)
-    setListing(undefined)
-  }
+  const checked = useFolders()(machine, repo)
+  const closeBrowser = () => setBrowsing(undefined)
   const ids = useId()
 
   // Asked once typing pauses; Start waits for the answer, but an agent from before folder checks never answers.
@@ -108,9 +141,6 @@ function TaskForm({
     }
   }, [machine, repo])
   const unanswered = checked === undefined && late === JSON.stringify([machine, repo])
-  useEffect(() => {
-    if (browsing !== undefined) hub.send({ t: 'folder', machineId: machine, path: browsing })
-  }, [machine, browsing])
 
   // The system's picker sees only this computer; any other machine is browsed through its agent.
   async function openFolder() {
@@ -199,30 +229,16 @@ function TaskForm({
             {problem ?? note}
           </p>
         )}
-        {listing && (
-          <div className={f.browser}>
-            <header>
-              <span>{listing.path}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setTyped(listing.path)
-                  closeBrowser()
-                }}
-              >
-                Use this folder
-              </button>
-            </header>
-            <ul>
-              {['..', ...listing.dirs].map(d => (
-                <li key={d}>
-                  <button type="button" onClick={() => setBrowsing(`${listing.path}/${d}`)}>
-                    {d}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
+        {browsing !== undefined && (
+          <FolderBrowser
+            key={machine}
+            machine={machine}
+            from={browsing}
+            onPick={path => {
+              setTyped(path)
+              closeBrowser()
+            }}
+          />
         )}
       </div>
       <label>
@@ -276,26 +292,27 @@ function TaskForm({
 }
 
 /** A compact button for beside a heading; its dialog lives under the body so the surroundings don't style it. With
- * `machine`, it opens a folder there first, then a fresh form on that machine and folder. `children`: a visible label,
- * beside the icon. */
+ * `machine`, a fresh form on that machine and `folder`, or a folder there it opens first. `children`: a visible
+ * label, beside the icon. */
 export function NewTask({
   className,
   machine,
+  folder,
   children,
   ...props
-}: Props & { className?: string; machine?: string; children?: ReactNode }) {
+}: Props & { className?: string; machine?: string; folder?: string; children?: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const close = () => dialog.current?.close()
   const [start, setStart] = useState<Start & { opened: number }>()
   async function open() {
     if (machine) {
-      const native = await window.machinefish?.pickFolder(machine)
+      const native = folder ? { path: folder } : await window.machinefish?.pickFolder(machine)
       if (native && !native.path) return
       setStart({ machine, folder: native?.path, opened: Date.now() })
     }
     dialog.current?.showModal()
   }
-  const label = machine ? `Open a folder on ${machine}…` : 'New task'
+  const label = folder ? `New chat in ${folder}` : machine ? `Open a folder on ${machine}…` : 'New task'
   return (
     <>
       {/* A visible label names the button itself. */}
@@ -306,7 +323,7 @@ export function NewTask({
         title={label}
         onClick={open}
       >
-        {machine ? <FolderOpen /> : <Plus />}
+        {machine && !folder ? <FolderOpen /> : <Plus />}
         {children}
       </button>
       {createPortal(
