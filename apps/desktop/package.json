@@ -1,6 +1,6 @@
 {
   "name": "@machinefish/desktop",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "description": "machinefish: an IDE for AI coding agents across your machines",
   "private": true,
   "type": "module",
