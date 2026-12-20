@@ -1,29 +1,52 @@
-import type { Answer, Handshake, Task } from '@machinefish/protocol'
+import type { Answer, Handshake, Pairing, Task } from '@machinefish/protocol'
 import { ArrowRight, Bell } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import s from './Dialog.module.css'
 import { hub } from './hub'
 
-/** Handshakes waiting on the user: an orchestrator asking to act on another machine. */
-export function NeedsYou({ requests, tasks }: { requests: Handshake[]; tasks: Task[] }) {
+/** Handshakes waiting on the user: an orchestrator asking to act on another machine, or a computer asking to pair. */
+export function NeedsYou(props: { requests: Handshake[]; pairing: Pairing[]; tasks: Task[] }) {
+  const { requests, pairing, tasks } = props
   const dialog = useRef<HTMLDialogElement>(null)
   const answer = (id: string, answer: Answer) => hub.send({ t: 'request.answer', id, answer })
-  // An agent is blocked until this is answered, so a new request opens the list.
+  const waiting = requests.length + pairing.length
+  // An agent or the other computer waits until this is answered, so a new request opens the list.
   useEffect(() => {
-    if (requests.length) dialog.current?.showModal()
+    if (waiting) dialog.current?.showModal()
     else dialog.current?.close()
-  }, [requests.length])
+  }, [waiting])
 
   return (
     <>
       {/* Only while something waits: the list opens by itself, and this brings it back once closed. */}
-      {requests.length > 0 && (
+      {waiting > 0 && (
         <button type="button" className={s.alert} onClick={() => dialog.current?.showModal()}>
-          <Bell /> {requests.length} need you
+          <Bell /> {waiting} need you
         </button>
       )}
       <dialog ref={dialog} className={s.dialog} closedby="any">
         <div className={s.form}>
+          {pairing.map(p => (
+            <section key={p.id} className={s.request}>
+              <h3>{p.name} wants to pair</h3>
+              <p>Check code {p.check}</p>
+              <p className={s.muted}>
+                Check that {p.name} shows the same number, and allow only if it does; it confirms there too.
+              </p>
+              <footer>
+                <button type="button" onClick={() => hub.send({ t: 'pairing.answer', id: p.id, allow: false })}>
+                  Deny
+                </button>
+                <button
+                  type="button"
+                  className={s.primary}
+                  onClick={() => hub.send({ t: 'pairing.answer', id: p.id, allow: true })}
+                >
+                  Allow
+                </button>
+              </footer>
+            </section>
+          ))}
           {requests.map(r => (
             <section key={r.id} className={s.request}>
               <h3>

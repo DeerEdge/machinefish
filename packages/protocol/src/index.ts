@@ -259,6 +259,10 @@ export const PERMISSIONS: Record<Permission, string> = { read: 'Read', share: 'S
 /** A computer paired with this hub, or a hub this computer joined, by its public key (hex); `error`: why this
  * computer can't reach that hub now. */
 export type Peer = { key: string; name: string; permission: Permission; error?: string }
+/** A computer on the local network with Add machine open, by its public key (hex). */
+export type Nearby = { key: string; name: string }
+/** A computer asking to pair with this one, and the check number both show. */
+export type Pairing = { id: string; name: string; check: string }
 
 /** A run's event or end, numbered per task by its agent, which keeps it until the hub acknowledges it (`task.acked`)
  * and resends it on reconnecting, so the hub gets each at least once and in order. Partial replies, which the hub
@@ -405,6 +409,12 @@ export type ClientRequest =
   | { t: 'peers' }
   /** A new access code, for one computer to join within 10 minutes; answered with `code`. */
   | { t: 'code' }
+  /** Shows this computer to the nearby ones that show themselves, and lists them in `peers`, while `on`. */
+  | { t: 'nearby'; on: boolean }
+  /** Asks a nearby computer to pair; answered with `network.join`. */
+  | { t: 'network.pair'; key: string }
+  /** Allows a computer's pairing here, or not; or confirms (or cancels) one this computer asked for. */
+  | { t: 'pairing.answer'; id: string; allow: boolean }
   /** Changes what a paired computer may do; no `permission` revokes it. */
   | { t: 'peer'; key: string; permission?: Permission }
   /** Joins the hub an access code is from; answered with `network.join`. */
@@ -432,11 +442,12 @@ export type ClientMessage =
   /** On connecting and as it grows. */
   | { t: 'spent'; spent: Spent }
   | ({ t: 'join' } & Join)
-  | { t: 'peers'; peers: Peer[]; networks: Peer[] }
+  | { t: 'peers'; peers: Peer[]; networks: Peer[]; nearby: Nearby[]; pairing: Pairing[] }
   /** `expires`: in ms since the epoch. */
   | { t: 'code'; code: string; expires: number }
-  /** `error`: why joining failed. */
-  | { t: 'network.join'; error?: string }
+  /** `error`: why joining failed; `waiting`: both computers show `check`, for the user here to confirm (by its `id`)
+   * while the hub asks its user. */
+  | { t: 'network.join'; error?: string; waiting?: Pairing }
   | { t: 'tasks.removed'; ids: string[] }
   /** Something to tell the user that no chat can show, such as how closing a top-level task went. */
   | { t: 'notice'; text: string }

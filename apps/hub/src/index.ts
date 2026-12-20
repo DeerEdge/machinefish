@@ -21,6 +21,7 @@ import {
   type Image,
   type MachineState,
   nextGoals,
+  type Pairing,
   PLUGIN_ID,
   PROVIDERS,
   type Provider,
@@ -34,7 +35,22 @@ import {
 } from '@machinefish/protocol'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
 import { type Hub, output, overBudget, type StartFields, serveMcp } from './mcp.ts'
-import { claim, createCode, join, leave, lists, may, named, openP2p, peerKey, setPeer, view } from './p2p.ts'
+import {
+  answer,
+  claim,
+  createCode,
+  join,
+  leave,
+  lists,
+  may,
+  named,
+  openP2p,
+  pairNearby,
+  peerKey,
+  setPeer,
+  showNearby,
+  view,
+} from './p2p.ts'
 
 const HISTORY = 60
 const machines = new Map<string, MachineState>()
@@ -445,6 +461,8 @@ const broadcastMachine = (machine: MachineState) => {
 // What a paired computer's view may ask for: what it can see, never a change, a terminal, a sign-in or the token.
 const READ_ONLY = new Set(['image', 'session.watch', 'session.unwatch', 'search'])
 const NAME_TAKEN = 4009
+// Browsers with Add machine open, while which this computer shows itself on the local network.
+const looking = new Set<WebSocket>()
 
 /** Lets an orchestrator act on another machine once the user allows it; its tool call waits until then. */
 function permit(caller: TaskState, to: string, action: string) {
@@ -762,6 +780,8 @@ clients.on('connection', ws => {
     settings,
   })
   json(ws, { t: 'spent', spent: thisMonth() })
+  // Pairing requests wait on the user wherever they are in the app.
+  if (!via.has(ws)) json(ws, { t: 'peers', ...lists() })
   ws.on('message', (data, binary) => {
     if (via.has(ws) && (binary || !READ_ONLY.has((parse(data) as ClientRequest | undefined)?.t ?? ''))) return
     if (binary) {
@@ -793,11 +813,20 @@ clients.on('connection', ws => {
         e => json(ws, { t: 'notice', text: `Couldn't create an access code: ${e.message}` }),
       )
     else if (msg.t === 'peer') setPeer(msg.key, msg.permission)
-    else if (msg.t === 'network.join')
-      join(String(msg.code), msg.permission).then(
+    else if (msg.t === 'network.join' || msg.t === 'network.pair') {
+      const waiting = (hub: Pairing) => json(ws, { t: 'network.join', waiting: hub })
+      ;(msg.t === 'network.join'
+        ? join(String(msg.code), msg.permission, waiting)
+        : pairNearby(String(msg.key), waiting)
+      ).then(
         error => json(ws, { t: 'network.join', error }),
         e => json(ws, { t: 'network.join', error: e.message }),
       )
+    } else if (msg.t === 'nearby') {
+      if (msg.on) looking.add(ws)
+      else looking.delete(ws)
+      showNearby(looking.size > 0)
+    } else if (msg.t === 'pairing.answer') answer(msg.id, !!msg.allow)
     else if (msg.t === 'network.leave') leave(msg.key)
     else if (msg.t === 'task.model') {
       const task = tasks.get(msg.id)
@@ -963,6 +992,7 @@ clients.on('connection', ws => {
     directoryRequests.delete(ws)
     for (const [id, r] of folderRequests) if (r.client === ws) folderRequests.delete(id)
     for (const [id, r] of imageRequests) if (r.client === ws) imageRequests.delete(id)
+    if (looking.delete(ws)) showNearby(looking.size > 0)
   })
 })
 

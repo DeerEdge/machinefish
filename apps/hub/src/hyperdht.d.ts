@@ -14,5 +14,8 @@ declare module 'hyperdht' {
       onConnection: (socket: Socket) => void,
     ): { listen(keyPair?: KeyPair): Promise<void> }
     connect(publicKey: Buffer, options?: { reusableSocket?: boolean }): Socket
+    announce(topic: Buffer, keyPair: KeyPair): { finished(): Promise<void> }
+    unannounce(topic: Buffer, keyPair: KeyPair): Promise<void>
+    lookup(topic: Buffer): AsyncIterable<{ peers: { publicKey: Buffer }[] }>
   }
 }
