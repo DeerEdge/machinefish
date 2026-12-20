@@ -38,6 +38,8 @@
   --swatch: 8px;
   --thumb: 56px; /* an image attached to a chat message */
   --image-preview: 240px; /* an image shown in a chat, before it's opened */
+  --image-large: 480px; /* an image a reply shows on its own */
+  --gallery-row: 180px; /* the height a reply's images share in a row */
   --limit-label: 3ch; /* a limit window's name: 5h, 7d */
   --meter-height: 8px;
   --core-height: 10px;

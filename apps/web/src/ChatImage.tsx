@@ -1,5 +1,5 @@
 import { Download, X } from 'lucide-react'
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, type ReactNode, type SyntheticEvent, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import s from './ChatImage.module.css'
 import { hub } from './hub'
@@ -114,8 +114,8 @@ export function Thumb({ picture }: { picture: Picture }) {
   const { name } = picture
   return (
     <span className={s.thumb}>
-      <button type="button" aria-label={`View ${name}`} title={name} onClick={() => setOpen(true)}>
-        <img src={url} alt={name} />
+      <button type="button" className={s.open} aria-label={`View ${name}`} title={name} onClick={() => setOpen(true)}>
+        <img src={url} alt={name} onLoad={fit} onError={fit} />
       </button>
       <Save name={name} url={url} />
       {open && <Viewer name={name} url={url} onClose={() => setOpen(false)} />}
@@ -123,13 +123,24 @@ export function Thumb({ picture }: { picture: Picture }) {
   )
 }
 
-/** A row of thumbnails: the user's at the end, like their messages. */
+/** Images in rows of even height, each as wide as its shape asks, so none is squashed; one alone is centered and
+ * larger. */
+export const Gallery = ({ children }: { children: ReactNode }) => (
+  <div className={s.gallery} data-gallery>
+    {children}
+  </div>
+)
+/** Tells a gallery an image's shape once it has loaded, or (failing) leaves it out so the rest close up. */
+export function fit(e: SyntheticEvent<HTMLImageElement>) {
+  const img = e.currentTarget
+  const item = img.closest<HTMLElement>('[data-gallery] > *')
+  if (!item) return
+  item.hidden = !img.naturalWidth
+  item.style.setProperty('--ratio', String(img.naturalWidth / img.naturalHeight))
+}
+
+/** The user's attachments as thumbnails at the end, like their messages; an agent's images as a gallery. */
 export function Pictures({ list, mine }: { list: Picture[]; mine?: boolean }) {
-  return (
-    <div className={mine ? `${s.row} ${s.mine}` : s.row}>
-      {list.map(p => (
-        <Thumb key={p.path ?? p.data} picture={p} />
-      ))}
-    </div>
-  )
+  const thumbs = list.map(p => <Thumb key={p.path ?? p.data} picture={p} />)
+  return mine ? <div className={`${s.row} ${s.mine}`}>{thumbs}</div> : list.length > 0 && <Gallery>{thumbs}</Gallery>
 }

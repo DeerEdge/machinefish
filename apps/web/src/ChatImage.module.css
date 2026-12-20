@@ -102,3 +102,45 @@
   max-width: 100%;
   object-fit: contain;
 }
+
+.gallery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+}
+
+/* Each grows by its width per unit of height, so a row's images share one height. */
+.gallery > * {
+  flex: var(--ratio, 1) 1 calc(var(--ratio, 1) * var(--gallery-row));
+  min-width: 0;
+}
+
+.gallery .open {
+  width: 100%;
+}
+
+.gallery img {
+  width: 100%;
+  height: auto;
+  max-width: none;
+  max-height: calc(var(--gallery-row) * 2);
+  object-fit: cover;
+}
+
+.gallery > :only-child {
+  flex: none;
+  max-width: 100%;
+  margin: 0 auto;
+}
+
+.gallery > img:only-child,
+.gallery > :only-child img {
+  width: auto;
+  max-width: 100%;
+  max-height: var(--image-large);
+}
+
+.gallery > [hidden] {
+  display: none;
+}
