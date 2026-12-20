@@ -49,7 +49,14 @@ export function App() {
   const { machines, tasks, requests, loaded, settings, spent, notice } = useMachinefish()
   // Agents an orchestrator's wait closed are only opened from its chat.
   const listed = tasks.filter(t => !t.closed)
-  const layout = useLayout()
+  // A chat's view is its top chat's: the one the user started, or the terminal session an agent came from.
+  const layout = useLayout(({ kind, target, session }) => {
+    if (kind === 'session') return session
+    if (kind !== 'task') return
+    let id = target
+    for (let t = tasks.find(t => t.id === id); t?.parentId; t = tasks.find(t => t.id === id)) id = t.parentId
+    return id
+  })
   const focused = layout.columns.flatMap(c => c.blocks).find(b => b.id === layout.focused)
   // A new terminal goes to the focused block's machine (in a task's worktree), else the first online one.
   const focusedTask = focused?.kind === 'task' ? tasks.find(t => t.id === focused.target) : undefined
@@ -70,7 +77,7 @@ export function App() {
 
   // The hub names a task only when it broadcasts it, so open the new top-level tasks after starting `count` of them
   // (two to compare models), side by side.
-  const known = useRef<{ ids: Set<string>; left: number }>(undefined)
+  const known = useRef<{ ids: Set<string>; left: number; chat?: string }>(undefined)
   const startingTask = (count = 1) => {
     known.current = { ids: new Set(tasks.map(t => t.id)), left: count }
   }
@@ -78,8 +85,10 @@ export function App() {
   useEffect(() => {
     if (!started || !known.current) return
     known.current.ids.add(started.id)
+    // Compared chats share the first one's view.
+    layout.open('task', started.id, { chat: known.current.chat })
+    known.current.chat ??= started.id
     if (!--known.current.left) known.current = undefined
-    layout.open('task', started.id)
     setView('Workspace')
   }, [started, layout.open])
 
@@ -113,9 +122,7 @@ export function App() {
   }, [loaded, tasks, requests])
 
   // Blocks of tasks the hub no longer has (it restarted) would only hold space.
-  const gone = loaded
-    ? layout.columns.flatMap(c => c.blocks).filter(b => b.kind === 'task' && !tasks.some(t => t.id === b.target))
-    : []
+  const gone = loaded ? layout.blocks.filter(b => b.kind === 'task' && !tasks.some(t => t.id === b.target)) : []
   useEffect(() => {
     for (const b of gone) layout.close(b.id)
   }, [gone, layout.close])
