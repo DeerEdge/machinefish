@@ -9,7 +9,10 @@ declare module 'hyperdht' {
   export default class DHT {
     constructor(options?: { keyPair?: KeyPair })
     static keyPair(seed?: Buffer): KeyPair
-    createServer(onConnection: (socket: Socket) => void): { listen(keyPair?: KeyPair): Promise<void> }
-    connect(publicKey: Buffer): Socket
+    createServer(
+      options: { reusableSocket?: boolean },
+      onConnection: (socket: Socket) => void,
+    ): { listen(keyPair?: KeyPair): Promise<void> }
+    connect(publicKey: Buffer, options?: { reusableSocket?: boolean }): Socket
   }
 }
