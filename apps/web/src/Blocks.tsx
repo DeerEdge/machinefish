@@ -1,10 +1,12 @@
-import type { MachineState, TaskState } from '@machinefish/protocol'
-import { Maximize2, Minimize2, SquareTerminal, X } from 'lucide-react'
+import type { MachineState, Settings, TaskState } from '@machinefish/protocol'
+import { Globe, Maximize2, Minimize2, Monitor, SquareTerminal, X } from 'lucide-react'
 import { type CSSProperties, Fragment, useId, useRef, useState } from 'react'
 import { AgentLogo } from './AgentLogo'
 import { titleOf } from './activity'
 import s from './Blocks.module.css'
+import { Browser } from './Browser'
 import { hub } from './hub'
+import { MachinePanel } from './MachinePanel'
 import { SessionChat } from './SessionChat'
 import { Workspace } from './Subagent'
 import { TaskView } from './TaskView'
@@ -19,7 +21,7 @@ const EDGE = 0.25
 const BLOCK_TYPE = 'application/x-machinefish-block'
 
 type Layout = ReturnType<typeof useLayout>
-type Props = { layout: Layout; tasks: TaskState[]; machines: MachineState[]; onStart: () => void }
+type Props = { layout: Layout; tasks: TaskState[]; machines: MachineState[]; settings: Settings; onStart: () => void }
 type Drag = { id: string; to?: string; side?: Side }
 type Sized = { id: string; size?: number }
 
@@ -71,6 +73,7 @@ function BlockView({
   layout,
   tasks,
   machines,
+  settings,
   onStart,
   drag,
   setDrag,
@@ -124,15 +127,29 @@ function BlockView({
       }}
     >
       <header ref={header} className={s.header} draggable>
-        {block.kind === 'terminal' || worker?.job ? <SquareTerminal /> : <AgentLogo agent={task?.cli ?? 'claude'} />}
+        {block.kind === 'machine' ? (
+          <Monitor />
+        ) : block.kind === 'browser' ? (
+          <Globe />
+        ) : block.kind === 'terminal' || worker?.job ? (
+          <SquareTerminal />
+        ) : (
+          <AgentLogo agent={task?.cli ?? 'claude'} />
+        )}
         <span id={title} className={s.title}>
-          {block.kind === 'terminal'
-            ? (block.command ?? 'Terminal')
-            : block.kind === 'session'
-              ? ((block.worker ? worker?.description : session?.name) ?? block.title ?? 'Session')
-              : ((task && titleOf(task)) ?? 'Task')}
+          {block.kind === 'machine'
+            ? 'Machine'
+            : block.kind === 'browser'
+              ? block.title || 'Browser'
+              : block.kind === 'terminal'
+                ? (block.command ?? 'Terminal')
+                : block.kind === 'session'
+                  ? ((block.worker ? worker?.description : session?.name) ?? block.title ?? 'Session')
+                  : ((task && titleOf(task)) ?? 'Task')}
         </span>
-        <span className={s.host}>{task?.machineId ?? block.target}</span>
+        <span className={s.host}>
+          {block.kind === 'browser' ? URL.parse(block.url ?? '')?.host : (task?.machineId ?? block.target)}
+        </span>
         <button
           type="button"
           aria-label={isMax ? 'Restore' : 'Maximize'}
@@ -154,7 +171,25 @@ function BlockView({
         </button>
       </header>
       <div className={s.body}>
-        {block.kind === 'terminal' ? (
+        {block.kind === 'machine' ? (
+          machine ? (
+            <MachinePanel
+              m={machine}
+              start={{ machines, tasks, settings, onStart }}
+              onRun={command => layout.open('terminal', machine.id, { command })}
+            />
+          ) : (
+            <p className={s.empty}>This machine is no longer on the hub.</p>
+          )
+        ) : block.kind === 'browser' ? (
+          <Browser
+            url={block.url}
+            focus={layout.focused === block.id}
+            onChange={fields => layout.edit(block.id, fields)}
+            onFocus={() => layout.setFocused(block.id)}
+            covered={!!drag}
+          />
+        ) : block.kind === 'terminal' ? (
           <Terminal
             machineId={block.target}
             shellKey={block.id}

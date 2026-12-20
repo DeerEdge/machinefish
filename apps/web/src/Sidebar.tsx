@@ -54,7 +54,7 @@ type Props = {
   /** A task's id, or another block's. */
   selected: string
   onSelect: (taskId: string) => void
-  onOpenTerminal: (machineId: string) => void
+  onOpenMachine: (machineId: string) => void
   /** A terminal session's chat, or with `worker` one of its subagents or background commands. */
   onOpenSession: (machineId: string, key: string, worker?: string) => void
 }
@@ -215,7 +215,7 @@ function MachineTree({
   start,
   selected,
   onSelect,
-  onOpenTerminal,
+  onOpenMachine,
   onOpenSession,
   sessionKeys,
   view,
@@ -230,9 +230,9 @@ function MachineTree({
         <button
           type="button"
           className={cx(s.row, s.machine, !m.online && s.offline)}
-          disabled={!m.online}
-          title={view ? `View ${m.id}, read only` : `Open a terminal on ${m.id}`}
-          onClick={() => onOpenTerminal(m.id)}
+          disabled={!!view && !m.online}
+          title={view ? `View ${m.id}, read only` : `Show ${m.id}`}
+          onClick={() => onOpenMachine(m.id)}
         >
           <Monitor /> {m.id} <span className={s.meta}>{m.online ? tasks.length : 'offline'}</span>
           {m.online && m.cpu.length > 1 && <Spark values={m.cpu} />}
@@ -347,7 +347,7 @@ export function Sidebar({
                 view={n.key}
                 selected=""
                 onSelect={go}
-                onOpenTerminal={go}
+                onOpenMachine={go}
                 onOpenSession={go}
               />
             ))}

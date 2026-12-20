@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { HUB_PORT } from '@machinefish/protocol'
-import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, session, shell } from 'electron'
 import { applyUpdate, checkUpdate, stageUpdate, type Update } from './update.ts'
 
 const mac = process.platform === 'darwin'
@@ -171,7 +171,15 @@ const savedBounds = () => {
   }
 }
 
+// Browser blocks show any site, so their pages get their own session and nothing of the app's: no camera, microphone,
+// notifications or other permission, and (see createWindow) no preload, Node or windows of their own.
+const BROWSER = 'persist:browser'
+const web = (url: string) => /^https?:\/\//.test(url)
+
 function createWindow() {
+  const browser = session.fromPartition(BROWSER)
+  browser.setPermissionRequestHandler((_wc, _permission, allow) => allow(false))
+  browser.setPermissionCheckHandler(() => false)
   const bounds = savedBounds()
   const win = new BrowserWindow({
     width: 1440,
@@ -181,7 +189,7 @@ function createWindow() {
     minHeight: 600,
     show: false,
     titleBarStyle: mac ? 'hiddenInset' : 'default',
-    webPreferences: { preload: path.join(import.meta.dirname, '../src/preload.cjs') },
+    webPreferences: { preload: path.join(import.meta.dirname, '../src/preload.cjs'), webviewTag: true },
   })
   win.once('ready-to-show', () => {
     if (bounds?.maximized) win.maximize()
@@ -197,6 +205,33 @@ function createWindow() {
   })
   win.webContents.on('will-navigate', (e, url) => {
     if (!url.startsWith(UI_URL)) e.preventDefault()
+  })
+  // Whatever the page asks for, a browser block's <webview> never gets the bridge, Node or this window's session.
+  // Popups are let through (Electron's internal disablePopups, which the allowpopups attribute clears) only so that a
+  // link opening a new tab reaches the handler below, which never makes a window.
+  win.webContents.on('will-attach-webview', (e, prefs, params) => {
+    delete prefs.preload
+    Object.assign(prefs, {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      partition: BROWSER,
+      disablePopups: false,
+    })
+    // A page can go to about:blank without will-navigate, and a block moved then comes back at it; it shows nothing.
+    if (params.src !== 'about:blank' && !web(params.src)) e.preventDefault()
+  })
+  // A page's new window opens in its block instead, staying in that session. It goes only to web pages: a file
+  // dropped on it, or a link to file:, about: or blob:, would show what isn't the web, or be saved as one that can't
+  // load after a restart.
+  win.webContents.on('did-attach-webview', (_e, page) => {
+    page.setWindowOpenHandler(({ url }) => {
+      if (web(url)) page.loadURL(url).catch(() => {})
+      return { action: 'deny' }
+    })
+    const webOnly = (e: Electron.Event, url: string) => web(url) || e.preventDefault()
+    page.on('will-navigate', webOnly)
+    page.on('will-redirect', webOnly)
   })
   // The UI leaves room for the macOS traffic lights and makes its header draggable.
   const load = () => win.loadURL(mac ? `${UI_URL}/?titlebar=inset` : UI_URL)

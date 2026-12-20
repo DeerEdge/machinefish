@@ -8,7 +8,7 @@ import {
   unavailable,
 } from '@machinefish/protocol'
 import { FolderOpen, Plus } from 'lucide-react'
-import { useEffect, useId, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import s from './Dialog.module.css'
 import { hub } from './hub'
@@ -276,8 +276,14 @@ function TaskForm({
 }
 
 /** A compact button for beside a heading; its dialog lives under the body so the surroundings don't style it. With
- * `machine`, it opens a folder there first, then a fresh form on that machine and folder. */
-export function NewTask({ className, machine, ...props }: Props & { className?: string; machine?: string }) {
+ * `machine`, it opens a folder there first, then a fresh form on that machine and folder. `children`: a visible label,
+ * beside the icon. */
+export function NewTask({
+  className,
+  machine,
+  children,
+  ...props
+}: Props & { className?: string; machine?: string; children?: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const close = () => dialog.current?.close()
   const [start, setStart] = useState<Start & { opened: number }>()
@@ -292,8 +298,16 @@ export function NewTask({ className, machine, ...props }: Props & { className?: 
   const label = machine ? `Open a folder on ${machine}…` : 'New task'
   return (
     <>
-      <button type="button" className={className} aria-label={label} title={label} onClick={open}>
+      {/* A visible label names the button itself. */}
+      <button
+        type="button"
+        className={className}
+        aria-label={children ? undefined : label}
+        title={label}
+        onClick={open}
+      >
         {machine ? <FolderOpen /> : <Plus />}
+        {children}
       </button>
       {createPortal(
         <dialog ref={dialog} className={s.dialog} closedby="any">

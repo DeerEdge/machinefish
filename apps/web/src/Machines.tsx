@@ -142,7 +142,7 @@ export function AccountsList({ m, onRun }: { m: Pick<MachineState, 'id' | 'onlin
 /** A machine, and the joined hub's name when it's that hub's. */
 type Shown = MachineState & { from?: string }
 
-function MachineCard({ m }: { m: Shown }) {
+export function MachineCard({ m }: { m: Shown }) {
   const st = m.stats
   const net = Math.max(1, ...m.netRx, ...m.netTx)
   return (

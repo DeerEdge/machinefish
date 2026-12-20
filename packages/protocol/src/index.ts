@@ -48,6 +48,10 @@ export type MachineState = MachineInfo & {
   sessions?: TerminalSession[]
   mcp?: McpServer[]
   branches?: Branch[]
+  /** How its agent reaches the hub, set by the hub: `remote`, from another computer with the hub's token; `peer`, the
+   * key of the paired computer sharing it; neither, from this computer. */
+  remote?: true
+  peer?: string
 }
 
 /** A task's branch `machinefish/<id>` in a repository on the machine (`repo`, home as `~`): the commits it has that
