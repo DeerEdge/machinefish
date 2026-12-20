@@ -2,6 +2,7 @@ import type {
   ClientMessage,
   Handshake,
   MachineState,
+  Pairing,
   Peer,
   Settings,
   Spent,
@@ -17,12 +18,22 @@ type State = {
   machines: MachineState[]
   tasks: Record<string, TaskState>
   requests: Handshake[]
+  pairing: Pairing[]
   loaded: boolean
   settings: Settings
   spent: Spent
   notice: string
 }
-const initial: State = { machines: [], tasks: {}, requests: [], loaded: false, settings: {}, spent: {}, notice: '' }
+const initial: State = {
+  machines: [],
+  tasks: {},
+  requests: [],
+  pairing: [],
+  loaded: false,
+  settings: {},
+  spent: {},
+  notice: '',
+}
 
 function reduce(s: State, msg: ClientMessage): State {
   if (msg.t === 'snapshot')
@@ -31,10 +42,13 @@ function reduce(s: State, msg: ClientMessage): State {
       machines: msg.machines,
       tasks: Object.fromEntries(msg.tasks.map(t => [t.id, t])),
       requests: msg.requests,
+      // The hub sends what's asking to pair right after.
+      pairing: [],
       settings: msg.settings,
       loaded: true,
     }
   if (msg.t === 'requests') return { ...s, requests: msg.requests }
+  if (msg.t === 'peers') return { ...s, pairing: msg.pairing }
   if (msg.t === 'settings') return { ...s, settings: msg.settings }
   if (msg.t === 'spent') return { ...s, spent: msg.spent }
   if (msg.t === 'notice') return { ...s, notice: msg.text }

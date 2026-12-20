@@ -1,4 +1,12 @@
-import { type Join, PERMISSIONS, type Peer, type Permission, type Settings } from '@machinefish/protocol'
+import {
+  type Pairing as Check,
+  type Join,
+  type Nearby,
+  PERMISSIONS,
+  type Peer,
+  type Permission,
+  type Settings,
+} from '@machinefish/protocol'
 import { Plus } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -45,9 +53,13 @@ export function viewOf(key: string) {
   return `?${query}`
 }
 
-/** The computers paired with this hub, and the hubs it joined. */
+/** The computers paired with this hub, the hubs it joined and the computers nearby. */
 export function usePeers() {
-  const [lists, setLists] = useState<{ peers: Peer[]; networks: Peer[] }>({ peers: [], networks: [] })
+  const [lists, setLists] = useState<{ peers: Peer[]; networks: Peer[]; nearby: Nearby[] }>({
+    peers: [],
+    networks: [],
+    nearby: [],
+  })
   useEffect(() => {
     const off = hub.on(msg => {
       if (msg.t === 'peers') setLists(msg)
@@ -58,33 +70,98 @@ export function usePeers() {
   return lists
 }
 
-/** Access codes: this hub makes them for other computers, and joins the hubs whose codes it's given. */
+/** Pairing: with the computers nearby, and with access codes, which this hub makes for other computers and joins the
+ * hubs whose codes it's given. */
 function Pairing() {
   const [code, setCode] = useState<{ code: string; expires: number }>()
   const lists = usePeers()
   const [entered, setEntered] = useState('')
   const [permission, setPermission] = useState<Permission>('read')
-  const [joining, setJoining] = useState<{ error?: string; busy?: true }>({})
+  // `nearby`: pairing with a nearby computer rather than with a code; `confirmed`: the user said the numbers match.
+  const [joining, setJoining] = useState<{
+    error?: string
+    busy?: true
+    nearby?: boolean
+    waiting?: Check
+    confirmed?: true
+  }>({})
   useEffect(
     () =>
       hub.on(msg => {
         if (msg.t === 'code') setCode(msg)
+        else if (msg.t === 'network.join' && msg.waiting) setJoining(j => ({ ...j, waiting: msg.waiting }))
         else if (msg.t === 'network.join') {
-          setJoining({ error: msg.error })
+          setJoining(j => ({ nearby: j.nearby, error: msg.error }))
           if (!msg.error) setEntered('')
         }
       }),
     [],
   )
+  const nearby = lists.nearby.filter(n => !lists.peers.some(p => p.key === n.key))
   const until = code && new Date(code.expires).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  const confirm = (allow: boolean) => {
+    if (joining.waiting) hub.send({ t: 'pairing.answer', id: joining.waiting.id, allow })
+    setJoining(j => ({ ...j, confirmed: true }))
+  }
+  const status = joining.error ? (
+    <p className={s.error}>{joining.error}</p>
+  ) : (
+    joining.waiting && (
+      <div className={s.check}>
+        <p>
+          {joining.confirmed ? `Waiting for ${joining.waiting.name}` : `Does ${joining.waiting.name} show this number?`}{' '}
+          · check code <strong>{joining.waiting.check}</strong>
+        </p>
+        {!joining.confirmed && (
+          <>
+            <button type="button" onClick={() => confirm(false)}>
+              Cancel
+            </button>
+            <button type="button" className={d.primary} onClick={() => confirm(true)}>
+              They match
+            </button>
+          </>
+        )}
+      </div>
+    )
+  )
 
   return (
     <>
+      <h3>Nearby</h3>
+      <p className={d.muted}>
+        Computers on this network with Add machine open. Connect, then allow it on the other computer if it shows the
+        same check code: each can then view the other&apos;s machines and agents, read-only.
+      </p>
+      {nearby.length > 0 ? (
+        <ul className={s.peers}>
+          {nearby.map(n => (
+            <li key={n.key}>
+              <span>{n.name}</span>
+              <button
+                type="button"
+                disabled={joining.busy}
+                onClick={() => {
+                  setJoining({ busy: true, nearby: true })
+                  hub.send({ t: 'network.pair', key: n.key })
+                }}
+              >
+                Connect
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className={d.muted}>Open this on the other computer too.</p>
+      )}
+      {joining.nearby && status}
+
       <h3>With an access code</h3>
       <p className={d.muted}>
-        On a computer with the machinefish app, enter the code under Join a network. It works once, until it expires,
-        and connects the two computers directly, end-to-end encrypted, even on different networks. Each can then view
-        the other&apos;s machines and agents, read-only; sharing a computer to run on is chosen when joining.
+        On a computer with the machinefish app, enter the code under Join a network, then allow it here if both show the
+        same check code. It works once, until it expires, and connects the two computers directly, end-to-end encrypted,
+        even on different networks. Each can then view the other&apos;s machines and agents, read-only; sharing a
+        computer to run on is chosen when joining.
       </p>
       {code && (
         <>
@@ -132,7 +209,7 @@ function Pairing() {
           {joining.busy ? 'Joining…' : 'Join'}
         </button>
       </form>
-      {joining.error && <p className={s.error}>{joining.error}</p>}
+      {!joining.nearby && status}
       {lists.networks.length > 0 && (
         <ul className={s.peers}>
           {lists.networks.map(n => (
@@ -163,12 +240,15 @@ export function AddMachine({ className, settings }: { className?: string; settin
     () =>
       hub.on(msg => {
         if (msg.t === 'join') setJoin(msg)
+        // A hub that restarted shows this computer nearby again while this is open.
+        else if (msg.t === 'snapshot' && dialog.current?.open) hub.send({ t: 'nearby', on: true })
       }),
     [],
   )
   function open() {
     // Addresses change as networks come and go, so ask each time.
     hub.send({ t: 'join' })
+    hub.send({ t: 'nearby', on: true })
     dialog.current?.showModal()
   }
 
@@ -185,7 +265,15 @@ export function AddMachine({ className, settings }: { className?: string; settin
         <Plus />
       </button>
       {createPortal(
-        <dialog ref={dialog} className={`${d.dialog} ${s.add}`} closedby="any" onClose={() => setShown(false)}>
+        <dialog
+          ref={dialog}
+          className={`${d.dialog} ${s.add}`}
+          closedby="any"
+          onClose={() => {
+            setShown(false)
+            hub.send({ t: 'nearby', on: false })
+          }}
+        >
           <div className={d.form}>
             <h2>Add a machine</h2>
             <p className={d.muted}>
