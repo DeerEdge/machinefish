@@ -80,6 +80,7 @@ ipcMain.handle('dictate', () => {
   Menu.sendActionToFirstResponder('startDictation:')
   return dictationOn()
 })
+ipcMain.handle('version', () => app.getVersion())
 // A notification's click brings the app to the front, as the chat it names opens.
 ipcMain.handle('focus', e => {
   const win = BrowserWindow.fromWebContents(e.sender)

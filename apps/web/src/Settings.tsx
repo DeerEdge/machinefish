@@ -1,4 +1,5 @@
 import { DEFAULT_FOLDER, type MachineState, type Settings as SettingsType } from '@machinefish/protocol'
+import { useEffect, useState } from 'react'
 import s from './Dialog.module.css'
 import { hub } from './hub'
 
@@ -12,6 +13,11 @@ export const notifying = () =>
 /** Retention: how long finished chats are kept, here and (opted in) in Claude Code on every machine; whether restored
  * terminals resume their Claude sessions; notifications; and the folder the start form begins with on each machine. */
 export function Settings({ settings, machines }: { settings: SettingsType; machines: MachineState[] }) {
+  // Only the desktop app knows its version; a browser on the hub has none to show.
+  const [version, setVersion] = useState('')
+  useEffect(() => {
+    window.machinefish?.version().then(setVersion)
+  }, [])
   function save(form: FormData) {
     localStorage.setItem('notify', form.get('notify') ? 'on' : 'off')
     // A browser asks once; the desktop app allows them.
@@ -77,6 +83,7 @@ export function Settings({ settings, machines }: { settings: SettingsType; machi
             <input name={`folder:${m.id}`} defaultValue={settings.folders?.[m.id]} placeholder={DEFAULT_FOLDER} />
           </label>
         ))}
+        {version && <p className={s.muted}>machinefish {version}</p>}
         <footer>
           <button type="submit" className={s.primary}>
             Save
