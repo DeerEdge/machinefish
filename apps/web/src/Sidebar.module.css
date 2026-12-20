@@ -20,6 +20,7 @@ button.row:focus-visible {
 
 /* Only rows that do something react to the pointer, so they read as clickable. */
 button.row:enabled:hover,
+a.row:hover,
 .row.selected {
   background: var(--hover);
 }

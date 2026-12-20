@@ -437,7 +437,7 @@ const remote = new WeakSet<WebSocket>()
 // Agents and views of computers paired over the DHT, by the computer's key.
 const via = new WeakMap<WebSocket, string>()
 // What a paired computer's view may ask for: what it can see, never a change, a terminal, a sign-in or the token.
-const READ_ONLY = new Set(['image'])
+const READ_ONLY = new Set(['image', 'session.watch', 'session.unwatch', 'search'])
 const NAME_TAKEN = 4009
 
 /** Lets an orchestrator act on another machine once the user allows it; its tool call waits until then. */
@@ -919,7 +919,8 @@ clients.on('connection', ws => {
       if (agent) json(agent, change)
     } else if (msg.t === 'session.watch' || msg.t === 'session.send') {
       const agent = agentSockets.get(msg.machineId)
-      if (!agent || typeof msg.key !== 'string') return
+      // A computer shared its machine with this hub, not with the computers that view it.
+      if (!agent || typeof msg.key !== 'string' || (via.has(ws) && named(msg.machineId))) return
       if (msg.t === 'session.send') return json(agent, { t: 'session.send', key: msg.key, text: String(msg.text) })
       const { ref, key, worker } = msg
       unwatch(w => w.client === ws && w.ref === ref)

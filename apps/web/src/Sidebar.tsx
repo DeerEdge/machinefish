@@ -1,6 +1,6 @@
 import type { MachineState, Settings, Task, TaskState, TerminalSession } from '@machinefish/protocol'
 import { FolderGit2, Gauge, ListChecks, Monitor, Search, SquareTerminal, X } from 'lucide-react'
-import { AddMachine } from './AddMachine'
+import { AddMachine, viewOf } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
 import { now, titleOf } from './activity'
 import { hub } from './hub'
@@ -8,6 +8,7 @@ import { NewTask, type Props as StartProps } from './NewTask'
 import { SHORTCUT } from './Search'
 import s from './Sidebar.module.css'
 import { sessionBlock } from './useLayout'
+import type { Network } from './useMachinefish'
 
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
 
@@ -126,6 +127,7 @@ function AgentRow({ task: t, all, online, host = t.machineId, selected, onSelect
 function SessionRow({
   session: t,
   machineId,
+  local,
   all,
   selected,
   onOpen,
@@ -133,6 +135,8 @@ function SessionRow({
 }: {
   session: TerminalSession
   machineId: string
+  /** Whether it's on this hub, where its agents can be closed. */
+  local: boolean
   all: TaskState[]
   selected: string
   onOpen: (worker?: string) => void
@@ -182,7 +186,15 @@ function SessionRow({
       {agents.length > 0 && (
         <div className={s.children}>
           {agents.map(c => (
-            <AgentRow key={c.id} task={c} all={all} online host={machineId} selected={selected} onSelect={onSelect} />
+            <AgentRow
+              key={c.id}
+              task={c}
+              all={all}
+              online={local}
+              host={machineId}
+              selected={selected}
+              onSelect={onSelect}
+            />
           ))}
         </div>
       )}
@@ -206,7 +218,8 @@ function MachineTree({
   onOpenTerminal,
   onOpenSession,
   sessionKeys,
-}: Props & { m: MachineState; all: TaskState[]; start: StartProps; sessionKeys: Set<string> }) {
+  view,
+}: Props & { m: MachineState; all: TaskState[]; start: StartProps; sessionKeys: Set<string>; view?: string }) {
   const tasks = all.filter(t => t.machineId === m.id)
   // Agents a terminal started show under its Claude session, or without one (or once it's gone) at the top.
   const top = (t: TaskState) => !t.parentId || (!sessionKeys.has(t.parentId) && !all.some(p => p.id === t.parentId))
@@ -218,13 +231,13 @@ function MachineTree({
           type="button"
           className={cx(s.row, s.machine, !m.online && s.offline)}
           disabled={!m.online}
-          title={`Open a terminal on ${m.id}`}
+          title={view ? `View ${m.id}, read only` : `Open a terminal on ${m.id}`}
           onClick={() => onOpenTerminal(m.id)}
         >
           <Monitor /> {m.id} <span className={s.meta}>{m.online ? tasks.length : 'offline'}</span>
           {m.online && m.cpu.length > 1 && <Spark values={m.cpu} />}
         </button>
-        {m.online && <NewTask className={s.add} machine={m.id} {...start} />}
+        {m.online && !view && <NewTask className={s.add} machine={m.id} {...start} />}
       </div>
       {m.online &&
         m.sessions?.map(t => (
@@ -232,6 +245,7 @@ function MachineTree({
             key={t.sessionId}
             session={t}
             machineId={m.id}
+            local={!view}
             all={all}
             selected={selected}
             onOpen={worker => onOpenSession(m.id, t.key, worker)}
@@ -244,7 +258,14 @@ function MachineTree({
             <FolderGit2 /> {repo.split('/').pop()}
           </div>
           {list.map(t => (
-            <AgentRow key={t.id} task={t} all={all} online={m.online} selected={selected} onSelect={onSelect} />
+            <AgentRow
+              key={t.id}
+              task={t}
+              all={all}
+              online={m.online && !view}
+              selected={selected}
+              onSelect={onSelect}
+            />
           ))}
         </div>
       ))}
@@ -254,6 +275,7 @@ function MachineTree({
 
 type SidebarProps = Props & {
   machines: MachineState[]
+  networks: Network[]
   tasks: TaskState[]
   settings: Settings
   onSearch: () => void
@@ -264,6 +286,7 @@ type SidebarProps = Props & {
 
 export function Sidebar({
   machines,
+  networks,
   tasks,
   settings,
   onSearch,
@@ -305,6 +328,32 @@ export function Sidebar({
           {...props}
         />
       ))}
+      {networks.map(n => {
+        // Its chats open in that hub's read-only view, in this window.
+        const go = () => location.assign(viewOf(n.key))
+        return (
+          <div key={n.key}>
+            <div className={s.section} title={n.error}>
+              {n.name}
+              <span className={s.meta}>{n.error ? 'unreachable' : 'read only'}</span>
+            </div>
+            {n.machines.map(m => (
+              <MachineTree
+                key={m.id}
+                m={m}
+                all={n.tasks}
+                start={{ machines, tasks, settings, onStart: onStartTask }}
+                sessionKeys={new Set(n.machines.flatMap(m => (m.online && m.sessions?.map(t => t.key)) || []))}
+                view={n.key}
+                selected=""
+                onSelect={go}
+                onOpenTerminal={go}
+                onOpenSession={go}
+              />
+            ))}
+          </div>
+        )
+      })}
     </nav>
   )
 }

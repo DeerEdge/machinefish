@@ -18,7 +18,7 @@ import { UpdateNotice } from './UpdateNotice'
 import u from './UpdateNotice.module.css'
 import { Usage } from './Usage'
 import { sessionBlock, useLayout } from './useLayout'
-import { useMachinefish } from './useMachinefish'
+import { useMachinefish, useNetworks } from './useMachinefish'
 
 const views = ['Workspace', 'Machines', 'Plugins', 'Settings'] as const
 type Theme = 'light' | 'dark'
@@ -47,6 +47,7 @@ export function App() {
   const [theme, setTheme] = useState(initialTheme)
   const [searching, setSearching] = useState(false)
   const { machines, tasks, requests, loaded, settings, spent, notice } = useMachinefish()
+  const networks = useNetworks(!network)
   // Agents an orchestrator's wait closed are only opened from its chat.
   const listed = tasks.filter(t => !t.closed)
   // A chat's view is its top chat's: the one the user started, or the terminal session an agent came from.
@@ -197,6 +198,7 @@ export function App() {
       {!wide && (
         <Sidebar
           machines={machines}
+          networks={networks}
           tasks={listed}
           settings={settings}
           selected={(focused?.kind === 'task' ? focused.target : focused?.id) ?? ''}
@@ -228,7 +230,7 @@ export function App() {
             )
           )
         ) : view === 'Machines' ? (
-          <Machines machines={machines} />
+          <Machines machines={[...machines, ...networks.flatMap(n => n.machines.map(m => ({ ...m, from: n.name })))]} />
         ) : view === 'Plugins' ? (
           <Plugins machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
         ) : view === 'Settings' ? (

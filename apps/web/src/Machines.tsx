@@ -139,7 +139,10 @@ export function AccountsList({ m, onRun }: { m: Pick<MachineState, 'id' | 'onlin
   )
 }
 
-function MachineCard({ m }: { m: MachineState }) {
+/** A machine, and the joined hub's name when it's that hub's. */
+type Shown = MachineState & { from?: string }
+
+function MachineCard({ m }: { m: Shown }) {
   const st = m.stats
   const net = Math.max(1, ...m.netRx, ...m.netTx)
   return (
@@ -148,6 +151,7 @@ function MachineCard({ m }: { m: MachineState }) {
         <Monitor /> {m.id} <i className={cx(s.dot, m.online && s.online)} />
       </h3>
       <p className={s.meta}>
+        {m.from && `${m.from}, read only · `}
         {m.os} {m.osVersion} · {m.arch} · {m.online ? (st ? `up ${duration(st.uptime)}` : 'connecting') : 'offline'}
       </p>
 
@@ -226,12 +230,12 @@ function MachineCard({ m }: { m: MachineState }) {
   )
 }
 
-export function Machines({ machines }: { machines: MachineState[] }) {
+export function Machines({ machines }: { machines: Shown[] }) {
   if (!machines.length) return <p className={s.empty}>No machines connected.</p>
   return (
     <div className={s.grid}>
       {machines.map(m => (
-        <MachineCard key={m.id} m={m} />
+        <MachineCard key={`${m.from}/${m.id}`} m={m} />
       ))}
     </div>
   )
