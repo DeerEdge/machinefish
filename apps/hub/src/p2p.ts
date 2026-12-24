@@ -540,10 +540,15 @@ function tunnel(key: string) {
   if (made) return made.port
   const tcp = createServer(socket => {
     const stream = dial(Buffer.from(key, 'hex'))
-    stream.on('open', () => report(key))
+    let opened = false
+    stream.on('open', () => {
+      opened = true
+      report(key)
+    })
+    // Only a connection that never opened says the hub can't be reached; one that drops later just reconnects.
     stream.on('error', (e: Error) => {
       console.error(`p2p: ${e.message}`)
-      report(key, UNREACHABLE)
+      if (!opened) report(key, UNREACHABLE)
     })
     const close = () => {
       socket.destroy()
