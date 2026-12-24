@@ -685,6 +685,14 @@ export const named = (id: string) => names.has(id)
 
 /** The paired computer a request came from over the DHT; undefined for any other request. */
 export const peerKey = (req: IncomingMessage) => peerOf.get(req.socket)
+/** The paired computer a request came from over the DHT if each may run chats on the other, so the chats this hub
+ * runs there may use its tools, which can do nothing there that computer can't already. */
+export const mutual = (req: IncomingMessage) => {
+  const key = peerKey(req)
+  return key && can(peers.get(key)?.permission, 'share') && can(networks.get(key)?.permission, 'share')
+    ? key
+    : undefined
+}
 /** Whether a request came over the DHT from a paired computer that may do this. */
 export const may = (req: IncomingMessage, want: 'read' | 'share') =>
   can(peers.get(peerKey(req) ?? '')?.permission, want)
