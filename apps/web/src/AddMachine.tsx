@@ -36,12 +36,19 @@ function Copyable({ text, token, shown }: { text: string; token: string; shown: 
 
 function PermissionPicker(props: { label: string; value: Permission; onChange: (p: Permission) => void }) {
   return (
-    <select aria-label={props.label} value={props.value} onChange={e => props.onChange(e.target.value as Permission)}>
-      {Object.entries(PERMISSIONS).map(([p, name]) => (
-        <option key={p} value={p}>
-          {name}
-        </option>
-      ))}
+    <select
+      aria-label={props.label}
+      value={props.value === 'share' ? 'both' : props.value}
+      onChange={e => props.onChange(e.target.value as Permission)}
+    >
+      {/* `share` is from before sharing included reading: the same as both. */}
+      {Object.entries(PERMISSIONS)
+        .filter(([p]) => p !== 'share')
+        .map(([p, name]) => (
+          <option key={p} value={p}>
+            {name}
+          </option>
+        ))}
     </select>
   )
 }
@@ -218,7 +225,7 @@ function Pairing() {
                 {n.name} · {PERMISSIONS[n.permission]}
                 {n.error && <span className={s.error}>{n.error}</span>}
               </span>
-              {n.permission !== 'share' && <a href={viewOf(n.key)}>View</a>}
+              <a href={viewOf(n.key)}>View</a>
               <button type="button" onClick={() => hub.send({ t: 'network.leave', key: n.key })}>
                 Leave
               </button>

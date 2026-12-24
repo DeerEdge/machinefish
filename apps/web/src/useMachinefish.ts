@@ -93,14 +93,14 @@ export function useMachinefish() {
 
 export type Network = Peer & Pick<ReturnType<typeof shown>, 'machines' | 'tasks'>
 
-/** The hubs this computer joined and may view, each with its live machines and tasks. */
+/** The hubs this computer joined (each may be viewed), each with its live machines and tasks. */
 export function useNetworks(enabled: boolean) {
   const [joined, setJoined] = useState<Peer[]>([])
   const [states, setStates] = useState<Record<string, State>>({})
   useEffect(() => {
     if (!enabled) return
     const off = hub.on(msg => {
-      if (msg.t === 'peers') setJoined(msg.networks.filter(n => n.permission !== 'share'))
+      if (msg.t === 'peers') setJoined(msg.networks)
     })
     hub.send({ t: 'peers' })
     return off
