@@ -280,7 +280,7 @@ export type Join = { token: string; port: number; addresses: string[] }
 /** What a computer that joined a hub with an access code may do there: view it (`read`), lend it this computer
  * (`share`: the hub runs terminals and agents on it), or both. */
 export type Permission = 'read' | 'share' | 'both'
-export const PERMISSIONS: Record<Permission, string> = { read: 'Read', share: 'Share', both: 'Read & share' }
+export const PERMISSIONS: Record<Permission, string> = { read: 'Read', share: 'Read & share', both: 'Read & share' }
 /** A computer paired with this hub, or a hub this computer joined, by its public key (hex); `error`: why this
  * computer can't reach that hub now. */
 export type Peer = { key: string; name: string; permission: Permission; error?: string }

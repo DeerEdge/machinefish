@@ -85,11 +85,11 @@ const next = (stream: Socket, ms = 30_000) =>
     stream.once('close', done)
     stream.once('data', done)
   })
-const can = (p: Permission | undefined, want: 'read' | 'share') => p === want || p === 'both'
+// Sharing includes reading: a computer that runs a hub's chats sees them. `share` alone is from before, the same as both.
+const can = (p: Permission | undefined, want: 'read' | 'share') => !!p && (want === 'read' || p !== 'read')
 const known = (p: unknown): p is Permission => typeof p === 'string' && Object.hasOwn(PERMISSIONS, p)
 // What both allow: a joined hub can take away what this computer chose to do there, never add to it.
-const meet = (chose: Permission, may: Permission) =>
-  may === chose || may === 'both' ? chose : chose === 'both' ? may : undefined
+const meet = (chose: Permission, may: Permission): Permission => (chose === 'read' || may === 'read' ? 'read' : chose)
 // A joined computer's request to hear what it may do here, now and whenever that changes.
 const WATCH = '{"watch":true}'
 
