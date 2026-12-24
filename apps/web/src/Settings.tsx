@@ -1,5 +1,11 @@
-import { DEFAULT_FOLDER, type MachineState, type Settings as SettingsType } from '@machinefish/protocol'
-import { useEffect, useState } from 'react'
+import {
+  CHAT_ACCESS,
+  type ChatAccess,
+  DEFAULT_FOLDER,
+  type MachineState,
+  type Settings as SettingsType,
+} from '@machinefish/protocol'
+import { Fragment, useEffect, useState } from 'react'
 import s from './Dialog.module.css'
 import { hub } from './hub'
 import { checkUpdate, installUpdate, restartLater, running, useUpdate } from './UpdateNotice'
@@ -11,8 +17,27 @@ export const notifying = () =>
   typeof Notification !== 'undefined' &&
   Notification.permission === 'granted'
 
+/** What a machine's chats may do, with what the level chosen means. */
+function AccessSelect({ machine, saved = 'sandboxed' }: { machine: string; saved?: ChatAccess }) {
+  const [level, setLevel] = useState(saved)
+  return (
+    <label>
+      Chat access on {machine}
+      <select name={`access:${machine}`} value={level} onChange={e => setLevel(e.target.value as ChatAccess)}>
+        {Object.entries(CHAT_ACCESS).map(([value, [name]]) => (
+          <option key={value} value={value}>
+            {name}
+          </option>
+        ))}
+      </select>
+      <span className={s.muted}>{CHAT_ACCESS[level][1]}</span>
+    </label>
+  )
+}
+
 /** Retention: how long finished chats are kept, here and (opted in) in Claude Code on every machine; whether restored
- * terminals resume their Claude sessions; notifications; and the folder the start form begins with on each machine. */
+ * terminals resume their Claude sessions; notifications; and the folder the start form begins with and what chats may
+ * do on each machine. */
 export function Settings({ settings, machines }: { settings: SettingsType; machines: MachineState[] }) {
   // Only the desktop app knows its version; a browser on the hub has none to show.
   const [version, setVersion] = useState('')
@@ -35,10 +60,14 @@ export function Settings({ settings, machines }: { settings: SettingsType; machi
     const days = Number(form.get('days'))
     // Machines not connected right now keep theirs.
     const folders = { ...settings.folders }
+    const access = { ...settings.access }
     for (const m of machines) {
       const folder = String(form.get(`folder:${m.id}`) ?? '').trim()
       if (folder) folders[m.id] = folder
       else delete folders[m.id]
+      const level = form.get(`access:${m.id}`) as ChatAccess | null
+      if (level && level !== 'sandboxed') access[m.id] = level
+      else delete access[m.id]
     }
     hub.send({
       t: 'settings',
@@ -47,6 +76,7 @@ export function Settings({ settings, machines }: { settings: SettingsType; machi
         retentionDays: form.get('retain') ? days : undefined,
         claudeCleanup: !!form.get('claude'),
         folders,
+        access,
         resumeClaude: !!form.get('resume'),
       },
     })
@@ -88,10 +118,14 @@ export function Settings({ settings, machines }: { settings: SettingsType; machi
           Notify me when a chat finishes, fails or needs me while machinefish is in the background
         </label>
         {machines.map(m => (
-          <label key={m.id}>
-            Default folder on {m.id}
-            <input name={`folder:${m.id}`} defaultValue={settings.folders?.[m.id]} placeholder={DEFAULT_FOLDER} />
-          </label>
+          <Fragment key={m.id}>
+            <label>
+              Default folder on {m.id}
+              <input name={`folder:${m.id}`} defaultValue={settings.folders?.[m.id]} placeholder={DEFAULT_FOLDER} />
+            </label>
+            {/* A paired computer's agent runs this hub's chats sandboxed, whatever is set here. */}
+            {!m.peer && <AccessSelect machine={m.id} saved={settings.access?.[m.id]} />}
+          </Fragment>
         ))}
         <footer>
           {version && (

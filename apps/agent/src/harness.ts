@@ -3,7 +3,15 @@ import { existsSync, globSync, readdirSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { type Cli, EFFORTS, findModel, PROVIDERS, type Task, type TaskEvent } from '@machinefish/protocol'
+import {
+  type ChatAccess,
+  type Cli,
+  EFFORTS,
+  findModel,
+  PROVIDERS,
+  type Task,
+  type TaskEvent,
+} from '@machinefish/protocol'
 
 // Each CLI's own plan tool, whose steps the chat and the Tasks view show.
 const PLAN = {
@@ -87,23 +95,29 @@ const STORES = [
  * settings, plugins and CLAUDE.md still apply. Sandboxed: the OS, not permission prompts nobody could answer,
  * contains a run's commands, so they run unprompted. They may write the worktree, the repository's git data (to
  * commit) and package stores, not read secrets, and reach any host but this machine's own services (the hub's local
- * UI hands out terminals). */
-const settings = (denyWrite: string[] = [], hooks?: object) => [
-  '--setting-sources',
-  'project,local',
-  '--settings',
-  JSON.stringify({
-    disableClaudeAiConnectors: true,
-    hooks,
-    sandbox: {
-      enabled: true,
-      autoAllowBashIfSandboxed: true,
-      allowUnsandboxedCommands: false,
-      filesystem: { denyRead: secrets(), allowWrite: STORES, denyWrite },
-      network: { allowedDomains: ['*'] },
-    },
-  }),
-]
+ * UI hands out terminals). With the user's tools, their settings, plugins and connectors load too, and commands may
+ * run local servers: on macOS that also opens every local port to them, the hub's among them, as the sandbox can't
+ * allow binding without it. With full access, it's the user's own Claude Code, with only the hooks given. */
+function settings(access: ChatAccess, denyWrite: string[] = [], hooks?: object) {
+  const sources = ['--setting-sources', access === 'sandboxed' ? 'project,local' : 'user,project,local']
+  if (access === 'full') return [...sources, ...(hooks ? ['--settings', JSON.stringify({ hooks })] : [])]
+  const tools = access === 'tools'
+  return [
+    ...sources,
+    '--settings',
+    JSON.stringify({
+      disableClaudeAiConnectors: !tools || undefined,
+      hooks,
+      sandbox: {
+        enabled: true,
+        autoAllowBashIfSandboxed: true,
+        allowUnsandboxedCommands: false,
+        filesystem: { denyRead: secrets(), allowWrite: STORES, denyWrite },
+        network: { allowedDomains: ['*'], allowLocalBinding: tools || undefined },
+      },
+    }),
+  ]
+}
 export const UNSANDBOXED = `Unsandboxed: Claude Code's sandbox can't run here (it needs macOS, or Linux or WSL2 with \
 bubblewrap and socat), so this run's commands aren't contained and only allowlisted checks and git commands run.`
 // Where the sandbox can't run, commands fall back to permission rules: these run without an approval nobody can give.
@@ -127,23 +141,31 @@ const WEB = ['WebSearch', 'WebFetch']
 // Claude's own subagents run inside its chat, out of the user's sight: an orchestrator's workers go through
 // start_worker. Only the web-fetch agent, which reads a page for it, may run (Task is the older name of Agent).
 const WEB_FETCH_ONLY = {
-  PreToolUse: [
+  matcher: 'Agent|Task',
+  hooks: [
     {
-      matcher: 'Agent|Task',
-      hooks: [
-        {
-          type: 'command',
-          command: `grep -Eq '"subagent_type": ?"web-fetch"' || { echo 'Only the web-fetch agent runs here: start \
+      type: 'command',
+      command: `grep -Eq '"subagent_type": ?"web-fetch"' || { echo 'Only the web-fetch agent runs here: start \
 workers with start_worker.' >&2; exit 2; }`,
-        },
-      ],
+    },
+  ],
+}
+// The user's claude.ai connectors, whose names only claude.ai knows, so no allow rule can name them; a headless run
+// can't approve their tools.
+const CONNECTORS = {
+  matcher: 'mcp__claude_ai_.*',
+  hooks: [
+    {
+      type: 'command',
+      command: `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'`,
     },
   ],
 }
 
 // Headless runs can't approve tools, so orchestrators and workers may use the MCP servers of the plugins the project
-// enables: they were installed for its agents to use. Verifiers keep to their checks.
-async function pluginTools() {
+// enables: they were installed for its agents to use. With the user's tools, also their own MCP servers and Claude in
+// Chrome's. Verifiers keep to their checks.
+async function pluginTools(mine: boolean) {
   const file = path.join(os.homedir(), '.claude', 'plugins', 'installed_plugins.json')
   const json = (f: string) =>
     readFile(f, 'utf8')
@@ -158,39 +180,56 @@ async function pluginTools() {
       for (const server of [...servers(mcp.mcpServers ?? mcp), ...servers(manifest.mcpServers)])
         rules.add(`mcp__plugin_${id.split('@')[0]}_${server}`)
     }
+  if (mine)
+    for (const server of [
+      'claude-in-chrome',
+      ...servers((await json(path.join(os.homedir(), '.claude.json'))).mcpServers),
+    ])
+      rules.add(`mcp__${server}`)
   return [...rules]
 }
 
-/** Tells a run its role and what it may do; orchestrators also get the hub's tools, under their own token. */
-export async function roleArgs(task: Task, mcpUrl: string, gitDir: string, token?: string) {
+/** Tells a run its role and what it may do at the machine's access level; orchestrators also get the hub's tools,
+ * under their own token. */
+export async function roleArgs(
+  task: Task,
+  mcpUrl: string,
+  gitDir: string,
+  token?: string,
+  access: ChatAccess = 'sandboxed',
+) {
   const system = (role: string) => [
     '--append-system-prompt',
     [role, sharedInstructions('claude', task)].filter(Boolean).join('\n\n'),
   ]
   // A verifier's worktree is its own checkout, so installs and builds may write there, but not the repository's git
-  // data, where it could move the branch under review. Default mode refuses its file edits.
+  // data, where it could move the branch under review. Default mode refuses its file edits. It stays sandboxed at
+  // every level: checking needs nothing more.
   if (task.role === 'verifier')
     return [
       '--permission-mode',
       'default',
-      ...settings([gitDir]),
+      ...settings('sandboxed', [gitDir]),
       ...system(VERIFIER),
       '--allowedTools',
       ...WEB,
       ...CHECKS,
     ]
   const worker = task.role === 'worker' || !token
-  // acceptEdits: file edits in the worktree run unprompted; edits elsewhere need an approval nobody can give.
+  const hooks = [...(worker ? [] : [WEB_FETCH_ONLY]), ...(access === 'tools' ? [CONNECTORS] : [])]
+  // acceptEdits: file edits in the worktree run unprompted; edits elsewhere need an approval nobody can give. Full
+  // access skips every check, as the run can't ask.
   const allowed = [
     '--permission-mode',
-    'acceptEdits',
-    ...settings([], worker ? undefined : WEB_FETCH_ONLY),
+    access === 'full' ? 'bypassPermissions' : 'acceptEdits',
+    ...settings(access, [], hooks.length ? { PreToolUse: hooks } : undefined),
+    ...(access === 'sandboxed' ? [] : ['--chrome']),
     '--allowedTools',
     'Bash(git add:*)',
     'Bash(git commit:*)',
     ...WEB,
     ...CHECKS,
-    ...(await pluginTools()),
+    ...(await pluginTools(access === 'tools')),
   ]
   if (worker) return [...allowed, ...system(WORKER('commit your changes to your branch with a clear message'))]
   // alwaysLoad: its tools come with the prompt rather than behind a tool search, so the agent sees them first.
@@ -231,21 +270,23 @@ export const toml = (v: unknown): string =>
     : JSON.stringify(v)
 
 // Codex's sandbox as a permission profile, since its workspace-write mode can't hide files; its proxy lets commands
-// reach any host but this machine's own services, which plain network access would let through.
-const codexProfile = (more: string[][] = []) =>
+// reach any host but this machine's own services, which plain network access would let through. With the user's
+// tools, commands may run local servers, which opens this machine's services to them too.
+const codexProfile = (more: string[][] = [], tools = false) =>
   toml({
     extends: ':workspace',
     filesystem: Object.fromEntries([...secrets().map(p => [p, 'deny']), ...STORES.map(p => [p, 'write']), ...more]),
-    network: { enabled: true, domains: { '*': 'allow' } },
+    network: { enabled: true, domains: { '*': 'allow' }, ...(tools && { allow_local_binding: true }) },
   })
 
-/** Turns off the user's MCP servers, which Codex would load into every run; `-c` can only do it one by one. */
-function codexMcpOff() {
+/** Turns off the user's MCP servers, which Codex would load into every run, or with their tools approves those
+ * servers' tools up front, as nobody could answer; `-c` can only do it one by one. */
+function codexMcp(tools: boolean) {
   try {
     const config = readFileSync(path.join(CODEX_HOME, 'config.toml'))
     return [...String(config).matchAll(/^\[mcp_servers\.("?)([\w-]+)\1\]/gm)].flatMap(m => [
       '-c',
-      `mcp_servers.${m[2]}.enabled=false`,
+      tools ? `mcp_servers.${m[2]}.default_tools_approval_mode="approve"` : `mcp_servers.${m[2]}.enabled=false`,
     ])
   } catch {
     return [] // no config, no servers
@@ -269,14 +310,17 @@ const gitWrites = ({ gitDir, commonDir }: CodexOrchestrator) => [
  * stores but not the repository's .git, so it can't commit; its changes are committed for it when it finishes. An
  * orchestrator's may also commit and merge, and gets the hub's tools under its own token, which its environment
  * holds as MACHINEFISH_MCP_TOKEN, kept from the commands it runs. It never asks for approval: nobody could answer. `-c`,
- * since `exec resume` has no sandbox flag. */
+ * since `exec resume` has no sandbox flag. With the user's tools, their MCP servers and browser stay on; with full
+ * access, there's no sandbox either. A verifier stays sandboxed at every level. */
 export function codexArgs(
   task: Task,
   prompt: string,
   session?: string,
   images: string[] = [],
   orchestrator?: CodexOrchestrator,
+  access: ChatAccess = 'sandboxed',
 ) {
+  const level = task.role === 'verifier' ? 'sandboxed' : access
   // Its wait blocks for up to 600 s, past Codex's default tool timeout, and approval_policy never would refuse its
   // tools unless they're approved up front.
   const machinefish = orchestrator && {
@@ -289,7 +333,7 @@ export function codexArgs(
   const args = [
     '--json',
     ...modelArgs(task),
-    ...codexMcpOff(),
+    ...codexMcp(level !== 'sandboxed'),
     ...(machinefish
       ? [
           '-c',
@@ -298,22 +342,26 @@ export function codexArgs(
           'shell_environment_policy.exclude=["MACHINEFISH_MCP_TOKEN"]',
         ]
       : []),
-    '-c',
-    'approval_policy="never"',
-    '-c',
-    'features.network_proxy=true',
-    '-c',
-    'default_permissions="machinefish"',
-    '-c',
-    `permissions.machinefish=${codexProfile(orchestrator && gitWrites(orchestrator))}`,
+    ...(level === 'full'
+      ? ['--dangerously-bypass-approvals-and-sandbox']
+      : [
+          '-c',
+          'approval_policy="never"',
+          '-c',
+          'features.network_proxy=true',
+          '-c',
+          'default_permissions="machinefish"',
+          '-c',
+          `permissions.machinefish=${codexProfile(orchestrator && gitWrites(orchestrator), level === 'tools')}`,
+        ]),
     // Its plan tool, whose steps the chat and the Tasks view show.
     '-c',
     'tools.update_plan.enabled=true',
-    // Off: they take over this computer's screen or the user's own browser, which nobody watching a chat agreed to.
+    // Off: they take over this computer's screen or the user's own browser, which nobody watching a chat agreed to;
+    // the browser is the user's to allow, as Claude in Chrome is.
     '-c',
     'features.computer_use=false',
-    '-c',
-    'features.browser_use_external=false',
+    ...(level === 'sandboxed' ? ['-c', 'features.browser_use_external=false'] : []),
     ...(shared ? ['-c', `developer_instructions=${toml(shared)}`] : []),
     ...images.flatMap(file => ['-i', file]),
     '--',
