@@ -213,6 +213,9 @@ function BlockView({
             <TaskView
               task={task}
               branch={machines.find(m => m.id === task.machineId && m.online)?.branches?.find(b => b.id === task.id)}
+              access={
+                machines.some(m => m.id === task.machineId && m.peer) ? undefined : settings.access?.[task.machineId]
+              }
               focus={layout.focused === block.id}
             />
           </Workspace>

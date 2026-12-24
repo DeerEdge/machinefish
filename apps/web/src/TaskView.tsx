@@ -1,4 +1,4 @@
-import type { Branch, TaskState } from '@machinefish/protocol'
+import { type Branch, CHAT_ACCESS, type ChatAccess, type TaskState } from '@machinefish/protocol'
 import { GitBranch, GitMerge, GitPullRequest, Trash2 } from 'lucide-react'
 import { count, modelOf } from './activity'
 import { Chat } from './Chat'
@@ -49,15 +49,32 @@ export function BranchActions({
   )
 }
 
-/** The task's chat, under where its work is. `focus`: the chat takes the keyboard as it opens. */
-export function TaskView({ task, branch, focus }: { task: TaskState; branch?: Branch; focus: boolean }) {
+/** The task's chat, under where its work is, and its machine's access level unless sandboxed. `focus`: the chat takes
+ * the keyboard as it opens. */
+export function TaskView({
+  task,
+  branch,
+  access = 'sandboxed',
+  focus,
+}: {
+  task: TaskState
+  branch?: Branch
+  access?: ChatAccess
+  focus: boolean
+}) {
   const idle = task.status !== 'running'
   return (
     <article className={s.task}>
       <header className={s.header}>
         <span className={s.meta}>
           <GitBranch />{' '}
-          {[`machinefish/${task.id}`, branch && whereIs(branch), modelOf(task), task.status]
+          {[
+            `machinefish/${task.id}`,
+            branch && whereIs(branch),
+            modelOf(task),
+            access !== 'sandboxed' && CHAT_ACCESS[access][0],
+            task.status,
+          ]
             .filter(Boolean)
             .join(' · ')}
         </span>

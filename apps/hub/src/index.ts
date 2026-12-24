@@ -7,6 +7,7 @@ import {
   type AgentMessage,
   type Answer,
   CATALOG,
+  CHAT_ACCESS,
   type Cli,
   type ClientMessage,
   type ClientRequest,
@@ -945,7 +946,8 @@ clients.on('connection', ws => {
       const agent = agentSockets.get(msg.machineId)
       if (agent) json(agent, { t: 'term.kill', key: msg.key })
     } else if (msg.t === 'settings') {
-      const { retentionDays, claudeCleanup, network, folders, resumeClaude, model, budgets, added } = msg.settings
+      const { retentionDays, claudeCleanup, network, folders, resumeClaude, model, budgets, added, access } =
+        msg.settings
       const days =
         typeof retentionDays === 'number' &&
         Number.isInteger(retentionDays) &&
@@ -980,6 +982,12 @@ clients.on('connection', ws => {
           budgets && typeof budgets === 'object'
             ? Object.fromEntries(
                 Object.entries(budgets).filter(([p, v]) => 'key' in (PROVIDERS[p as Provider] ?? {}) && cap(v)),
+              )
+            : undefined,
+        access:
+          access && typeof access === 'object'
+            ? Object.fromEntries(
+                Object.entries(access).filter(([, a]) => typeof a === 'string' && Object.hasOwn(CHAT_ACCESS, a)),
               )
             : undefined,
       }

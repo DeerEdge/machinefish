@@ -450,6 +450,8 @@ function sync(key: string) {
         ELECTRON_RUN_AS_NODE: '1',
         MACHINEFISH_HUB: `ws://127.0.0.1:${port}/agent`,
         MACHINEFISH_DATA: path.join(data, 'shared', key.slice(0, 16)),
+        // Its chats are that hub's, so they stay sandboxed whatever it asks for.
+        MACHINEFISH_SHARED: '1',
         // What this hub or app was started with is theirs alone.
         MACHINEFISH_TOKEN: undefined,
         MACHINEFISH_UI_DIR: undefined,

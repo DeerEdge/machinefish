@@ -22,6 +22,7 @@ import {
   type Accounts,
   type AgentMessage,
   type Branch,
+  type ChatAccess,
   type Cli,
   type Config,
   cloneTarget,
@@ -142,7 +143,15 @@ function flushOutput() {
 // Run by a hub to share this computer (as Node, from the desktop app's binary), it ends with that hub, and the shells
 // and runs it starts are ordinary ones, not pointed at that hub.
 process.on('disconnect', () => process.exit())
-for (const name of ['ELECTRON_RUN_AS_NODE', 'MACHINEFISH_HUB', 'MACHINEFISH_DATA', 'MACHINEFISH_MCP_TOKEN'])
+// Its chats are that hub's, which may not loosen what they can do here.
+const SHARED = !!process.env.MACHINEFISH_SHARED
+for (const name of [
+  'ELECTRON_RUN_AS_NODE',
+  'MACHINEFISH_HUB',
+  'MACHINEFISH_DATA',
+  'MACHINEFISH_MCP_TOKEN',
+  'MACHINEFISH_SHARED',
+])
   delete process.env[name]
 // `scrollback`: the output, as an older version saved it in place of a file.
 type Saved = { cwd?: string; sessionId?: string; scrollback?: string }
@@ -737,7 +746,9 @@ function claude(id: string, args: string[]) {
     }
     if (event.type === 'system' && event.subtype === 'init') {
       saveSession(id, event.session_id)
-      if (!event.sandbox_enabled) report(id, { type: 'error', message: UNSANDBOXED })
+      // Full access runs unsandboxed by choice.
+      if (!event.sandbox_enabled && !args.includes('bypassPermissions'))
+        report(id, { type: 'error', message: UNSANDBOXED })
     }
     if (event.type === 'rate_limit_event') {
       claudeRateLimit(event)
@@ -761,7 +772,7 @@ async function codex(task: Task, prompt: string, token?: string, session?: strin
   spawnRun(
     task.id,
     'codex',
-    codexArgs(task, prompt, session, images, orchestrator),
+    codexArgs(task, prompt, session, images, orchestrator, access()),
     e => {
       for (const event of translate(e)) report(task.id, event)
     },
@@ -775,7 +786,7 @@ async function codex(task: Task, prompt: string, token?: string, session?: strin
 async function claudeArgs(task: Task, token?: string) {
   const dir = path.join(WORKTREES, task.id)
   const gitDir = await run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], dir)
-  return [...modelArgs(task), ...(await roleArgs(task, MCP_URL, gitDir, token))]
+  return [...modelArgs(task), ...(await roleArgs(task, MCP_URL, gitDir, token, access()))]
 }
 
 async function runTask(task: Task, token?: string) {
@@ -1381,6 +1392,12 @@ async function changeMcp(change: McpChange) {
 // Claude sessions in the terminals, sent when they change; each poll finishes before the next is scheduled.
 let sessions: TerminalSession[] = []
 let settings: Settings = {}
+/** This machine's access level for a run as it starts, so a change applies from the next run on; anything else the
+ * hub might send counts as sandboxed. */
+function access(): ChatAccess {
+  const level = settings.access?.[info.id]
+  return !SHARED && (level === 'tools' || level === 'full') ? level : 'sandboxed'
+}
 // The hub's session.watch requests by its id, which end with its connection, and the file each follows: from when its
 // session is listed (a restored terminal's shows up a moment later) and anew when the terminal starts another session.
 type Watch = { key: string; worker?: string; file?: string; stop?: () => void }

@@ -230,7 +230,8 @@ export type Config = { plugins: string[]; marketplaces: Record<string, string>; 
  * `network`: accept agents from other computers (with the join token), not just this one; `folders`: machine id → the
  * folder the start form begins with there; `resumeClaude` (on unless false): a terminal restored after a restart
  * resumes the Claude session it had; `budgets`: a monthly USD cap per provider on what API keys pay for; `added`:
- * machine id → the folders cloned or opened there, which the sidebar lists before any chat runs in them. */
+ * machine id → the folders cloned or opened there, which the sidebar lists before any chat runs in them; `access`:
+ * machine id → what its chats may do (sandboxed unless set). */
 export type Settings = {
   retentionDays?: number
   claudeCleanup?: boolean
@@ -240,7 +241,23 @@ export type Settings = {
   resumeClaude?: boolean
   model?: string
   budgets?: Spent
+  access?: Record<string, ChatAccess>
 }
+
+/** What a machine's chats may do, each level with its name and what it means. A chat a paired computer starts here
+ * through sharing is always sandboxed, and a verifier keeps to its checks at every level. */
+export const CHAT_ACCESS = {
+  sandboxed: ['Sandboxed', 'Commands run in a sandbox, without your own Claude Code settings, plugins or connectors.'],
+  tools: [
+    'Your tools',
+    "Your plugins, MCP servers, connectors and Claude in Chrome load, and commands may run local servers. Secrets stay hidden, but a chat can reach this computer's services, machinefish included, so it isn't a firm boundary.",
+  ],
+  full: [
+    'Full access',
+    'No sandbox and no permission checks: chats run with your whole account and every file on this computer.',
+  ],
+} as const
+export type ChatAccess = keyof typeof CHAT_ACCESS
 
 /** USD per provider: what API keys paid this month (plans and local models add nothing), or a cap on it. */
 export type Spent = Partial<Record<Provider, number>>
