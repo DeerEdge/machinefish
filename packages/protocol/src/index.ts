@@ -199,8 +199,12 @@ export type Task = {
   session?: string
   /** What its runs used: their tokens, and the USD of the metered ones (an API key; plans and local models add $0). */
   spend?: Spend
-  /** Whether a paired computer's view started it, set by the hub: it runs sandboxed, without the hub's tools. */
+  /** Whether a paired computer's view started it, set by the hub unless it fully trusts that computer: it runs
+   * sandboxed, without the hub's tools. */
   peer?: true
+  /** Whether a paired computer's view started or prompted it: its agents ask before acting on a third computer's
+   * machine, and its tools work over the DHT only while that computer is trusted. */
+  relayed?: true
 }
 /** `last`: what its CLI reported its session had used by its last run, which a resumed run carries on from. */
 export type Spend = { usd: number; tokens: number; last?: { cost?: number; usage?: Record<string, number> } }
@@ -297,9 +301,15 @@ export function cloneTarget(typed: string) {
 export type Join = { token: string; port: number; addresses: string[] }
 
 /** What a computer that joined a hub with an access code may do there: view it (`read`), lend it this computer
- * (`share`: the hub runs terminals and agents on it), or both. */
-export type Permission = 'read' | 'share' | 'both'
-export const PERMISSIONS: Record<Permission, string> = { read: 'Read', share: 'Read & share', both: 'Read & share' }
+ * (`share`: the hub runs terminals and agents on it), or both; `trust`: both, and it may use all of the hub's chats
+ * as its user would, given only by the hub's user, never asked for. */
+export type Permission = 'read' | 'share' | 'both' | 'trust'
+export const PERMISSIONS: Record<Permission, string> = {
+  read: 'Read',
+  share: 'Read & share',
+  both: 'Read & share',
+  trust: 'Full trust',
+}
 /** A computer paired with this hub, or a hub this computer joined, by its public key (hex); `error`: why this
  * computer can't reach that hub now. */
 export type Peer = { key: string; name: string; permission: Permission; error?: string }
