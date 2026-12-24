@@ -44,6 +44,7 @@ import {
   leave,
   lists,
   may,
+  mutual,
   named,
   openP2p,
   pairNearby,
@@ -1095,8 +1096,10 @@ const types: Record<string, string> = {
 }
 
 const server = createServer(async (req, res) => {
-  // The network may only reach /agent (an upgrade, not handled here); the UI and /mcp stay on this computer.
-  if (!local(req)) return res.writeHead(403).end()
+  // The network may only reach /agent (an upgrade, not handled here); the UI and /mcp stay on this computer, but for
+  // the chats this hub runs on a computer paired both ways.
+  const peer = req.url === '/mcp' ? mutual(req) : undefined
+  if (!local(req) && !peer) return res.writeHead(403).end()
   if (req.url === '/mcp') {
     const token = req.headers.authorization?.replace(/^Bearer /, '') ?? ''
     // A terminal's agents start in the folder its CLI runs in, which claude and codex send as a header.
@@ -1105,6 +1108,9 @@ const server = createServer(async (req, res) => {
     const caller = terminal
       ? { ...terminal, repo: typeof repo === 'string' && repo ? repo : terminal.repo }
       : tasks.get(tokens.get(token) ?? '')
+    // Over the DHT, only a chat running on that very computer, with its own token.
+    const agent = caller && agentSockets.get(caller.machineId)
+    if (peer && (terminal || !agent || via.get(agent) !== peer)) return res.writeHead(403).end()
     return caller && req.method === 'POST' ? serveMcp(hub, caller, req, res) : res.writeHead(401).end()
   }
   const file = path.join(UI_DIR, path.normalize(new URL(req.url ?? '/', 'http://hub').pathname))
