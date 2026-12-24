@@ -51,6 +51,7 @@ import {
   peerKey,
   setPeer,
   showNearby,
+  trusted,
   view,
 } from './p2p.ts'
 
@@ -488,7 +489,8 @@ const broadcastMachine = (machine: MachineState) => {
 // What a paired computer's view may ask for: what it can see, never a change, a terminal, a sign-in or the token.
 const READ_ONLY = new Set(['image', 'session.watch', 'session.unwatch', 'search'])
 // What a view may also do once each computer shares with the other: start, follow up and stop chats, as the user here
-// would. Never settings, terminals, pairing, installs or approvals (its chats get no tools to ask for them).
+// would. Never settings, terminals, pairing or installs, nor approvals but between trusted computers (other chats of
+// its own get no tools to ask for them).
 const CHAT = new Set([
   'task.start',
   'task.send',
@@ -504,16 +506,23 @@ const CHAT = new Set([
  * another computer shared its machine with this hub, not with the computers that view it. */
 function viewMay(key: string, msg?: ClientRequest) {
   if (!msg || READ_ONLY.has(msg.t)) return !!msg
+  const trust = trusted(key)
+  const ours = (machineId: unknown) => typeof machineId === 'string' && (named(machineId) ?? key) === key
+  // Trusted, it may also answer the requests of chats on those machines, to act on those machines only.
+  if (trust && msg.t === 'request.answer') {
+    const request = pending.get(msg.id)
+    return !!request && ours(request.from) && ours(request.to)
+  }
   // A computer picks its own permission as it pairs, so this hub's choice to share there counts too.
   if (!CHAT.has(msg.t) || !mutual(key)) return false
-  // Chats of its own, not agents of this hub's orchestrators.
-  if (msg.t === 'task.start' && msg.parentId !== undefined) return false
-  if (msg.t === 'task.start' || msg.t === 'folder')
-    return typeof msg.machineId === 'string' && (named(msg.machineId) ?? key) === key
-  // The rest act on a chat, by its id: only one a view started (never this hub's user's own), and its merge and
-  // discard only in the repository its branch is in.
+  // Chats of its own, not agents of this hub's orchestrators; trusted, agents of any chat on those machines.
+  if (msg.t === 'task.start' && msg.parentId !== undefined && !(trust && ours(tasks.get(msg.parentId)?.machineId)))
+    return false
+  if (msg.t === 'task.start' || msg.t === 'folder') return ours(msg.machineId)
+  // The rest act on a chat, by its id: only one a view started (never this hub's user's own, unless trusted), and its
+  // merge and discard only in the repository its branch is in.
   const task = 'id' in msg ? tasks.get(String(msg.id)) : undefined
-  if (!task?.peer || (named(task.machineId) ?? key) !== key) return false
+  if (!task || !(trust || task.peer) || !ours(task.machineId)) return false
   return (
     !('repo' in msg) || !!machines.get(task.machineId)?.branches?.some(b => b.id === task.id && b.repo === msg.repo)
   )
@@ -525,7 +534,9 @@ const looking = new Set<WebSocket>()
 /** Lets an orchestrator act on another machine once the user allows it; its tool call waits until then. */
 function permit(caller: TaskState, to: string, action: string) {
   const pair = `${caller.machineId}>${to}`
-  if (to === caller.machineId || allowed.has(pair)) return Promise.resolve()
+  // A grant the user here gave for their own chats doesn't carry a paired computer's prompts to a third one's machine.
+  const relayed = (caller.relayed || tasks.get(caller.parentId ?? '')?.relayed) && named(to)
+  if (to === caller.machineId || (allowed.has(pair) && !relayed)) return Promise.resolve()
   return new Promise<void>((resolve, reject) => {
     const id = crypto.randomUUID().slice(0, 8)
     const timer = setTimeout(() => decide('deny'), 10 * 60_000)
@@ -882,7 +893,19 @@ clients.on('connection', ws => {
       const machine = machines.get(machineId)
       const over = machine && overBudget(hub, findModel(pick.model), machine)
       if (over) return json(ws, { t: 'notice', text: over })
-      startTask({ machineId, repo, prompt, parentId, title, ref, ...pick, peer: peer ? true : undefined })
+      // A trusted computer's chats are the user here's own: they run at the machine's access, with its tools.
+      const sandboxed = peer && !trusted(peer) ? true : undefined
+      startTask({
+        machineId,
+        repo,
+        prompt,
+        parentId,
+        title,
+        ref,
+        ...pick,
+        peer: sandboxed,
+        relayed: peer === undefined ? undefined : true,
+      })
     } else if (msg.t === 'session.import') {
       const { machineId, cli, session, repo } = msg
       if (!['claude', 'codex'].includes(cli) || typeof session !== 'string' || typeof repo !== 'string' || !repo) return
@@ -942,7 +965,9 @@ clients.on('connection', ws => {
       // Its session is its CLI's, so the next run stays on it.
       Object.assign(task, picked(msg.model, msg.effort, task.cli ?? 'claude'))
       taskChanged(task)
-    } else if (msg.t === 'request.answer') pending.get(msg.id)?.decide(msg.answer)
+    } else if (msg.t === 'request.answer')
+      // Always allowing stays the user here's choice, so a view's counts once.
+      pending.get(msg.id)?.decide(peer && msg.answer === 'always' ? 'once' : msg.answer)
     else if (msg.t === 'task.close') {
       const task = tasks.get(msg.id)
       if (task) closeTask(task)
@@ -966,8 +991,10 @@ clients.on('connection', ws => {
         diffRequests.set(msg.id, ws)
         json(agent, msg)
       } else if (msg.t === 'task.stop') stopTask(task)
-      else if (msg.t === 'task.send') sendPrompt(task, msg.prompt, images(msg.images))
-      else if (task.status !== 'running') json(agent, { t: 'task.pr', task: taskOnly(task) })
+      else if (msg.t === 'task.send') {
+        if (peer !== undefined) task.relayed = true
+        sendPrompt(task, msg.prompt, images(msg.images))
+      } else if (task.status !== 'running') json(agent, { t: 'task.pr', task: taskOnly(task) })
     } else if (msg.t === 'term.open') {
       const agent = agentSockets.get(msg.machineId)
       // Stream 0 is the one a terminal waits on, so it retries once the machine is back.
@@ -1144,7 +1171,8 @@ const server = createServer(async (req, res) => {
       : tasks.get(tokens.get(token) ?? '')
     // Over the DHT, only a chat running on that very computer, with its own token.
     const agent = caller && agentSockets.get(caller.machineId)
-    if (peer && (terminal || !agent || via.get(agent) !== peer)) return res.writeHead(403).end()
+    if (peer && (terminal || !agent || via.get(agent) !== peer || (caller.relayed && !trusted(peer))))
+      return res.writeHead(403).end()
     return caller && req.method === 'POST' ? serveMcp(hub, caller, req, res) : res.writeHead(401).end()
   }
   const file = path.join(UI_DIR, path.normalize(new URL(req.url ?? '/', 'http://hub').pathname))

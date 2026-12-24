@@ -85,11 +85,14 @@ const next = (stream: Socket, ms = 30_000) =>
     stream.once('close', done)
     stream.once('data', done)
   })
-// Sharing includes reading: a computer that runs a hub's chats sees them. `share` alone is from before, the same as both.
+// Sharing includes reading: a computer that runs a hub's chats sees them. `share` alone is from before, the same as both;
+// `trust` includes both.
 const can = (p: Permission | undefined, want: 'read' | 'share') => !!p && (want === 'read' || p !== 'read')
 const known = (p: unknown): p is Permission => typeof p === 'string' && Object.hasOwn(PERMISSIONS, p)
-// What both allow: a joined hub can take away what this computer chose to do there, never add to it.
-const meet = (chose: Permission, may: Permission): Permission => (chose === 'read' || may === 'read' ? 'read' : chose)
+// What both allow: a joined hub can take away what this computer chose to do there, never add to it. Trust only once
+// both chose it.
+const meet = (chose: Permission, may: Permission): Permission =>
+  chose === 'read' || may === 'read' ? 'read' : chose === 'trust' && may !== 'trust' ? 'both' : chose
 // A joined computer's request to hear what it may do here, now and whenever that changes.
 const WATCH = '{"watch":true}'
 
@@ -283,7 +286,8 @@ async function request(stream: Socket, key: string, first: Buffer) {
   if (code && !valid()) return { error: 'This access code has expired or was already used.' }
   if (code) withdraw(code)
   const [before, added] = [peers.get(key), !networks.has(key)]
-  peers.set(key, { name, permission })
+  // A joining computer may ask for trust, but only the user here gives it, by changing its permission later.
+  peers.set(key, { name, permission: meet(permission, 'both') })
   drop(key, stream)
   save('peers.json', peers)
   // Pairing goes both ways: joining lets this hub view the joining computer too.
@@ -430,7 +434,8 @@ async function ask(
   // Unheard, the hub undoes its side.
   stream.end('{"paired":true}')
   const name = String(reply.name).slice(0, 64)
-  networks.set(key, { name, permission })
+  // Trust waits until that hub says its user gave it too.
+  networks.set(key, { name, permission: meet(permission, 'both'), chose: permission })
   // Pairing goes both ways: that hub may view this computer too.
   if (!peers.has(key)) peers.set(key, { name, permission: 'read' })
   save('networks.json', networks)
@@ -514,7 +519,8 @@ function granted(key: string, data: Buffer) {
     save('networks.json', networks)
   }
   const chose = network.chose ?? network.permission
-  const now = permission && meet(chose, permission)
+  // Trust is that hub's to give, so it lifts a pairing this computer chose to share in, without pairing again.
+  const now = permission === 'trust' && chose !== 'read' ? 'trust' : permission && meet(chose, permission)
   if (now === network.permission) return true
   if (now) Object.assign(network, { permission: now, chose })
   else networks.delete(key)
@@ -690,6 +696,9 @@ export const peerKey = (req: IncomingMessage) => peerOf.get(req.socket)
  * and its view may use this hub's chats. */
 export const mutual = (key?: string) =>
   key && can(peers.get(key)?.permission, 'share') && can(networks.get(key)?.permission, 'share') ? key : undefined
+/** The paired computer `key` if the user here gave it full trust, which a joining computer can't ask its way into.
+ * Its view may then use every chat on this hub's machines and its own, as the user here would. */
+export const trusted = (key?: string) => (key && peers.get(key)?.permission === 'trust' ? key : undefined)
 /** Whether a request came over the DHT from a paired computer that may do this. */
 export const may = (req: IncomingMessage, want: 'read' | 'share') =>
   can(peers.get(peerKey(req) ?? '')?.permission, want)

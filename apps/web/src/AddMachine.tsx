@@ -168,7 +168,8 @@ function Pairing() {
         On a computer with the machinefish app, enter the code under Join a network, then allow it here if both show the
         same check code. It works once, until it expires, and connects the two computers directly, end-to-end encrypted,
         even on different networks. Each can then view the other&apos;s machines and agents, read-only; sharing a
-        computer to run on is chosen when joining.
+        computer to run on is chosen when joining. Giving it Full trust below lets it act on all your chats, at their
+        normal access.
       </p>
       {code && (
         <>
@@ -200,7 +201,8 @@ function Pairing() {
       <h3>Join a network</h3>
       <p className={d.muted}>
         Enter the access code another computer&apos;s machinefish made. Both computers can then view each other&apos;s
-        machines and agents, read-only; Share also lends it this computer, to run terminals and agents on.
+        machines and agents, read-only; Share also lends it this computer, to run terminals and agents on. Full trust is
+        given only by the computer whose chats it opens up.
       </p>
       <form
         className={s.join}

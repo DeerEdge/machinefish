@@ -91,8 +91,9 @@ export function useMachinefish() {
   return shown(state)
 }
 
-/** `mutual`: each computer shares with the other, so this one may use that hub's chats. */
-type Joined = Peer & { mutual: boolean }
+/** `mutual`: each computer shares with the other, so this one may use that hub's chats; `trusted`: that hub fully
+ * trusts this computer, so this one may use all of them. */
+type Joined = Peer & { mutual: boolean; trusted: boolean }
 export type Network = Joined & Pick<ReturnType<typeof shown>, 'machines' | 'tasks' | 'settings'> & { hub: Connection }
 
 /** The hubs this computer joined (each may be viewed), each with its live machines and tasks, and its view to talk to
@@ -109,6 +110,7 @@ export function useNetworks(enabled: boolean) {
           msg.networks.map(n => ({
             ...n,
             mutual: n.permission !== 'read' && msg.peers.some(p => p.key === n.key && p.permission !== 'read'),
+            trusted: n.permission === 'trust',
           })),
         )
     })

@@ -246,7 +246,7 @@ function BlockView({
                     : own.settings.access?.[task.machineId]
                 }
                 focus={layout.focused === block.id}
-                readOnly={!!from && (!from.mutual || !task.peer || !usable(task.machineId))}
+                readOnly={!!from && (!from.mutual || !(from.trusted || task.peer) || !usable(task.machineId))}
               />
             </Workspace>
           </Hub>
