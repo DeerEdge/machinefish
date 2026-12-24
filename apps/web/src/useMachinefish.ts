@@ -10,7 +10,7 @@ import type {
   TaskState,
 } from '@machinefish/protocol'
 import { useEffect, useReducer, useState } from 'react'
-import { connect, hub } from './hub'
+import { type Connection, connect, hub } from './hub'
 
 const isPartial = (e: TaskEvent) => e.type === 'partial'
 
@@ -91,27 +91,42 @@ export function useMachinefish() {
   return shown(state)
 }
 
-export type Network = Peer & Pick<ReturnType<typeof shown>, 'machines' | 'tasks'>
+/** `mutual`: each computer shares with the other, so this one may use that hub's chats. */
+type Joined = Peer & { mutual: boolean }
+export type Network = Joined & Pick<ReturnType<typeof shown>, 'machines' | 'tasks' | 'settings'> & { hub: Connection }
 
-/** The hubs this computer joined (each may be viewed), each with its live machines and tasks. */
+/** The hubs this computer joined (each may be viewed), each with its live machines and tasks, and its view to talk to
+ * it through. */
 export function useNetworks(enabled: boolean) {
-  const [joined, setJoined] = useState<Peer[]>([])
+  const [joined, setJoined] = useState<Joined[]>([])
   const [states, setStates] = useState<Record<string, State>>({})
+  const [views, setViews] = useState<Record<string, Connection>>({})
   useEffect(() => {
     if (!enabled) return
     const off = hub.on(msg => {
-      if (msg.t === 'peers') setJoined(msg.networks)
+      if (msg.t === 'peers')
+        setJoined(
+          msg.networks.map(n => ({
+            ...n,
+            mutual: n.permission !== 'read' && msg.peers.some(p => p.key === n.key && p.permission !== 'read'),
+          })),
+        )
     })
     hub.send({ t: 'peers' })
     return off
   }, [enabled])
   const keys = joined.map(n => n.key).join()
   useEffect(() => {
-    const views = keys ? keys.split(',').map(key => [key, connect(key)] as const) : []
-    for (const [key, view] of views) view.on(msg => setStates(s => ({ ...s, [key]: reduce(s[key] ?? initial, msg) })))
+    const views = Object.fromEntries(keys ? keys.split(',').map(key => [key, connect(key)]) : [])
+    for (const [key, view] of Object.entries(views))
+      view.on(msg => setStates(s => ({ ...s, [key]: reduce(s[key] ?? initial, msg) })))
+    setViews(views)
     return () => {
-      for (const [, view] of views) view.close()
+      for (const view of Object.values(views)) view.close()
     }
   }, [keys])
-  return joined.map((n): Network => ({ ...n, ...shown(states[n.key] ?? initial) }))
+  return joined.flatMap((n): Network[] => {
+    const view = views[n.key]
+    return view ? [{ ...n, ...shown(states[n.key] ?? initial), hub: view }] : []
+  })
 }

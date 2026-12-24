@@ -772,7 +772,7 @@ async function codex(task: Task, prompt: string, token?: string, session?: strin
   spawnRun(
     task.id,
     'codex',
-    codexArgs(task, prompt, session, images, orchestrator, access()),
+    codexArgs(task, prompt, session, images, orchestrator, access(task)),
     e => {
       for (const event of translate(e)) report(task.id, event)
     },
@@ -786,7 +786,7 @@ async function codex(task: Task, prompt: string, token?: string, session?: strin
 async function claudeArgs(task: Task, token?: string) {
   const dir = path.join(WORKTREES, task.id)
   const gitDir = await run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], dir)
-  return [...modelArgs(task), ...(await roleArgs(task, MCP_URL, gitDir, token, access()))]
+  return [...modelArgs(task), ...(await roleArgs(task, MCP_URL, gitDir, token, access(task)))]
 }
 
 async function runTask(task: Task, token?: string) {
@@ -1393,10 +1393,10 @@ async function changeMcp(change: McpChange) {
 let sessions: TerminalSession[] = []
 let settings: Settings = {}
 /** This machine's access level for a run as it starts, so a change applies from the next run on; anything else the
- * hub might send counts as sandboxed. */
-function access(): ChatAccess {
+ * hub might send counts as sandboxed, as do another computer's chats. */
+function access(task: Task): ChatAccess {
   const level = settings.access?.[info.id]
-  return !SHARED && (level === 'tools' || level === 'full') ? level : 'sandboxed'
+  return !SHARED && !task.peer && (level === 'tools' || level === 'full') ? level : 'sandboxed'
 }
 // The hub's session.watch requests by its id, which end with its connection, and the file each follows: from when its
 // session is listed (a restored terminal's shows up a moment later) and anew when the terminal starts another session.

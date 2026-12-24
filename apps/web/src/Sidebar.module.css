@@ -205,3 +205,9 @@ a.row:hover,
   color: var(--muted);
   font: var(--text-xs) / 1 var(--font-mono);
 }
+
+.from {
+  display: flex;
+  flex: none;
+  color: var(--muted);
+}

@@ -51,11 +51,12 @@ export function App() {
   // Agents an orchestrator's wait closed are only opened from its chat.
   const listed = tasks.filter(t => !t.closed)
   // A chat's view is its top chat's: the one the user started, or the terminal session an agent came from.
-  const layout = useLayout(({ kind, target, session }) => {
+  const layout = useLayout(({ kind, target, session, network }) => {
     if (kind === 'session') return session
     if (kind !== 'task') return
+    const all = network ? (networks.find(n => n.key === network)?.tasks ?? []) : tasks
     let id = target
-    for (let t = tasks.find(t => t.id === id); t?.parentId; t = tasks.find(t => t.id === id)) id = t.parentId
+    for (let t = all.find(t => t.id === id); t?.parentId; t = all.find(t => t.id === id)) id = t.parentId
     return id
   })
   const focused = layout.columns.flatMap(c => c.blocks).find(b => b.id === layout.focused)
@@ -127,8 +128,10 @@ export function App() {
     for (const r of requests) if (!before.requests.has(r.id)) notify(`${r.from} needs you`, r.action, r.taskId)
   }, [loaded, tasks, requests])
 
-  // Blocks of tasks the hub no longer has (it restarted) would only hold space.
-  const gone = loaded ? layout.blocks.filter(b => b.kind === 'task' && !tasks.some(t => t.id === b.target)) : []
+  // Blocks of tasks the hub no longer has (it restarted) would only hold space; another hub's say so in their block.
+  const gone = loaded
+    ? layout.blocks.filter(b => b.kind === 'task' && !b.network && !tasks.some(t => t.id === b.target))
+    : []
   useEffect(() => {
     for (const b of gone) layout.close(b.id)
   }, [gone, layout.close])
@@ -221,8 +224,8 @@ export function App() {
           tasks={listed}
           settings={settings}
           selected={(focused?.kind === 'task' ? focused.target : focused?.id) ?? ''}
-          onSelect={id => {
-            layout.open('task', id)
+          onSelect={(id, network) => {
+            layout.open('task', id, { network })
             setView('Workspace')
           }}
           onOpenMachine={openMachine}
@@ -236,7 +239,14 @@ export function App() {
       <main className={s.main}>
         {view === 'Workspace' ? (
           layout.columns.length ? (
-            <Blocks layout={layout} tasks={tasks} machines={machines} settings={settings} onStart={startingTask} />
+            <Blocks
+              layout={layout}
+              tasks={tasks}
+              machines={machines}
+              networks={networks}
+              settings={settings}
+              onStart={startingTask}
+            />
           ) : (
             !network && (
               <StartTask

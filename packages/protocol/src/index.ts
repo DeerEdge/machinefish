@@ -199,6 +199,8 @@ export type Task = {
   session?: string
   /** What its runs used: their tokens, and the USD of the metered ones (an API key; plans and local models add $0). */
   spend?: Spend
+  /** Whether a paired computer's view started it, set by the hub: it runs sandboxed, without the hub's tools. */
+  peer?: true
 }
 /** `last`: what its CLI reported its session had used by its last run, which a resumed run carries on from. */
 export type Spend = { usd: number; tokens: number; last?: { cost?: number; usage?: Record<string, number> } }

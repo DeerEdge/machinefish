@@ -1,10 +1,10 @@
 import type { MachineState, Settings, Task, TaskState, TerminalSession } from '@machinefish/protocol'
-import { FolderGit2, Gauge, ListChecks, Monitor, Search, SquareTerminal, X } from 'lucide-react'
+import { FolderGit2, Gauge, Link2, ListChecks, Monitor, Search, SquareTerminal, X } from 'lucide-react'
 import { AddFolder } from './AddFolder'
 import { AddMachine, viewOf } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
 import { now, titleOf } from './activity'
-import { hub } from './hub'
+import { Hub, hub } from './hub'
 import { NewTask, type Props as StartProps } from './NewTask'
 import { OpenSession } from './OpenSession'
 import { SHORTCUT } from './Search'
@@ -48,6 +48,16 @@ export const Dot = ({ status, at, title }: DotProps) =>
 const LINGER = 5 * 60_000
 const recent = (t: TaskState) => t.status === 'running' || Date.now() - (t.events.at(-1)?.at ?? 0) < LINGER
 
+/** Marks what's on a joined hub, rather than this one. */
+const From = ({ n }: { n: Network }) => {
+  const label = `On ${n.name}${n.error ? ', unreachable' : ''}`
+  return (
+    <span className={cx(s.from, !!n.error && s.offline)} role="img" aria-label={label} title={n.error ?? label}>
+      <Link2 />
+    </span>
+  )
+}
+
 // The hub closes a task with the agents it started, once none of them runs.
 const finished = (t: TaskState, all: TaskState[]): boolean =>
   t.status !== 'running' && all.filter(c => c.parentId === t.id).every(c => finished(c, all))
@@ -55,7 +65,8 @@ const finished = (t: TaskState, all: TaskState[]): boolean =>
 type Props = {
   /** A task's id, or another block's. */
   selected: string
-  onSelect: (taskId: string) => void
+  /** `network`: the joined hub the task is on, unless it's this one. */
+  onSelect: (taskId: string, network?: string) => void
   onOpenMachine: (machineId: string) => void
   /** A terminal session's chat, or with `worker` one of its subagents or background commands. */
   onOpenSession: (machineId: string, key: string, worker?: string) => void
@@ -64,23 +75,26 @@ type Props = {
 type RowProps = {
   task: TaskState
   all: TaskState[]
+  /** The joined hub each of its tasks in `all` is on, if not this one. */
+  theirs: Map<TaskState, Network>
   /** Whether its machine is there to clean up its worktree. */
   online: boolean
   host?: string
   selected: string
-  onSelect: (taskId: string) => void
+  onSelect: Props['onSelect']
 }
 
 /** An agent and, indented under it, the agents it started, wherever they run. */
-function AgentRow({ task: t, all, online, host = t.machineId, selected, onSelect }: RowProps) {
+function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, onSelect }: RowProps) {
   const children = all.filter(c => c.parentId === t.id && recent(c))
+  const from = theirs.get(t)
   return (
     <>
       <div className={s.item}>
         <button
           type="button"
           className={cx(s.row, s.session, t.id === selected && s.selected)}
-          onClick={() => onSelect(t.id)}
+          onClick={() => onSelect(t.id, from?.key)}
         >
           <Dot status={t.status} at={t.events.at(-1)?.at ?? 0} />
           <AgentLogo agent={t.cli ?? 'claude'} />
@@ -88,12 +102,13 @@ function AgentRow({ task: t, all, online, host = t.machineId, selected, onSelect
             <span className={s.title}>{titleOf(t)}</span>
             {t.status === 'running' && <span className={s.now}>{now(t, all)}</span>}
           </span>
+          {from && <From n={from} />}
           {/* One short label so the title keeps its room: where it runs if not with its parent, else what it is. */}
           <span className={s.meta}>
             {t.machineId !== host ? `@${t.machineId}` : t.role === 'orchestrator' ? t.id : t.role}
           </span>
         </button>
-        {online && finished(t, all) && (
+        {online && !from && finished(t, all) && (
           <button
             type="button"
             className={s.close}
@@ -112,6 +127,7 @@ function AgentRow({ task: t, all, online, host = t.machineId, selected, onSelect
               key={c.id}
               task={c}
               all={all}
+              theirs={theirs}
               online={online}
               host={t.machineId}
               selected={selected}
@@ -131,18 +147,16 @@ function SessionRow({
   machineId,
   local,
   all,
+  theirs,
   selected,
   onOpen,
   onSelect,
-}: {
+}: Pick<RowProps, 'all' | 'theirs' | 'selected' | 'onSelect'> & {
   session: TerminalSession
   machineId: string
   /** Whether it's on this hub, where its agents can be closed. */
   local: boolean
-  all: TaskState[]
-  selected: string
   onOpen: (worker?: string) => void
-  onSelect: (taskId: string) => void
 }) {
   const agents = all.filter(c => c.parentId === t.key && recent(c))
   return (
@@ -192,6 +206,7 @@ function SessionRow({
               key={c.id}
               task={c}
               all={all}
+              theirs={theirs}
               online={local}
               host={machineId}
               selected={selected}
@@ -211,73 +226,102 @@ function folderKey(repo: string, home?: string) {
   return home && (p === home || p.startsWith(`${home}/`)) ? `~${p.slice(home.length)}` : p
 }
 
+/** A machine as a hub sees it: `n`, the joined hub, unless it's this one. */
+type Copy = { m: MachineState; n?: Network }
+// A joined hub's machines and sessions open in its read-only view.
+const viewNetwork = (n: Network) => () => location.assign(viewOf(n.key))
+
+/** A machine once, as this hub sees it, else as the first joined hub that does, with every hub's chats on it and the
+ * sessions each sees there. A joined hub's own machine starts chats there if each computer shares with the other. */
 function MachineTree({
-  m,
+  copies,
   all,
+  theirs,
   start,
   selected,
   onSelect,
   onOpenMachine,
   onOpenSession,
   sessionKeys,
-  view,
-}: Props & { m: MachineState; all: TaskState[]; start: StartProps; sessionKeys: Set<string>; view?: string }) {
+}: Props &
+  Pick<RowProps, 'all' | 'theirs'> & {
+    copies: Copy[]
+    start: StartProps
+    sessionKeys: Set<string>
+  }) {
+  const [{ m, n }] = copies
+  const starts = n
+    ? n.mutual &&
+      !m.peer && {
+        // Not a third computer's, which shared with that hub only.
+        machines: n.machines.filter(m => !m.peer),
+        tasks: n.tasks,
+        settings: n.settings,
+        onStart: () => {},
+      }
+    : start
   const tasks = all.filter(t => t.machineId === m.id)
   // Agents a terminal started show under its Claude session, or without one (or once it's gone) at the top.
   const top = (t: TaskState) => !t.parentId || (!sessionKeys.has(t.parentId) && !all.some(p => p.id === t.parentId))
   const repos = Map.groupBy(tasks.filter(top), t => folderKey(t.repo, m.home))
   // Folders cloned or opened here show before any chat runs in them; another hub's settings aren't this one's.
-  for (const folder of view ? [] : (start.settings.added?.[m.id] ?? []))
+  for (const folder of n ? [] : (start.settings.added?.[m.id] ?? []))
     if (!repos.has(folderKey(folder, m.home))) repos.set(folderKey(folder, m.home), [])
   return (
-    <>
+    <Hub value={n?.hub ?? hub}>
       <div className={s.machineRow}>
         <button
           type="button"
           className={cx(s.row, s.machine, !m.online && s.offline)}
-          disabled={!!view && !m.online}
-          title={view ? `View ${m.id}, read only` : `Show ${m.id}`}
-          onClick={() => onOpenMachine(m.id)}
+          disabled={!!n && !m.online}
+          title={n ? `View ${m.id} on ${n.name}, read only` : `Show ${m.id}`}
+          onClick={n ? viewNetwork(n) : () => onOpenMachine(m.id)}
         >
-          <Monitor /> {m.id} <span className={s.meta}>{m.online ? tasks.length : 'offline'}</span>
+          <Monitor /> {m.id} {n && <From n={n} />}
+          <span className={s.meta}>{n?.error ? 'unreachable' : m.online ? tasks.length : 'offline'}</span>
           {m.online && m.cpu.length > 1 && <Spark values={m.cpu} />}
         </button>
-        {m.online && !view && <NewTask className={s.add} machine={m.id} {...start} />}
+        {m.online && starts && <NewTask className={s.add} machine={m.id} {...starts} />}
       </div>
-      {m.online &&
-        m.sessions?.map(t => (
-          <SessionRow
-            key={t.sessionId}
-            session={t}
-            machineId={m.id}
-            local={!view}
-            all={all}
-            selected={selected}
-            onOpen={worker => onOpenSession(m.id, t.key, worker)}
-            onSelect={onSelect}
-          />
-        ))}
+      {copies.map(c =>
+        c.m.online
+          ? c.m.sessions?.map(t => (
+              <SessionRow
+                key={`${c.n?.key}/${t.sessionId}`}
+                session={t}
+                machineId={m.id}
+                local={!c.n}
+                all={all}
+                theirs={theirs}
+                selected={selected}
+                onOpen={c.n ? viewNetwork(c.n) : worker => onOpenSession(m.id, t.key, worker)}
+                onSelect={onSelect}
+              />
+            ))
+          : [],
+      )}
       {[...repos].map(([repo, list]) => (
         <div key={repo}>
           <div className={s.tasks}>
             <div className={cx(s.row, s.project)} title={repo}>
               <FolderGit2 /> {repo.split('/').pop()}
             </div>
-            {m.online && !view && <NewTask className={s.add} machine={m.id} folder={repo} {...start} />}
+            {m.online && starts && <NewTask className={s.add} machine={m.id} folder={repo} {...starts} />}
           </div>
           {list.map(t => (
             <AgentRow
               key={t.id}
               task={t}
               all={all}
-              online={m.online && !view}
+              theirs={theirs}
+              online={m.online && !n}
               selected={selected}
               onSelect={onSelect}
             />
           ))}
         </div>
       ))}
-    </>
+    </Hub>
   )
 }
 
@@ -303,7 +347,16 @@ export function Sidebar({
   onUsage,
   ...props
 }: SidebarProps) {
-  const sessionKeys = new Set(machines.flatMap(m => (m.online && m.sessions?.map(t => t.key)) || []))
+  // One list: each machine once, with the chats joined hubs have on it, and the machines only they have.
+  const theirs = new Map(networks.flatMap(n => n.tasks.filter(t => !t.closed).map(t => [t, n] as const)))
+  const all = [...tasks, ...theirs.keys()]
+  const copies = Map.groupBy(
+    [...machines.map((m): Copy => ({ m })), ...networks.flatMap(n => n.machines.map((m): Copy => ({ m, n })))],
+    c => c.m.id,
+  )
+  const sessionKeys = new Set(
+    [...copies.values()].flat().flatMap(({ m }) => (m.online && m.sessions?.map(t => t.key)) || []),
+  )
   return (
     <nav className={s.nav}>
       <button type="button" className={cx(s.row, s.link)} onClick={onSearch}>
@@ -329,42 +382,17 @@ export function Sidebar({
         Machines
         <AddMachine className={s.add} settings={settings} />
       </div>
-      {machines.map(m => (
+      {[...copies].map(([id, list]) => (
         <MachineTree
-          key={m.id}
-          m={m}
-          all={tasks}
+          key={id}
+          copies={list}
+          all={all}
+          theirs={theirs}
           start={{ machines, tasks, settings, onStart: onStartTask }}
           sessionKeys={sessionKeys}
           {...props}
         />
       ))}
-      {networks.map(n => {
-        // Its chats open in that hub's read-only view, in this window.
-        const go = () => location.assign(viewOf(n.key))
-        return (
-          <div key={n.key}>
-            <div className={s.section} title={n.error}>
-              {n.name}
-              <span className={s.meta}>{n.error ? 'unreachable' : 'read only'}</span>
-            </div>
-            {n.machines.map(m => (
-              <MachineTree
-                key={m.id}
-                m={m}
-                all={n.tasks}
-                start={{ machines, tasks, settings, onStart: onStartTask }}
-                sessionKeys={new Set(n.machines.flatMap(m => (m.online && m.sessions?.map(t => t.key)) || []))}
-                view={n.key}
-                selected=""
-                onSelect={go}
-                onOpenMachine={go}
-                onOpenSession={go}
-              />
-            ))}
-          </div>
-        )
-      })}
     </nav>
   )
 }

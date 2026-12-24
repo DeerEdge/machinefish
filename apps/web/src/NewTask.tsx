@@ -8,10 +8,10 @@ import {
   unavailable,
 } from '@machinefish/protocol'
 import { FolderOpen, Plus } from 'lucide-react'
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import s from './Dialog.module.css'
-import { hub } from './hub'
+import { Hub } from './hub'
 import type { Run } from './Machines'
 import { ModelOptions } from './ModelOptions'
 import f from './NewTask.module.css'
@@ -43,13 +43,14 @@ const recentFolders = (tasks: TaskState[], machine: string) => [
 /** What agents answered about folders, by machine and path as asked; null when there's no folder there. */
 export function useFolders() {
   const [folders, setFolders] = useState<Record<string, Folder | null>>({})
+  const hub = useContext(Hub)
   useEffect(
     () =>
       hub.on(msg => {
         if (msg.t === 'folder')
           setFolders(all => ({ ...all, [JSON.stringify([msg.machineId, msg.path])]: msg.folder ?? null }))
       }),
-    [],
+    [hub],
   )
   return (machineId: string, path: string) => folders[JSON.stringify([machineId, path])]
 }
@@ -66,6 +67,7 @@ export function FolderBrowser({
 }) {
   const [browsing, setBrowsing] = useState(from)
   const answer = useFolders()(machine, browsing)
+  const hub = useContext(Hub)
   // The open folder stays listed until the next one's answer arrives, so the list doesn't flicker.
   const [listing, setListing] = useState<Folder>()
   useEffect(() => {
@@ -73,7 +75,7 @@ export function FolderBrowser({
   }, [answer])
   useEffect(() => {
     hub.send({ t: 'folder', machineId: machine, path: browsing })
-  }, [machine, browsing])
+  }, [hub, machine, browsing])
   if (!listing) return null
   return (
     <div className={f.browser}>
@@ -126,6 +128,7 @@ function TaskForm({
   // Where the folder browser opened, while it's open.
   const [browsing, setBrowsing] = useState(start && !start.folder ? '~' : undefined)
   const checked = useFolders()(machine, repo)
+  const hub = useContext(Hub)
   const closeBrowser = () => setBrowsing(undefined)
   const ids = useId()
 
@@ -139,7 +142,7 @@ function TaskForm({
       clearTimeout(timer)
       clearTimeout(giveUp)
     }
-  }, [machine, repo])
+  }, [hub, machine, repo])
   const unanswered = checked === undefined && late === JSON.stringify([machine, repo])
 
   // The system's picker sees only this computer; any other machine is browsed through its agent.
