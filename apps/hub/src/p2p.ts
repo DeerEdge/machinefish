@@ -564,7 +564,7 @@ function tunnel(key: string) {
   tunnels.set(key, { tcp, port })
   return port
 }
-/** Relays this computer's read-only view of a joined hub; the hub decides what the view may do. */
+/** Relays this computer's view of a joined hub; that hub decides what the view may do. */
 export async function view(ws: WebSocket, key: string) {
   if (!can(networks.get(key)?.permission, 'read'))
     return ws.close(4003, "This computer isn't allowed to view that network.")
@@ -680,19 +680,16 @@ export function claim(key: string, id: string, known: boolean) {
   save('names.json', names)
   return true
 }
-/** Whether a paired computer's agent took this machine name. */
-export const named = (id: string) => names.has(id)
+/** The paired computer whose agent took this machine name, if one did. */
+export const named = (id: string) => names.get(id)
 
 /** The paired computer a request came from over the DHT; undefined for any other request. */
 export const peerKey = (req: IncomingMessage) => peerOf.get(req.socket)
-/** The paired computer a request came from over the DHT if each may run chats on the other, so the chats this hub
- * runs there may use its tools, which can do nothing there that computer can't already. */
-export const mutual = (req: IncomingMessage) => {
-  const key = peerKey(req)
-  return key && can(peers.get(key)?.permission, 'share') && can(networks.get(key)?.permission, 'share')
-    ? key
-    : undefined
-}
+/** The paired computer `key` if each may run chats on the other: what it chose as it paired, and what this one chose
+ * there. The chats this hub runs there may then use its tools, which can do nothing there that computer can't already,
+ * and its view may use this hub's chats. */
+export const mutual = (key?: string) =>
+  key && can(peers.get(key)?.permission, 'share') && can(networks.get(key)?.permission, 'share') ? key : undefined
 /** Whether a request came over the DHT from a paired computer that may do this. */
 export const may = (req: IncomingMessage, want: 'read' | 'share') =>
   can(peers.get(peerKey(req) ?? '')?.permission, want)

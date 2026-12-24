@@ -30,7 +30,7 @@ import s from './Chat.module.css'
 import { atPath, ChatTask, fit, Gallery, mentioned, type Picture, Pictures, picturesOf, Thumb } from './ChatImage'
 import { DictationOff } from './DictationOff'
 import { useDictation } from './dictation'
-import { hub, network } from './hub'
+import { Hub, network } from './hub'
 import { ModelOptions } from './ModelOptions'
 import { STARTS, Subagent, Workspace } from './Subagent'
 import { GoalList, progress } from './Tasks'
@@ -336,6 +336,7 @@ function Prompt({ task, text }: { task: TaskState; text: string }) {
   }, [editing])
   const idle = task.status !== 'running'
   const { onStart } = useContext(Workspace)
+  const hub = useContext(Hub)
   const fork = () =>
     hub.send({
       t: 'task.start',
@@ -569,6 +570,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
   }, [])
   const mic = useDictation(setText)
   const { machines, tasks } = useContext(Workspace)
+  const hub = useContext(Hub)
   const machine = machines.find(m => m.id === task.machineId)
   const branch = machine?.branches?.find(b => b.id === task.id)
   // A terminal session takes the next message while it works.
@@ -588,7 +590,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
     })
     hub.send({ t: 'files', id: task.id })
     return off
-  }, [mentioning, task.id])
+  }, [hub, mentioning, task.id])
   const offers = before === undefined ? [] : suggest(before, { task, tasks, files, machines, orchestrator })
   const pick = (o: Offer) => {
     if (o.run) return send(o.insert)

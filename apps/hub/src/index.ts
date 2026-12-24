@@ -286,8 +286,9 @@ const images = (list: unknown): Image[] =>
 const tokens = new Map<string, string>()
 const tokenOf = (id: string) => [...tokens].find(([, task]) => task === id)?.[0]
 /** An orchestrator's token, made on its first run since the hub started, as they're kept only in memory. */
-function tokenFor({ id, role }: Task) {
-  if (role !== 'orchestrator') return
+function tokenFor({ id, role, peer }: Task) {
+  // A paired computer's chat runs as a plain chat: its tools could reach machines that computer may not.
+  if (role !== 'orchestrator' || peer) return
   const token = tokenOf(id) ?? crypto.randomUUID()
   tokens.set(token, id)
   return token
@@ -477,14 +478,46 @@ const local = (req: IncomingMessage) =>
 const remote = new WeakSet<WebSocket>()
 // Agents and views of computers paired over the DHT, by the computer's key.
 const via = new WeakMap<WebSocket, string>()
-// A paired computer's view isn't told how machines reach this hub, nor which computers share with it.
+// A paired computer's view isn't told how machines reach this hub, nor which computers share with it: only that one
+// does, as its view may not start chats there.
 const shown = (ws: WebSocket, machine: MachineState) =>
-  via.has(ws) ? { ...machine, remote: undefined, peer: undefined } : machine
+  via.has(ws) ? { ...machine, remote: undefined, peer: machine.peer && 'shared' } : machine
 const broadcastMachine = (machine: MachineState) => {
   for (const ws of clients.clients) json(ws, { t: 'machine', machine: shown(ws, machine) })
 }
 // What a paired computer's view may ask for: what it can see, never a change, a terminal, a sign-in or the token.
 const READ_ONLY = new Set(['image', 'session.watch', 'session.unwatch', 'search'])
+// What a view may also do once each computer shares with the other: start, follow up and stop chats, as the user here
+// would. Never settings, terminals, pairing, installs or approvals (its chats get no tools to ask for them).
+const CHAT = new Set([
+  'task.start',
+  'task.send',
+  'task.stop',
+  'task.model',
+  'task.pr',
+  'branch.merge',
+  'branch.delete',
+  'files',
+  'folder',
+])
+/** Whether the view of paired computer `key` may send this. Chats only on this hub's machines and that computer's own:
+ * another computer shared its machine with this hub, not with the computers that view it. */
+function viewMay(key: string, msg?: ClientRequest) {
+  if (!msg || READ_ONLY.has(msg.t)) return !!msg
+  // A computer picks its own permission as it pairs, so this hub's choice to share there counts too.
+  if (!CHAT.has(msg.t) || !mutual(key)) return false
+  // Chats of its own, not agents of this hub's orchestrators.
+  if (msg.t === 'task.start' && msg.parentId !== undefined) return false
+  if (msg.t === 'task.start' || msg.t === 'folder')
+    return typeof msg.machineId === 'string' && (named(msg.machineId) ?? key) === key
+  // The rest act on a chat, by its id: only one a view started (never this hub's user's own), and its merge and
+  // discard only in the repository its branch is in.
+  const task = 'id' in msg ? tasks.get(String(msg.id)) : undefined
+  if (!task?.peer || (named(task.machineId) ?? key) !== key) return false
+  return (
+    !('repo' in msg) || !!machines.get(task.machineId)?.branches?.some(b => b.id === task.id && b.repo === msg.repo)
+  )
+}
 const NAME_TAKEN = 4009
 // Browsers with Add machine open, while which this computer shows itself on the local network.
 const looking = new Set<WebSocket>()
@@ -831,8 +864,9 @@ clients.on('connection', ws => {
   json(ws, { t: 'spent', spent: thisMonth() })
   // Pairing requests wait on the user wherever they are in the app.
   if (!via.has(ws)) json(ws, { t: 'peers', ...lists() })
+  const peer = via.get(ws)
   ws.on('message', (data, binary) => {
-    if (via.has(ws) && (binary || !READ_ONLY.has((parse(data) as ClientRequest | undefined)?.t ?? ''))) return
+    if (peer !== undefined && (binary || !viewMay(peer, parse(data)))) return
     if (binary) {
       const s = streamOf(data)
       if (s?.client === ws) s.agent.send(data)
@@ -848,7 +882,7 @@ clients.on('connection', ws => {
       const machine = machines.get(machineId)
       const over = machine && overBudget(hub, findModel(pick.model), machine)
       if (over) return json(ws, { t: 'notice', text: over })
-      startTask({ machineId, repo, prompt, parentId, title, ref, ...pick })
+      startTask({ machineId, repo, prompt, parentId, title, ref, ...pick, peer: peer ? true : undefined })
     } else if (msg.t === 'session.import') {
       const { machineId, cli, session, repo } = msg
       if (!['claude', 'codex'].includes(cli) || typeof session !== 'string' || typeof repo !== 'string' || !repo) return
@@ -1098,7 +1132,7 @@ const types: Record<string, string> = {
 const server = createServer(async (req, res) => {
   // The network may only reach /agent (an upgrade, not handled here); the UI and /mcp stay on this computer, but for
   // the chats this hub runs on a computer paired both ways.
-  const peer = req.url === '/mcp' ? mutual(req) : undefined
+  const peer = req.url === '/mcp' ? mutual(peerKey(req)) : undefined
   if (!local(req) && !peer) return res.writeHead(403).end()
   if (req.url === '/mcp') {
     const token = req.headers.authorization?.replace(/^Bearer /, '') ?? ''

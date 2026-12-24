@@ -1,8 +1,9 @@
 import { type Branch, CHAT_ACCESS, type ChatAccess, type TaskState } from '@machinefish/protocol'
 import { GitBranch, GitMerge, GitPullRequest, Trash2 } from 'lucide-react'
+import { useContext } from 'react'
 import { count, modelOf } from './activity'
 import { Chat } from './Chat'
-import { hub } from './hub'
+import { Hub } from './hub'
 import s from './TaskView.module.css'
 
 /** Where a task's work is: how far its branch is ahead of what its repository has checked out. */
@@ -22,6 +23,7 @@ export function BranchActions({
   discard?: boolean
 }) {
   const { repo, id, base } = branch
+  const hub = useContext(Hub)
   return (
     <>
       <button
@@ -50,18 +52,21 @@ export function BranchActions({
 }
 
 /** The task's chat, under where its work is, and its machine's access level unless sandboxed. `focus`: the chat takes
- * the keyboard as it opens. */
+ * the keyboard as it opens. `readOnly`: another hub's chat this computer may only see. */
 export function TaskView({
   task,
   branch,
   access = 'sandboxed',
   focus,
+  readOnly,
 }: {
   task: TaskState
   branch?: Branch
   access?: ChatAccess
   focus: boolean
+  readOnly?: boolean
 }) {
+  const hub = useContext(Hub)
   const idle = task.status !== 'running'
   return (
     <article className={s.task}>
@@ -78,19 +83,19 @@ export function TaskView({
             .filter(Boolean)
             .join(' · ')}
         </span>
-        {branch && idle && (
+        {branch && idle && !readOnly && (
           <BranchActions machineId={task.machineId} branch={branch} discard={!task.parentId || task.closed} />
         )}
         <button
           type="button"
-          disabled={task.status === 'running' || task.closed}
+          disabled={task.status === 'running' || task.closed || readOnly}
           title="Commit the task's changes and open a pull request"
           onClick={() => hub.send({ t: 'task.pr', id: task.id })}
         >
           <GitPullRequest /> Create PR
         </button>
       </header>
-      <Chat task={task} focus={focus} />
+      <Chat task={task} focus={focus} readOnly={readOnly} />
     </article>
   )
 }

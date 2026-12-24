@@ -1,4 +1,5 @@
 import { type ClientMessage, type ClientRequest, frame, unframe } from '@machinefish/protocol'
+import { createContext } from 'react'
 
 type Listener = (msg: ClientMessage) => void
 type ByteListener = (stream: number, data: Uint8Array) => void
@@ -13,7 +14,7 @@ const subscribe = <T>(set: Set<T>, l: T) => {
   }
 }
 
-/** A self-reconnecting connection to this hub, or (`view`) to a joined hub it relays read-only. */
+/** A self-reconnecting connection to this hub, or (`view`) to a joined hub it relays, which decides what it may do. */
 export function connect(view?: string) {
   const listeners = new Set<Listener>()
   const byteListeners = new Set<ByteListener>()
@@ -88,5 +89,9 @@ export function connect(view?: string) {
   }
 }
 
+export type Connection = ReturnType<typeof connect>
+
 /** One shared connection to the hub for the whole app. */
 export const hub = connect(network)
+/** The hub a chat talks to: this one, or the joined hub it lives on, through that hub's view. */
+export const Hub = createContext(hub)

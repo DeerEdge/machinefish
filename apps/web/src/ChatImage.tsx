@@ -2,7 +2,7 @@ import { Download, X } from 'lucide-react'
 import { createContext, type ReactNode, type SyntheticEvent, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import s from './ChatImage.module.css'
-import { hub } from './hub'
+import { type Connection, Hub } from './hub'
 
 /** An image a chat shows: base64 `data` it already has, or a `path` it asks the hub for (see the `image` request). */
 export type Picture = { name: string; data?: string; path?: string; sent?: boolean }
@@ -41,7 +41,7 @@ export function mentioned(text: string): Picture[] {
 
 // Asked for each time a thumbnail appears, since an agent may rewrite a file; one that gets no answer (its machine
 // or the hub went away meanwhile) shows nothing.
-const ask = (id: string, path: string, sent?: boolean) =>
+const ask = (hub: Connection, id: string, path: string, sent?: boolean) =>
   new Promise<string | undefined>(resolve => {
     const off = hub.on(msg => {
       if (msg.t === 'image' && msg.id === id && msg.path === path && msg.sent === sent) done(msg.data)
@@ -58,12 +58,13 @@ const ask = (id: string, path: string, sent?: boolean) =>
 /** A blob URL for the picture once it's here, revoked with the component: a data URL that large wouldn't download. */
 function useUrl({ name, data, path, sent }: Picture) {
   const task = useContext(ChatTask)
+  const hub = useContext(Hub)
   const [url, setUrl] = useState<string>()
   useEffect(() => {
     let live = true
     let made = ''
     const show = async () => {
-      const base64 = data ?? (await ask(task, path ?? '', sent))
+      const base64 = data ?? (await ask(hub, task, path ?? '', sent))
       if (!base64) return
       const blob = await (await fetch(`data:${typeOf(name)};base64,${base64}`)).blob()
       if (!live) return
@@ -75,7 +76,7 @@ function useUrl({ name, data, path, sent }: Picture) {
       live = false
       URL.revokeObjectURL(made)
     }
-  }, [task, name, data, path, sent])
+  }, [hub, task, name, data, path, sent])
   return url
 }
 

@@ -5,13 +5,14 @@ import { AgentLogo } from './AgentLogo'
 import { titleOf } from './activity'
 import s from './Blocks.module.css'
 import { Browser } from './Browser'
-import { hub } from './hub'
+import { Hub, hub } from './hub'
 import { MachinePanel } from './MachinePanel'
 import { SessionChat } from './SessionChat'
 import { Workspace } from './Subagent'
 import { TaskView } from './TaskView'
 import { Terminal } from './Terminal'
 import { type Block, MAX_COLUMNS, type Side, type useLayout } from './useLayout'
+import type { Network } from './useMachinefish'
 
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
 // Sizes are flex weights, set inline as the only way to give each column or block its own.
@@ -21,7 +22,14 @@ const EDGE = 0.25
 const BLOCK_TYPE = 'application/x-machinefish-block'
 
 type Layout = ReturnType<typeof useLayout>
-type Props = { layout: Layout; tasks: TaskState[]; machines: MachineState[]; settings: Settings; onStart: () => void }
+type Props = {
+  layout: Layout
+  tasks: TaskState[]
+  machines: MachineState[]
+  networks: Network[]
+  settings: Settings
+  onStart: () => void
+}
 type Drag = { id: string; to?: string; side?: Side }
 type Sized = { id: string; size?: number }
 
@@ -73,12 +81,19 @@ function BlockView({
   layout,
   tasks,
   machines,
+  networks,
   settings,
   onStart,
   drag,
   setDrag,
 }: Props & { block: Block; drag?: Drag; setDrag: (drag?: Drag) => void }) {
-  const task = block.kind === 'task' ? tasks.find(t => t.id === block.target) : undefined
+  // Another hub's chat, as that hub's view shows it, and talked to through it.
+  const from = block.network ? networks.find(n => n.key === block.network) : undefined
+  const own = block.network ? (from ?? { tasks: [], machines: [], settings: {} }) : { tasks, machines, settings }
+  const task = block.kind === 'task' ? own.tasks.find(t => t.id === block.target) : undefined
+  // A third computer's machine shared into that hub isn't this computer's to use; this computer's own is.
+  const usable = (id: string) =>
+    !own.machines.some(m => m.id === id && m.peer) || machines.some(m => m.id === id && !m.peer)
   const machine = machines.find(m => m.id === block.target)
   const session = block.kind === 'session' ? machine?.sessions?.find(t => t.key === block.session) : undefined
   const worker = session?.workers.find(w => w.id === block.worker)
@@ -149,7 +164,9 @@ function BlockView({
                   : ((task && titleOf(task)) ?? 'Task')}
         </span>
         <span className={s.host}>
-          {block.kind === 'browser' ? URL.parse(pages[block.tab ?? 0] ?? '')?.host : (task?.machineId ?? block.target)}
+          {block.kind === 'browser'
+            ? URL.parse(pages[block.tab ?? 0] ?? '')?.host
+            : `${task?.machineId ?? block.target}${from && from.name !== task?.machineId ? ` · ${from.name}` : ''}`}
         </span>
         <button
           type="button"
@@ -209,18 +226,32 @@ function BlockView({
             focus={layout.focused === block.id}
           />
         ) : task ? (
-          <Workspace value={{ tasks, machines, open: id => layout.open('task', id), onStart }}>
-            <TaskView
-              task={task}
-              branch={machines.find(m => m.id === task.machineId && m.online)?.branches?.find(b => b.id === task.id)}
-              access={
-                machines.some(m => m.id === task.machineId && m.peer) ? undefined : settings.access?.[task.machineId]
-              }
-              focus={layout.focused === block.id}
-            />
-          </Workspace>
+          <Hub value={from?.hub ?? hub}>
+            <Workspace
+              value={{
+                tasks: own.tasks,
+                machines: own.machines,
+                open: id => layout.open('task', id, { network: block.network }),
+                onStart: from ? undefined : onStart,
+              }}
+            >
+              <TaskView
+                task={task}
+                branch={own.machines
+                  .find(m => m.id === task.machineId && m.online)
+                  ?.branches?.find(b => b.id === task.id)}
+                access={
+                  own.machines.some(m => m.id === task.machineId && m.peer)
+                    ? undefined
+                    : own.settings.access?.[task.machineId]
+                }
+                focus={layout.focused === block.id}
+                readOnly={!!from && (!from.mutual || !task.peer || !usable(task.machineId))}
+              />
+            </Workspace>
+          </Hub>
         ) : (
-          <p className={s.empty}>This task is no longer on the hub.</p>
+          <p className={s.empty}>{from?.error ?? 'This task is no longer on the hub.'}</p>
         )}
       </div>
     </section>
