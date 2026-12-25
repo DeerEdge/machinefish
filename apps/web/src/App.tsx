@@ -37,6 +37,8 @@ export function App() {
     return [...views, 'Usage' as const, 'Tasks' as const].find(v => v === saved) ?? 'Workspace'
   })
   useEffect(() => localStorage.setItem('view', view), [view])
+  // The machine whose Chats group the Tasks view shows in full, if it opened for that.
+  const [chatsOf, setChatsOf] = useState<string>()
   const [timeline, setTimeline] = useState(() => localStorage.getItem('timeline') === 'open')
   useEffect(() => localStorage.setItem('timeline', timeline ? 'open' : 'closed'), [timeline])
   const [theme, setTheme] = useState(initialTheme)
@@ -211,6 +213,7 @@ export function App() {
           networks={networks}
           tasks={listed}
           settings={settings}
+          loaded={loaded}
           selected={(focused?.kind === 'task' ? focused.target : focused?.id) ?? ''}
           onSelect={(id, network) => {
             layout.open('task', id, { network })
@@ -219,7 +222,14 @@ export function App() {
           onOpenMachine={openMachine}
           onOpenSession={openSession}
           onSearch={() => setSearching(true)}
-          onShowTasks={() => setView('Tasks')}
+          onShowTasks={() => {
+            setChatsOf(undefined)
+            setView('Tasks')
+          }}
+          onViewChats={id => {
+            setChatsOf(id)
+            setView('Tasks')
+          }}
           onStartTask={startingTask}
           onUsage={() => setView('Usage')}
         />
@@ -252,6 +262,9 @@ export function App() {
           <Settings settings={settings} machines={machines} />
         ) : view === 'Tasks' ? (
           <Tasks
+            key={chatsOf}
+            chats={chatsOf}
+            onStart={startingTask}
             tasks={listed}
             machines={machines}
             onOpen={id => {

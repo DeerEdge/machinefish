@@ -25,6 +25,7 @@ import {
   type MachineState,
   nextGoals,
   type Pairing,
+  type PastSession,
   PLUGIN_ID,
   PROVIDERS,
   type Provider,
@@ -36,6 +37,7 @@ import {
   type TaskEvent,
   type TaskReport,
   type TaskState,
+  type TerminalSession,
   unframe,
 } from '@machinefish/protocol'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
@@ -179,6 +181,36 @@ const SPENT = path.join(DATA, 'spent.json')
 const spent: Record<string, Spent> = await readFile(SPENT, 'utf8')
   .then(JSON.parse)
   .catch(() => ({}))
+// The Claude sessions each machine's terminals ran, by machine, so the sidebar still lists them once they end or the hub
+// restarts, to carry on as chats: names, folders and times only, never what was said.
+const HISTORY_FILE = path.join(DATA, 'sessions.json')
+const history: Record<string, PastSession[]> = await readFile(HISTORY_FILE, 'utf8')
+  .then(JSON.parse)
+  .catch(() => ({}))
+const MAX_HISTORY = 50
+const fits = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max
+/** Adds a machine's live terminal sessions to its history, newest first. */
+function remember(machine: MachineState, live: TerminalSession[]) {
+  const known = history[machine.id] ?? []
+  const now = live
+    .filter(t => fits(t?.sessionId, 100) && fits(t?.name, 200) && fits(t?.cwd, MAX_PATH))
+    .map(
+      (t): PastSession => ({
+        cli: t.cli === 'codex' ? 'codex' : 'claude',
+        id: t.sessionId,
+        cwd: t.cwd,
+        title: t.name,
+        at: past(t.at),
+      }),
+    )
+  const next = [...now, ...known.filter(p => !now.some(t => t.id === p.id))]
+    .sort((a, b) => b.at - a.at)
+    .slice(0, MAX_HISTORY)
+  machine.history = next
+  if (JSON.stringify(next) === JSON.stringify(known)) return
+  history[machine.id] = next
+  persist(() => writeFile(HISTORY_FILE, JSON.stringify(history)))
+}
 const thisMonth = () => (spent[new Date().toLocaleDateString('sv').slice(0, 7)] ??= {})
 async function sweep() {
   if (!settings.retentionDays) return
@@ -398,12 +430,15 @@ function saveSettings() {
   mkdir(path.dirname(SETTINGS), { recursive: true })
     .then(() => writeFile(SETTINGS, JSON.stringify(settings)))
     .catch(e => console.error("couldn't save settings:", e))
-  broadcast({ t: 'settings', settings })
+  for (const ws of clients.clients) json(ws, { t: 'settings', settings: settingsFor(ws) })
   for (const agent of agentSockets.values()) if (!via.has(agent)) json(agent, { t: 'settings', settings })
 }
 // Enough for any one machine's projects, few enough that settings stay small.
 const MAX_ADDED = 100
 const MAX_PATH = 1024
+// Every machine and folder of a large sidebar, each as `machine:folder`.
+const MAX_FOLDED = 500
+const MAX_KEY = 300
 /** Lists a folder under its machine, which otherwise shows only the folders its chats ran in. */
 function addFolder(machineId: string, folder: string) {
   const list = settings.added?.[machineId] ?? []
@@ -428,6 +463,8 @@ function forgetMachine(id: string) {
   machines.delete(id)
   delete seen[id]
   saveSeen()
+  delete history[id]
+  persist(() => writeFile(HISTORY_FILE, JSON.stringify(history)))
   const own = [...tasks.values()].filter(t => t.machineId === id)
   forget([...new Set(own.flatMap(family))])
   broadcast({ t: 'machine.removed', id })
@@ -513,7 +550,9 @@ const via = new WeakMap<WebSocket, string>()
 // A paired computer's view isn't told how machines reach this hub, nor which computers share with it: only that one
 // does, as its view may not start chats there.
 const shown = (ws: WebSocket, machine: MachineState) =>
-  via.has(ws) ? { ...machine, remote: undefined, peer: machine.peer && 'shared' } : machine
+  via.has(ws) ? { ...machine, remote: undefined, peer: machine.peer && 'shared', history: undefined } : machine
+// Nor how this hub's user folds the sidebar, which names other hubs' machines and folders too.
+const settingsFor = (ws: WebSocket): Settings => (via.has(ws) ? { ...settings, folded: undefined } : settings)
 const broadcastMachine = (machine: MachineState) => {
   for (const ws of clients.clients) json(ws, { t: 'machine', machine: shown(ws, machine) })
 }
@@ -538,6 +577,8 @@ const CHAT = new Set([
 function viewMay(key: string, msg?: ClientRequest) {
   if (!msg || READ_ONLY.has(msg.t)) return !!msg
   const trust = trusted(key)
+  // Its sidebar's folding, one key at a time, which it keeps in step with this one's; no other setting.
+  if (msg.t === 'folded') return !!trust
   const ours = (machineId: unknown) => typeof machineId === 'string' && (named(machineId) ?? key) === key
   // Trusted, it may also answer the requests of chats on those machines, to act on those machines only.
   if (trust && msg.t === 'request.answer') {
@@ -848,6 +889,8 @@ agents.on('connection', ws => {
       return
     } else if (msg.t === 'terminal.sessions') {
       if (machine) machine.sessions = msg.sessions
+      // A computer shared to run agents on keeps its own sessions private, as session.import does.
+      if (machine && !via.has(ws) && Array.isArray(msg.sessions)) remember(machine, msg.sessions)
     } else if (msg.t === 'terminal.tokens') {
       // A remote agent's terminals can't reach /mcp, and a paired computer's mustn't act on this hub.
       if (!machine || remote.has(ws) || via.has(ws)) return
@@ -904,7 +947,7 @@ clients.on('connection', ws => {
       machines: [...machines.values()].map(m => shown(ws, m)),
       tasks: [...tasks.values()].map(summary),
       requests: requests(),
-      settings,
+      settings: settingsFor(ws),
     })
     json(ws, { t: 'spent', spent: thisMonth() })
     // Pairing requests wait on the user wherever they are in the app.
@@ -1097,6 +1140,8 @@ clients.on('connection', ws => {
                 Object.entries(access).filter(([, a]) => typeof a === 'string' && Object.hasOwn(CHAT_ACCESS, a)),
               )
             : undefined,
+        // Changed only by `folded`.
+        folded: settings.folded,
       }
       if (settings.network !== wasNetwork) {
         listen()
@@ -1104,6 +1149,12 @@ clients.on('connection', ws => {
       }
       saveSettings()
       sweeping()
+    } else if (msg.t === 'folded') {
+      const { key, folded } = msg
+      const rest = (settings.folded ?? []).filter(k => k !== key)
+      if (!fits(key, MAX_KEY) || typeof folded !== 'boolean' || (folded && rest.length >= MAX_FOLDED)) return
+      settings = { ...settings, folded: folded ? [...rest, key] : rest }
+      saveSettings()
     } else if (msg.t === 'plugin.install') {
       const { machineId, plugin, repo } = msg
       const fail = (error: string) => broadcast({ t: 'plugin.result', machineId: machineId ?? '', plugin, repo, error })

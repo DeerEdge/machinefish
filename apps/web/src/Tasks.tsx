@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { AgentLogo } from './AgentLogo'
 import { firstLine, now } from './activity'
 import { hub } from './hub'
-import { Dot } from './Sidebar'
+import { continueSession, Dot, isChat } from './Sidebar'
 import s from './Tasks.module.css'
 import { BranchActions, whereIs } from './TaskView'
 
@@ -46,6 +46,8 @@ type Orchestrator = {
   open: () => void
   /** The agents a task chat or terminal started. */
   workers: TaskState[]
+  /** Whether it's outside any project, as the sidebar's Chats groups have it. */
+  chat: boolean
 }
 
 type Props = {
@@ -53,13 +55,19 @@ type Props = {
   machines: MachineState[]
   onOpen: (id: string) => void
   onOpenSession: (machineId: string, key: string) => void
+  /** A terminal session that ended was opened as a chat. */
+  onStart: () => void
+  /** A machine to show only the chats outside any project of, at first: a sidebar Chats group in full. */
+  chats?: string
 }
 
-/** Every orchestrator, task chats and terminal Claude sessions alike, with the goals it set itself and the agents it
- * started, newest first; then the branches closed tasks kept. On one machine or all; one that's offline can be
- * forgotten. */
-export function Tasks({ tasks, machines, onOpen, onOpenSession }: Props) {
-  const [picked, setPicked] = useState('')
+/** Every orchestrator, task chats and terminal Claude sessions alike (ones that ended too), with the goals it set
+ * itself and the agents it started, newest first; then the branches closed tasks kept. On one machine or all, chats
+ * outside any project or everything; a machine that's offline can be forgotten. */
+export function Tasks({ tasks, machines, onOpen, onOpenSession, onStart, chats }: Props) {
+  const [picked, setPicked] = useState(chats ?? '')
+  const [onlyChats, setOnlyChats] = useState(!!chats)
+  const opened = new Set(tasks.map(t => t.session))
   const ids = [...new Set([...machines.map(m => m.id), ...tasks.map(t => t.machineId)])].sort()
   // A machine that's been forgotten shows all again.
   const only = ids.includes(picked) ? picked : ''
@@ -90,8 +98,26 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession }: Props) {
           last: t.at,
           open: () => onOpenSession(m.id, t.key),
           workers: tasks.filter(w => w.parentId === t.key),
+          chat: isChat(t.cwd, m.home),
         })),
       ),
+    ...machines.flatMap(m =>
+      (m.history ?? [])
+        .filter(p => !opened.has(p.id) && !(m.online && m.sessions?.some(t => t.sessionId === p.id)))
+        .map(p => ({
+          key: p.id,
+          title: p.title,
+          status: 'done' as const,
+          cli: p.cli,
+          machine: m.id,
+          goals: [],
+          at: p.at,
+          last: p.at,
+          open: () => continueSession(m, p, onStart),
+          workers: [],
+          chat: isChat(p.cwd, m.home),
+        })),
+    ),
     ...[...loose].map(([key, workers]) => ({
       key,
       title: 'Agents started in a terminal',
@@ -103,6 +129,7 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession }: Props) {
       last: Math.max(...workers.map(w => w.last ?? 0)),
       open: () => onOpen(workers[0].id),
       workers,
+      chat: false,
     })),
     ...tasks
       .filter(t => t.role === 'orchestrator')
@@ -117,9 +144,10 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession }: Props) {
         last: t.last ?? 0,
         open: () => onOpen(t.id),
         workers: tasks.filter(w => w.parentId === t.id),
+        chat: isChat(t.repo, machines.find(m => m.id === t.machineId)?.home),
       })),
   ]
-    .filter(o => !only || o.machine === only)
+    .filter(o => (!only || o.machine === only) && (!onlyChats || o.chat))
     .sort((a, b) => b.at - a.at)
   const kept = machines.flatMap(m =>
     m.online && (!only || m.id === only) ? (m.branches ?? []).filter(b => !b.worktree).map(b => ({ m: m.id, b })) : [],
@@ -133,6 +161,10 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession }: Props) {
             <option key={id}>{id}</option>
           ))}
         </select>
+        <label className={s.check}>
+          <input type="checkbox" checked={onlyChats} onChange={e => setOnlyChats(e.target.checked)} />
+          Only chats outside projects
+        </label>
         {offline && (
           <button
             type="button"

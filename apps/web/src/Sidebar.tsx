@@ -1,4 +1,12 @@
-import type { MachineState, Settings, Task, TaskState, TerminalSession } from '@machinefish/protocol'
+import {
+  CHATS_FOLDER,
+  type MachineState,
+  type PastSession,
+  type Settings,
+  type Task,
+  type TaskState,
+  type TerminalSession,
+} from '@machinefish/protocol'
 import {
   ChevronDown,
   ChevronRight,
@@ -6,12 +14,14 @@ import {
   Gauge,
   Link2,
   ListChecks,
+  MessageSquare,
+  MessageSquarePlus,
   Monitor,
   Search,
   SquareTerminal,
   X,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect } from 'react'
 import { AddFolder } from './AddFolder'
 import { AddMachine } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
@@ -19,7 +29,7 @@ import { now, titleOf } from './activity'
 import { Hub, hub } from './hub'
 import { NewTask, type Props as StartProps } from './NewTask'
 import { OpenSession } from './OpenSession'
-import { SHORTCUT } from './Search'
+import { MAC, SHORTCUT } from './Search'
 import s from './Sidebar.module.css'
 import { sessionBlock } from './useLayout'
 import type { Network } from './useMachinefish'
@@ -232,25 +242,65 @@ function SessionRow({
   )
 }
 
+/** A terminal's Claude session that ended, which carries on as a chat. */
+function EndedRow({
+  session: p,
+  machine,
+  onStart,
+}: {
+  session: PastSession
+  machine: MachineState
+  onStart: () => void
+}) {
+  return (
+    <button
+      type="button"
+      className={cx(s.row, s.session, s.ended)}
+      title={`${p.cwd}: carry on as a chat`}
+      disabled={!machine.online}
+      onClick={() => continueSession(machine, p, onStart)}
+    >
+      <SquareTerminal />
+      <span className={s.text}>
+        <span className={s.title}>{p.title}</span>
+      </span>
+      <span className={s.meta}>ended</span>
+    </button>
+  )
+}
+
 /** A task's folder as one key: tasks started before the form used its agent's answer may name it in full or with a
  * trailing slash. */
 function folderKey(repo: string, home?: string) {
   const p = repo.replace(/(.)\/+$/, '$1')
   return home && (p === home || p.startsWith(`${home}/`)) ? `~${p.slice(home.length)}` : p
 }
+/** Whether a chat or session in `folder` is outside any project: in the home folder, or machinefish's for chats. */
+export const isChat = (folder: string, home?: string) => ['', '~', CHATS_FOLDER].includes(folderKey(folder, home))
 
-// The machines and folders folded away, by `machine` or `machine:folder`, kept across reloads and restarts.
-function useFolded() {
-  const [folded, setFolded] = useState(() => new Set<string>(JSON.parse(localStorage.getItem('folded') ?? '[]')))
+/** Opens an ended terminal session as a chat (session.import), which resumes it with its transcript; one from the home
+ * folder in machinefish's folder for chats, as the home folder can't take a worktree. */
+export function continueSession(m: MachineState, { cli, id, cwd, title }: PastSession, onStart: () => void) {
+  const repo = isChat(cwd, m.home) ? CHATS_FOLDER : cwd
+  hub.send({ t: 'session.import', machineId: m.id, cli, session: id, repo, title })
+  onStart()
+}
+
+// The machines and groups folded away, by `machine`, `machine:folder` or `machine:chats`, in the hub's settings so
+// every window and restart has them. Each change goes on its own, so windows and hubs don't undo each other's, to the
+// hubs that fully trust this computer too, whose sidebars show the same machines and folders by the same keys.
+function useFolded(settings: Settings, networks: Network[]) {
+  const folded = new Set(settings.folded)
   const toggle = (key: string) => {
-    const next = new Set(folded)
-    if (!next.delete(key)) next.add(key)
-    localStorage.setItem('folded', JSON.stringify([...next]))
-    setFolded(next)
+    for (const to of [hub, ...networks.filter(n => n.trusted).map(n => n.hub)])
+      to.send({ t: 'folded', key, folded: !folded.has(key) })
   }
   return { folded, toggle }
 }
 const Chevron = ({ open }: { open: boolean }) => (open ? <ChevronDown /> : <ChevronRight />)
+
+// The newest of a machine's chats outside any project the sidebar shows; the Tasks view has them all.
+const MAX_CHATS = 6
 
 /** A machine as a hub sees it: `n`, the joined hub, unless it's this one. */
 type Copy = { m: MachineState; n?: Network }
@@ -266,15 +316,20 @@ function MachineTree({
   onSelect,
   onOpenMachine,
   onOpenSession,
+  onViewChats,
   sessionKeys,
+  own,
   folded,
   toggle,
 }: Props &
   Pick<RowProps, 'all' | 'theirs'> &
+  Pick<SidebarProps, 'onViewChats'> &
   ReturnType<typeof useFolded> & {
     copies: Copy[]
     start: StartProps
     sessionKeys: Set<string>
+    /** Whether it's this computer's own machine. */
+    own: boolean
   }) {
   const [{ m, n }] = copies
   const starts = n
@@ -290,10 +345,64 @@ function MachineTree({
   const tasks = all.filter(t => t.machineId === m.id)
   // Agents a terminal started show under its Claude session, or without one (or once it's gone) at the top.
   const top = (t: TaskState) => !t.parentId || (!sessionKeys.has(t.parentId) && !all.some(p => p.id === t.parentId))
-  const repos = Map.groupBy(tasks.filter(top), t => folderKey(t.repo, m.home))
+  // Chats outside any project go in its Chats group, keyed '' here.
+  const repos = Map.groupBy(tasks.filter(top), t => (isChat(t.repo, m.home) ? '' : folderKey(t.repo, m.home)))
   // Folders cloned or opened here show before any chat runs in them; another hub's settings aren't this one's.
   for (const folder of n ? [] : (start.settings.added?.[m.id] ?? []))
-    if (!repos.has(folderKey(folder, m.home))) repos.set(folderKey(folder, m.home), [])
+    if (!isChat(folder, m.home) && !repos.has(folderKey(folder, m.home))) repos.set(folderKey(folder, m.home), [])
+  const agentRow = (t: TaskState) => (
+    <AgentRow
+      key={t.id}
+      task={t}
+      all={all}
+      theirs={theirs}
+      online={m.online && !n}
+      selected={selected}
+      onSelect={onSelect}
+    />
+  )
+  const chats = (repos.get('') ?? []).map(t => ({ at: t.last ?? 0, row: agentRow(t) }))
+  repos.delete('')
+  // Each hub's live sessions here, then the ones this hub saw end that aren't chats already.
+  const live = copies.flatMap(c => (c.m.online && c.m.sessions) || [])
+  const opened = new Set(all.map(t => t.session))
+  const ended = (m.history ?? []).filter(p => !opened.has(p.id) && !live.some(t => t.sessionId === p.id))
+  // A session goes in Chats, in the folder its own is in, or (a live one elsewhere, such as a chat's worktree) on top.
+  const folderOf = (cwd: string) => {
+    const f = folderKey(cwd, m.home)
+    return isChat(cwd, m.home) ? '' : [...repos.keys()].find(k => f === k || f.startsWith(`${k}/`))
+  }
+  const sessions = [
+    ...copies.flatMap(c =>
+      ((c.m.online && c.m.sessions) || []).map(t => ({
+        cwd: t.cwd,
+        at: t.at ?? 0,
+        row: (
+          <SessionRow
+            key={`${c.n?.key}/${t.sessionId}`}
+            session={t}
+            machineId={m.id}
+            local={!c.n}
+            all={all}
+            theirs={theirs}
+            selected={selected}
+            onOpen={worker => onOpenSession(m.id, t.key, worker, c.n?.key)}
+            onSelect={onSelect}
+          />
+        ),
+      })),
+    ),
+    // An ended one only in Chats or a folder listed already: its own may be a worktree, a subfolder or gone.
+    ...ended
+      .filter(p => folderOf(p.cwd) !== undefined)
+      .map(p => ({
+        cwd: p.cwd,
+        at: p.at,
+        row: <EndedRow key={p.id} session={p} machine={m} onStart={start.onStart} />,
+      })),
+  ]
+  chats.push(...sessions.filter(x => folderOf(x.cwd) === ''))
+  chats.sort((a, b) => b.at - a.at)
   const open = !folded.has(m.id)
   const shut = (repo: string) => folded.has(`${m.id}:${repo}`)
   return (
@@ -311,7 +420,7 @@ function MachineTree({
         <button
           type="button"
           className={cx(s.row, s.machine, !m.online && s.offline)}
-          title={n ? `Show ${m.id} on ${n.name}, read only` : `Show ${m.id}`}
+          title={n ? `Show ${m.id} on ${n.name}, read only` : `Show ${m.id}${own ? ', this computer' : ''}`}
           onClick={() => onOpenMachine(m.id, n?.key)}
         >
           <Monitor /> {m.id} {n && <From n={n} />}
@@ -320,24 +429,29 @@ function MachineTree({
         </button>
         {m.online && starts && <NewTask className={s.add} machine={m.id} {...starts} />}
       </div>
-      {open &&
-        copies.map(c =>
-          c.m.online
-            ? c.m.sessions?.map(t => (
-                <SessionRow
-                  key={`${c.n?.key}/${t.sessionId}`}
-                  session={t}
-                  machineId={m.id}
-                  local={!c.n}
-                  all={all}
-                  theirs={theirs}
-                  selected={selected}
-                  onOpen={worker => onOpenSession(m.id, t.key, worker, c.n?.key)}
-                  onSelect={onSelect}
-                />
-              ))
-            : [],
-        )}
+      {open && sessions.filter(x => folderOf(x.cwd) === undefined).map(x => x.row)}
+      {open && chats.length > 0 && (
+        <div>
+          <div className={s.tasks}>
+            <button
+              type="button"
+              className={cx(s.row, s.project)}
+              aria-expanded={!shut('chats')}
+              onClick={() => toggle(`${m.id}:chats`)}
+            >
+              <Chevron open={!shut('chats')} /> <MessageSquare /> Chats
+              {shut('chats') && <span className={s.meta}>{chats.length}</span>}
+            </button>
+            {chats.length > MAX_CHATS && (
+              <button type="button" className={s.all} onClick={() => onViewChats(m.id)}>
+                View all {chats.length}
+              </button>
+            )}
+            {m.online && starts && <NewTask className={s.add} machine={m.id} folder={CHATS_FOLDER} {...starts} />}
+          </div>
+          {!shut('chats') && chats.slice(0, MAX_CHATS).map(c => c.row)}
+        </div>
+      )}
       {open &&
         [...repos].map(([repo, list]) => (
           <div key={repo}>
@@ -350,22 +464,13 @@ function MachineTree({
                 onClick={() => toggle(`${m.id}:${repo}`)}
               >
                 <Chevron open={!shut(repo)} /> <FolderGit2 /> {repo.split('/').pop()}
-                {shut(repo) && <span className={s.meta}>{list.length}</span>}
+                {shut(repo) && (
+                  <span className={s.meta}>{list.length + sessions.filter(x => folderOf(x.cwd) === repo).length}</span>
+                )}
               </button>
               {m.online && starts && <NewTask className={s.add} machine={m.id} folder={repo} {...starts} />}
             </div>
-            {!shut(repo) &&
-              list.map(t => (
-                <AgentRow
-                  key={t.id}
-                  task={t}
-                  all={all}
-                  theirs={theirs}
-                  online={m.online && !n}
-                  selected={selected}
-                  onSelect={onSelect}
-                />
-              ))}
+            {!shut(repo) && [...sessions.filter(x => folderOf(x.cwd) === repo).map(x => x.row), ...list.map(agentRow)]}
           </div>
         ))}
     </Hub>
@@ -377,8 +482,12 @@ type SidebarProps = Props & {
   networks: Network[]
   tasks: TaskState[]
   settings: Settings
+  /** Whether the hub's snapshot (and its settings) arrived. */
+  loaded: boolean
   onSearch: () => void
   onShowTasks: () => void
+  /** Shows the Tasks view with only this machine's chats outside any project. */
+  onViewChats: (machineId: string) => void
   onStartTask: StartProps['onStart']
   onUsage: () => void
 }
@@ -388,6 +497,7 @@ export function Sidebar({
   networks,
   tasks,
   settings,
+  loaded,
   onSearch,
   onShowTasks,
   onStartTask,
@@ -401,7 +511,19 @@ export function Sidebar({
     [...machines.map((m): Copy => ({ m })), ...networks.flatMap(n => n.machines.map((m): Copy => ({ m, n })))],
     c => c.m.id,
   )
-  const fold = useFolded()
+  const fold = useFolded(settings, networks)
+  // Kept in this browser before the hub kept them: moved there once.
+  useEffect(() => {
+    const old = localStorage.getItem('folded')
+    if (!loaded || !old) return
+    localStorage.removeItem('folded')
+    if (settings.folded) return
+    try {
+      for (const key of JSON.parse(old)) hub.send({ t: 'folded', key, folded: true })
+    } catch {} // not a list kept by an earlier version: dropped
+  }, [loaded, settings.folded])
+  // This computer's own machine, not one a paired computer shares or that joined from elsewhere: listed first.
+  const own = machines.find(m => !m.remote && !m.peer)
   const sessionKeys = new Set(
     [...copies.values()].flat().flatMap(({ m }) => (m.online && m.sessions?.map(t => t.key)) || []),
   )
@@ -420,6 +542,21 @@ export function Sidebar({
         </button>
         <NewTask className={s.add} machines={machines} tasks={tasks} settings={settings} onStart={onStartTask} />
       </div>
+      {own?.online && (
+        <NewTask
+          className={cx(s.row, s.link)}
+          machine={own.id}
+          folder={CHATS_FOLDER}
+          icon={<MessageSquarePlus />}
+          shortcut="n"
+          machines={machines}
+          tasks={tasks}
+          settings={settings}
+          onStart={onStartTask}
+        >
+          New chat <span className={s.meta}>{MAC ? '⌘N' : 'Ctrl N'}</span>
+        </NewTask>
+      )}
       <button type="button" className={cx(s.row, s.link)} onClick={onUsage}>
         <Gauge /> Usage & Accounts
       </button>
@@ -430,18 +567,21 @@ export function Sidebar({
         Machines
         <AddMachine className={s.add} settings={settings} />
       </div>
-      {[...copies].map(([id, list]) => (
-        <MachineTree
-          key={id}
-          copies={list}
-          all={all}
-          theirs={theirs}
-          start={{ machines, tasks, settings, onStart: onStartTask }}
-          sessionKeys={sessionKeys}
-          {...fold}
-          {...props}
-        />
-      ))}
+      {[...copies]
+        .toSorted(([a], [b]) => Number(b === own?.id) - Number(a === own?.id))
+        .map(([id, list]) => (
+          <MachineTree
+            key={id}
+            own={id === own?.id}
+            copies={list}
+            all={all}
+            theirs={theirs}
+            start={{ machines, tasks, settings, onStart: onStartTask }}
+            sessionKeys={sessionKeys}
+            {...fold}
+            {...props}
+          />
+        ))}
     </nav>
   )
 }
