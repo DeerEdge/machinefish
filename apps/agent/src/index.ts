@@ -11,7 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { copyFile, lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, open, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -800,7 +800,14 @@ function claude(id: string, args: string[], fast?: boolean) {
 /** A Codex run, new or resumed; what a worker or orchestrator leaves uncommitted is committed when it finishes. */
 async function codex(task: Task, prompt: string, token?: string, session?: string, images: string[] = []) {
   const dir = path.join(WORKTREES, task.id)
-  const translate = codexEvents(thread => saveSession(task.id, thread))
+  // What Codex looked at with view_image, if it's where its sandbox writes: its worktree, images folder or temp dirs.
+  const roots = [dir, path.join(IMAGES, task.id), os.tmpdir(), '/tmp']
+  const translate = codexEvents(
+    thread => saveSession(task.id, thread),
+    file => imageIn(file, roots).catch(() => undefined),
+  )
+  // Events in order, though translating one may wait for an image.
+  let translated = Promise.resolve()
   let orchestrator: CodexOrchestrator | undefined
   if (task.role === 'orchestrator' && token)
     orchestrator = { mcpUrl: MCP_URL, gitDir: await run('git', ['rev-parse', '--absolute-git-dir'], dir) }
@@ -814,10 +821,17 @@ async function codex(task: Task, prompt: string, token?: string, session?: strin
     'codex',
     codexArgs(task, prompt, commonDir, session, images, orchestrator, access(task)),
     e => {
-      for (const event of translate(e)) report(task.id, event)
+      translated = translated
+        .then(async () => {
+          for (const event of await translate(e)) report(task.id, event)
+        })
+        .catch(e => report(task.id, { type: 'error', message: errorText(e) }))
     },
     // A verifier's worktree only checks a branch.
-    task.role === 'verifier' ? undefined : () => commitAll(dir, prompt),
+    async () => {
+      await translated
+      if (task.role !== 'verifier') await commitAll(dir, prompt)
+    },
     token ? { MACHINEFISH_MCP_TOKEN: token } : {},
   )
 }
@@ -996,16 +1010,33 @@ const MAX_IMAGE = 10e6
 // For the @ menu: enough for most repositories, few enough to send each time it opens.
 const MAX_FILES = 20_000
 const MAX_FIRST_COMMIT = 5000
-/** An image file its chat may show: one in the task's worktree or images folder, after resolving links so none leads
- * elsewhere; relative paths are the worktree's. */
+// How each image type's files begin, in hex: PNG, JPEG, GIF, WebP.
+const IMAGE_MAGIC = /^(89504e470d0a1a0a|ffd8ff|474946383[79]61|52494646.{8}57454250)/
+
+/** An image file under one of `roots`, after resolving links so none leads elsewhere, that is one: a regular file of
+ * up to MAX_IMAGE bytes that begins as an image does. Base64-encoded. */
+async function imageIn(asked: string, roots: string[]) {
+  const file = await realpath(asked)
+  const real = await Promise.all(roots.map(d => realpath(d).catch(() => '')))
+  if (!IMAGE_FILE.test(file) || !real.some(root => root && file.startsWith(root + path.sep))) return
+  // Checked before opening it, which for a FIFO would wait for a writer.
+  const info = await stat(file)
+  if (!info.isFile() || info.size > MAX_IMAGE) return
+  const handle = await open(file)
+  try {
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(info.size), 0, info.size, 0)
+    const data = buffer.subarray(0, bytesRead)
+    if (IMAGE_MAGIC.test(data.toString('hex', 0, 12))) return data.toString('base64')
+  } finally {
+    await handle.close()
+  }
+}
+
+/** An image file its chat may show: one in the task's worktree or images folder; relative paths are the worktree's. */
 async function readImage(id: string, asked: string) {
   if (!TASK_ID.test(id) || !IMAGE_FILE.test(asked)) return
   const dir = path.join(WORKTREES, id)
-  const file = await realpath(path.resolve(dir, expandHome(asked)))
-  const roots = await Promise.all([dir, path.join(IMAGES, id)].map(d => realpath(d).catch(() => '')))
-  if (!IMAGE_FILE.test(file) || !roots.some(root => root && file.startsWith(root + path.sep))) return
-  const info = await stat(file)
-  if (info.isFile() && info.size <= MAX_IMAGE) return (await readFile(file)).toString('base64')
+  return imageIn(path.resolve(dir, expandHome(asked)), [dir, path.join(IMAGES, id)])
 }
 
 /** Removes a finished task's worktree, committing what it left uncommitted, then its branch if that is merged into

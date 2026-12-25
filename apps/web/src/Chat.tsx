@@ -100,6 +100,7 @@ const math = (text: string) =>
         : part.replace(/^[ \t]*\$\$([^\n]+?)\$\$[ \t]*$/gm, '$$$$\n$1\n$$$$').replace(INLINE_MATH, '$$$$$1$$$$'),
     )
     .join('')
+const URL_SCHEME = /^([a-z][\w+.-]*:|\/\/)/i
 const MARKDOWN: Components = {
   // A paragraph of nothing but images is a gallery.
   p: ({ node, children }) =>
@@ -108,7 +109,15 @@ const MARKDOWN: Components = {
     ) : (
       <p>{children}</p>
     ),
-  a: ({ node: _, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
+  // A link to an image file on the chat's machine, which wouldn't open, shows the image after its text.
+  a: ({ node: _, ...props }) =>
+    props.href && IMAGE_FILE.test(props.href) && !URL_SCHEME.test(props.href) ? (
+      <>
+        {props.children} <Thumb picture={atPath(props.href)} />
+      </>
+    ) : (
+      <a {...props} target="_blank" rel="noreferrer" />
+    ),
   img: ({ src, alt }) =>
     /^https:\/\//i.test(String(src)) ? (
       <img
@@ -121,7 +130,7 @@ const MARKDOWN: Components = {
         onLoad={fit}
         onError={fit}
       />
-    ) : /^([a-z][\w+.-]*:|\/\/)/i.test(String(src)) ? (
+    ) : URL_SCHEME.test(String(src)) ? (
       <a href={String(src)} target="_blank" rel="noreferrer">
         {alt || String(src)}
       </a>

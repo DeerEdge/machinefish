@@ -3,6 +3,7 @@ import { existsSync, globSync, readdirSync, readFileSync, readlinkSync } from 'n
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   type ChatAccess,
   type Cli,
@@ -506,36 +507,61 @@ type CodexItem = {
   error?: { message?: string }
 }
 
-/** The latest of a kind of entry (`turn_context`, `token_count`, …) in the session log Codex keeps for a thread, which
- * has what its events leave out. */
-function logged(thread: string, type: string) {
+/** The entries of a kind (`turn_context`, `token_count`, …) in the session log Codex keeps for a thread, which has
+ * what its events leave out. */
+function entries(thread: string, type: string) {
   try {
     const [file] = globSync(`sessions/*/*/*/rollout-*-${thread}.jsonl`, { cwd: CODEX_HOME })
     const lines = readFileSync(path.join(CODEX_HOME, file), 'utf8').split('\n')
-    return JSON.parse(lines.findLast(l => l.includes(`"type":"${type}"`)) ?? '').payload
+    return lines.filter(l => l.includes(`"type":"${type}"`)).map(l => JSON.parse(l).payload)
   } catch {
-    return undefined // no log: the chat shows the model picked, if any, and no context meter
+    return [] // no log: the chat shows the model picked, if any, and no context meter
   }
+}
+const logged = (thread: string, type: string) => entries(thread, type).at(-1)
+const pathOf = (url: string) => {
+  try {
+    return fileURLToPath(url)
+  } catch {
+    return '' // not a local file's
+  }
+}
+const imagesViewed = (thread: string): string[] =>
+  entries(thread, 'ImageView').flatMap(e => (e?.item?.type === 'ImageView' ? [String(e.item.path)] : []))
+
+/** A command as written, not as Codex runs it: `/bin/zsh -lc <the command as one shell word>`, which is unquoted. */
+function unwrap(command: string) {
+  const word = /^\S*\/(?:ba|z)?sh -lc (.+)$/s.exec(command)?.[1]
+  return (
+    word?.replace(
+      /'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)/gs,
+      (_, single, double, escaped) => single ?? double?.replace(/\\(["\\$`\n])/g, '$1') ?? escaped,
+    ) ?? command
+  )
 }
 
 /** Translates one Codex run's events into Claude's stream-json shape, which the chat and the hub's tools read;
- * `onThread` gets the thread id to resume later. */
-export function codexEvents(onThread: (id: unknown) => void) {
+ * `onThread` gets the thread id to resume later, `look` an image file Codex viewed, for its base64 data if the
+ * chat may show it. */
+export function codexEvents(onThread: (id: unknown) => void, look: (file: string) => Promise<string | undefined>) {
   const runId = crypto.randomUUID() // item ids restart with each run, but the chat matches results to calls by id
   let answer = ''
   let thread = ''
   let turn = false // started, its model not yet named
+  let viewsLogged = 0 // images the thread's log named by the last view_image call, or the turn's start
   const tool = (content: Record<string, unknown>) => ({
     type: content.type === 'tool_use' ? 'assistant' : 'user',
     message: { content: [content] },
   })
-  const translate = (e: TaskEvent): TaskEvent | TaskEvent[] | undefined => {
+  const translate = async (e: TaskEvent): Promise<TaskEvent | TaskEvent[] | undefined> => {
     const item = e.item as CodexItem | undefined
     if (e.type === 'thread.started') {
       thread = String(e.thread_id)
       onThread(thread)
-    } else if (e.type === 'turn.started') turn = true
-    else if (e.type === 'turn.completed') {
+    } else if (e.type === 'turn.started') {
+      turn = true
+      viewsLogged = imagesViewed(thread).length
+    } else if (e.type === 'turn.completed') {
       // Its usage adds up the whole thread; how full the context is shows in the last request's input.
       const context = logged(thread, 'token_count')?.info?.last_token_usage?.input_tokens
       return { type: 'result', subtype: 'success', is_error: false, result: answer, usage: e.usage, context }
@@ -556,7 +582,7 @@ export function codexEvents(onThread: (id: unknown) => void) {
       const id = `${runId}-${item.id}`
       if (e.type === 'item.started') {
         const call = item.command
-          ? { name: 'Bash', input: { command: item.command } }
+          ? { name: 'Bash', input: { command: unwrap(item.command) } }
           : { name: 'apply_patch', input: { path: item.changes?.map(c => c.path).join(' ') } }
         return tool({ type: 'tool_use', id, ...call })
       }
@@ -571,6 +597,22 @@ export function codexEvents(onThread: (id: unknown) => void) {
       const links = (item.results ?? []).filter(r => r?.url).map(({ title, url }) => ({ title, url }))
       const content = links.length ? `Links: ${JSON.stringify(links)}` : `Opened ${url ?? item.query}`
       return [tool({ type: 'tool_use', id, ...call }), tool({ type: 'tool_result', tool_use_id: id, content })]
+    } else if (item?.type === 'tool_call' && item.tool === 'view_image' && e.type === 'item.completed') {
+      // Its events don't name the image, only its log does: the one it has added since the last call, unless it has
+      // none (the view failed or isn't written yet) or more (another raced it), when the image is left out.
+      const id = `${runId}-${item.id}`
+      const named = imagesViewed(thread)
+      const file = named.length === viewsLogged + 1 ? pathOf(named[viewsLogged]) : ''
+      viewsLogged = named.length
+      const data = file && (await look(file))
+      const type = /\.(png|jpe?g|gif|webp)$/i.exec(file)?.[1].toLowerCase().replace('jpg', 'jpeg')
+      const content = data
+        ? [{ type: 'image', source: { type: 'base64', media_type: `image/${type}`, data } }]
+        : `Viewed ${file || 'an image'}`
+      return [
+        tool({ type: 'tool_use', id, name: 'Read', input: { file_path: file } }),
+        tool({ type: 'tool_result', tool_use_id: id, content }),
+      ]
     } else if (item?.type === 'mcp_tool_call') {
       // Named as Claude names an MCP server's tools, so the chat shows the hub's as it does a Claude orchestrator's.
       const id = `${runId}-${item.id}`
@@ -582,8 +624,8 @@ export function codexEvents(onThread: (id: unknown) => void) {
     }
   }
   // By a turn's first item, Codex has logged the model it uses; it's named like Claude's, in an init event.
-  return (e: TaskEvent) => {
-    const events = [translate(e)].flat()
+  return async (e: TaskEvent) => {
+    const events = [await translate(e)].flat()
     if (turn && e.type.startsWith('item.')) {
       turn = false
       const model = logged(thread, 'turn_context')?.model
