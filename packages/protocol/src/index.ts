@@ -588,7 +588,8 @@ export type ClientRequest =
   /** Starts the chat's loop, whose first run goes now, `every` so many ms after (a minute at least) or self-paced; or
    * with `paused` pauses or resumes the one it has; or with neither ends it. */
   | { t: 'task.loop'; id: string; loop?: Pick<Loop, 'prompt' | 'every'>; paused?: boolean }
-  | { t: 'task.stop'; id: string }
+  /** `own`: only the chat's run, so its queue goes next while the agents it started keep working. */
+  | { t: 'task.stop'; id: string; own?: boolean }
   /** Closes a finished task and the agents it started, once none of them runs. */
   | { t: 'task.close'; id: string }
   /** Names a task; an empty name shows its prompt again. */
