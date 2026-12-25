@@ -10,6 +10,7 @@ import {
   type Cli,
   EFFORTS,
   findModel,
+  type Loop,
   PROVIDERS,
   type Task,
   type TaskEvent,
@@ -54,6 +55,22 @@ branch under review. Run its type checks, linters and tests (install dependencie
 against the repository's rules (CLAUDE.md, contributing docs, conventions), and review it for security problems \
 (injection, secrets, unsafe input handling, missing auth). End with one line, exactly "VERDICT: PASS" or \
 "VERDICT: FAIL", then the findings (file:line, problem, fix), most severe first.`
+// Told only while the chat loops, with every run, as neither CLI keeps instructions in the session.
+const LOOP = ({ every, runs, max }: Loop) => `This chat is in a loop: machinefish sends you the loop's prompt again \
+${every ? `every ${Math.round(every / 60_000)} min` : 'when you ask it to'}, in this same conversation, ${runs} of \
+at most ${max} times so far. In each run do the next useful part of the work, not all of it again. Verify your work \
+before you claim progress, and give the evidence: run the type checks and tests, and for a UI change take screenshots \
+and look at them. Keep a short running log: end every run with a line or two on what it did, the evidence, and what \
+the next run should do, and read the earlier entries first so no run repeats another. ${
+  every
+    ? 'Once the work is done and nothing is left to watch, call the machinefish wake tool with stop: true to end the loop.'
+    : `Before you end each run, call the machinefish wake tool once with delay_seconds (60 to 3600) picked from what \
+you're waiting for, not from habit: a build or deploy that takes 8 minutes deserves one check after about 480, not \
+eight after 60, and with nothing specific to watch, 1200 to 1800. Give its reason in one short sentence, which the \
+user sees. A run that ends without calling wake ends the loop, as does wake with stop: true: do that once the work is \
+done.`
+}`
+const looping = ({ loop }: Task) => loop && !loop.paused && LOOP(loop)
 const MACHINEFISH = path.join(os.homedir(), '.machinefish')
 const CODEX_HOME = process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex')
 
@@ -290,7 +307,7 @@ async function pluginTools(mine: boolean) {
 }
 
 /** Tells a run its role and what it may do at the machine's access level; orchestrators also get the hub's tools,
- * under their own token. */
+ * under their own token, and any other chat, which has one only while it loops, the wake tool alone. */
 export async function roleArgs(
   task: Task,
   mcpUrl: string,
@@ -300,8 +317,12 @@ export async function roleArgs(
 ) {
   const system = (role: string) => [
     '--append-system-prompt',
-    [role, sharedInstructions('claude', task)].filter(Boolean).join('\n\n'),
+    [role, looping(task), sharedInstructions('claude', task)].filter(Boolean).join('\n\n'),
   ]
+  // alwaysLoad: its tools come with the prompt rather than behind a tool search, so the agent sees them first.
+  const machinefish = { type: 'http', url: mcpUrl, headers: { Authorization: `Bearer ${token}` }, alwaysLoad: true }
+  const mcp = ['--mcp-config', JSON.stringify({ mcpServers: { machinefish } })]
+  const wake = token ? ['mcp__machinefish__wake', ...mcp] : []
   // A verifier's worktree is its own checkout, so installs and builds may write there, but not the repository's git
   // data, where it could move the branch under review. Default mode refuses its file edits. It stays sandboxed at
   // every level: checking needs nothing more.
@@ -314,8 +335,9 @@ export async function roleArgs(
       '--allowedTools',
       ...WEB,
       ...CHECKS,
+      ...wake,
     ]
-  const worker = task.role === 'worker' || !token
+  const worker = task.role === 'worker' || task.peer || !token
   const hooks = [...(worker ? [] : [WEB_FETCH_ONLY]), ...(access === 'tools' ? [CONNECTORS] : [])]
   // acceptEdits: file edits in the worktree run unprompted; edits elsewhere need an approval nobody can give. Full
   // access skips every check, as the run can't ask.
@@ -337,9 +359,7 @@ export async function roleArgs(
     ...CHECKS,
     ...(await pluginTools(access === 'tools')),
   ]
-  if (worker) return [...allowed, ...system(WORKER('commit your changes to your branch with a clear message'))]
-  // alwaysLoad: its tools come with the prompt rather than behind a tool search, so the agent sees them first.
-  const machinefish = { type: 'http', url: mcpUrl, headers: { Authorization: `Bearer ${token}` }, alwaysLoad: true }
+  if (worker) return [...allowed, ...wake, ...system(WORKER('commit your changes to your branch with a clear message'))]
   return [
     ...allowed,
     'mcp__machinefish',
@@ -347,8 +367,7 @@ export async function roleArgs(
     // Naming them also turns Claude Code's task list on for models that leave it off.
     ...['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'],
     ...system(ORCHESTRATOR('claude', task.repo)),
-    '--mcp-config',
-    JSON.stringify({ mcpServers: { machinefish } }),
+    ...mcp,
   ]
 }
 
@@ -436,8 +455,8 @@ function codexMcp(tools: boolean) {
 }
 
 /** What a Codex orchestrator needs beyond a worker: the hub's MCP endpoint, and its worktree's git dir, which its
- * commits and merges write with the repository's. */
-export type CodexOrchestrator = { mcpUrl: string; gitDir: string }
+ * commits and merges write with the repository's. Without `gitDir`: any other chat while it loops, for the wake tool. */
+export type CodexOrchestrator = { mcpUrl: string; gitDir?: string }
 
 /** A commit or merge writes the worktree's own git data and the repository's refs, objects and logs. Codex won't let
  * a whole .git be written, which keeps the repository's config and hooks out of reach; the files that point git at the
@@ -472,8 +491,8 @@ export function codexArgs(
     tool_timeout_sec: 660,
     default_tools_approval_mode: 'approve',
   }
-  const shared = sharedInstructions('codex', task)
-  const writes = orchestrator && gitWrites(orchestrator.gitDir, commonDir)
+  const shared = [looping(task), sharedInstructions('codex', task)].filter(Boolean).join('\n\n')
+  const writes = orchestrator?.gitDir ? gitWrites(orchestrator.gitDir, commonDir) : undefined
   const args = [
     '--json',
     ...modelArgs(task),
@@ -510,7 +529,7 @@ export function codexArgs(
     ...images.flatMap(file => ['-i', file]),
     '--',
   ]
-  const role = orchestrator
+  const role = orchestrator?.gitDir
     ? ORCHESTRATOR('codex', task.repo)
     : task.role === 'verifier'
       ? VERIFIER

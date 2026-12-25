@@ -10,7 +10,7 @@ import {
   type TaskState,
   unavailable,
 } from '@machinefish/protocol'
-import { ArrowUp, GitFork, ListPlus, Mic, Pencil, Square, X } from 'lucide-react'
+import { ArrowUp, GitFork, ListPlus, Mic, Pencil, Repeat, Square, X } from 'lucide-react'
 import {
   createContext,
   type ReactNode,
@@ -33,9 +33,11 @@ import {
   count,
   describe,
   firstLine,
+  loopLine,
   MCP,
   modelOf,
   SUBAGENTS,
+  spanOf,
   textOf,
   titleOf,
 } from './activity'
@@ -62,7 +64,7 @@ import { GoalList, progress } from './Tasks'
 type Result = { text: string; error: boolean; content: Content['content'] }
 type Tool = { block: Content; result?: Result; steps: Row[] }
 type Row =
-  | { kind: 'prompt' | 'text' | 'note' | 'error'; key: string; text: string }
+  | { kind: 'prompt' | 'text' | 'note' | 'error'; key: string; text: string; label?: string }
   | { kind: 'group'; key: string; tools: Tool[] }
   | { kind: 'images'; key: string; images: Picture[]; mine?: boolean }
 
@@ -258,7 +260,8 @@ function transcript(events: TaskEvent[]) {
     for (const e of list) {
       const key = String(e.uuid)
       if (e.type === 'prompt') {
-        if (e.text) out.push({ kind: 'prompt', key, text: String(e.text) })
+        const label = typeof e.label === 'string' ? e.label : undefined
+        if (e.text) out.push({ kind: 'prompt', key, text: String(e.text), label })
         const sent: { name?: unknown; file?: unknown }[] = Array.isArray(e.images) ? e.images : []
         // The hub keeps attached images to show; other files only by name.
         const images = sent.filter(i => i?.file).map(i => ({ name: String(i.name), path: String(i.file), sent: true }))
@@ -528,7 +531,16 @@ function Prompt({ task, text }: { task: TaskState; text: string }) {
 /** `task`: the chat's, when its messages may be edited and forked. */
 function Rows({ rows, running, task }: { rows: Row[]; running: boolean; task?: TaskState }) {
   return rows.map(r =>
-    r.kind === 'prompt' && task ? (
+    r.kind === 'prompt' && r.label ? (
+      // One the hub sent by itself, a loop's run or its agents' reports: by its name, opening to what it said.
+      <details key={r.key} className={s.sent}>
+        <summary className={s.label}>
+          {r.label.startsWith('Loop') && <Repeat className={s.small} />}
+          {r.label}
+        </summary>
+        <p className={s.prompt}>{r.text}</p>
+      </details>
+    ) : r.kind === 'prompt' && task ? (
       <Prompt key={r.key} task={task} text={r.text} />
     ) : r.kind === 'text' ? (
       <div key={r.key} className={s.text}>
@@ -601,16 +613,19 @@ function ContextMeter({ task }: { task: TaskState }) {
 const MAX_FILES = 5
 const MAX_BYTES = 10e6
 
-// What `/` offers. Each but /model runs as it's picked; the chat runs /model, /stop and /merge itself, and turns
-// /verify into a message; the rest go as typed (Claude Code runs /compact, the agent /clear), like any other `/…`.
+// What `/` offers. Each but /model and /loop, which take more, runs as it's picked; the chat runs /model, /loop, /stop
+// and /merge itself, and turns /verify into a message; the rest go as typed (Claude Code runs /compact, the agent
+// /clear), like any other `/…`.
 const COMMANDS = [
   ['compact', 'summarize the chat so far, to free up context'],
   ['clear', 'start a new session in this worktree'],
   ['model', 'pick the model for the next message'],
+  ['loop', 'repeat a prompt: /loop 10m <prompt>, /loop <prompt> at its own pace, /loop stop'],
   ['stop', 'stop the agent'],
   ['merge', "merge this chat's branch into the checked-out one"],
   ['verify', 'have a verifier check this branch'],
 ]
+const ARGS = ['model', 'loop']
 const VERIFY =
   'Commit your work, then check your branch with start_verifier, wait for its verdict and tell me what it found.'
 
@@ -642,8 +657,8 @@ function suggest(before: string, { task, tasks, files, machines, orchestrator }:
     return COMMANDS.filter(([name]) => name.startsWith(command) && offered(name)).map(([name, hint]) => ({
       label: `/${name}`,
       hint,
-      insert: name === 'model' ? '/model ' : `/${name}`,
-      run: name !== 'model',
+      insert: ARGS.includes(name) ? `/${name} ` : `/${name}`,
+      run: !ARGS.includes(name),
     }))
   const q = /(?:^|\s)@([^\s@]*)$/.exec(before)?.[1].toLowerCase()
   if (q === undefined) return []
@@ -696,6 +711,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
   const branch = machine?.branches?.find(b => b.id === task.id)
   // A terminal session takes the next message while it works.
   const running = task.status === 'running' && !onSend
+  const { loop } = task
   // Where the caret is while it may be after an `@` or a `/`; unset once a suggestion is picked or dismissed.
   const [caret, setCaret] = useState<number>()
   const [active, setActive] = useState(0)
@@ -734,6 +750,16 @@ function Composer({ task, focus, onSend }: ComposerProps) {
         return `Not a ${task.cli === 'codex' ? 'Codex' : 'Claude Code'} model: ${arg}`
       hub.send({ t: 'task.model', id: task.id, model: m.id, effort: task.effort, fast: task.fast })
       return `From the next message: ${m.label}`
+    }
+    if (name === 'loop') {
+      const [first] = arg.split(/\s+/)
+      const every = spanOf(first)
+      const prompt = every ? arg.slice(first.length).trim() : arg
+      if (!arg) return loop ? loopLine(loop, running) : 'No loop: /loop 10m <prompt>, or /loop <prompt> at its own pace'
+      if (arg === 'stop') hub.send({ t: 'task.loop', id: task.id })
+      else if (!prompt) return `What should run every ${first}? /loop ${first} <prompt>`
+      else hub.send({ t: 'task.loop', id: task.id, loop: { prompt, every } })
+      return arg === 'stop' && !loop ? 'No loop to stop' : ''
     }
     if (name === 'merge') {
       if (running || !branch) return running ? 'Merge once it finishes' : 'No branch to merge'
@@ -824,6 +850,28 @@ function Composer({ task, focus, onSend }: ComposerProps) {
         else send()
       }}
     >
+      {loop && (
+        <div className={s.loop}>
+          <Repeat className={s.small} />
+          <span title={loop.prompt}>{loopLine(loop, running)}</span>
+          <button
+            type="button"
+            className={s.queueButton}
+            title={loop.paused ? 'Carry on with the loop' : 'Hold the loop; a run in progress finishes'}
+            onClick={() => hub.send({ t: 'task.loop', id: task.id, paused: !loop.paused })}
+          >
+            {loop.paused ? 'Resume' : 'Pause'}
+          </button>
+          <button
+            type="button"
+            className={s.queueButton}
+            title="End the loop; a run in progress finishes"
+            onClick={() => hub.send({ t: 'task.loop', id: task.id })}
+          >
+            Stop
+          </button>
+        </div>
+      )}
       {queue.length > 0 && (
         <div className={s.queue}>
           <p>

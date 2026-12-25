@@ -68,7 +68,9 @@ function reduce(s: State, msg: ClientMessage): State {
     // A run that stopped mid-reply never sends the message its partial stood for.
     const events = old.events.filter(e => msg.task.status === 'running' || !isPartial(e))
     const step = msg.task.status === 'running' ? old.step : undefined
-    return { ...s, tasks: { ...s.tasks, [msg.task.id]: { ...old, ...msg.task, events, step } } }
+    // Its loop goes when the hub's task has none, which merging alone would keep.
+    const task = { ...old, ...msg.task, loop: msg.task.loop, events, step }
+    return { ...s, tasks: { ...s.tasks, [msg.task.id]: task } }
   }
   if (msg.t === 'task.event') {
     const old = s.tasks[msg.id]

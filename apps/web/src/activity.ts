@@ -1,4 +1,4 @@
-import type { Task, TaskEvent, TaskState } from '@machinefish/protocol'
+import type { Loop, Task, TaskEvent, TaskState } from '@machinefish/protocol'
 
 export type Content = {
   type: string
@@ -108,6 +108,31 @@ export function describe({ name = '', input = {} }: Content): { name: string; ar
             : [input.id, firstLine(input.prompt)]
   return { name: tool, arg: parts.filter(Boolean).join(' · ') }
 }
+
+const UNITS = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }
+/** How long `10m` is, in ms (units s, m, h, d); undefined for anything else. */
+export const spanOf = (typed: string) => {
+  const [, n, unit] = /^(\d+)([smhd])$/.exec(typed) ?? []
+  return n ? Number(n) * UNITS[unit as keyof typeof UNITS] : undefined
+}
+const span = (ms: number) => {
+  const [unit, size] = Object.entries(UNITS).findLast(([, size]) => ms >= size) ?? ['s', 1000]
+  return `${Math.round((ms / size) * 10) / 10}${unit}`
+}
+/** When a loop next runs, as a time of day or (`soon`) how long until then, or that it's running, due or paused. */
+export function loopNext(l: Loop, running: boolean, soon?: boolean) {
+  if (l.paused) return soon ? 'paused' : l.paused
+  if (running || !l.next) return running ? 'running' : ''
+  const wait = l.next - Date.now()
+  if (wait <= 0) return 'due'
+  if (soon) return `next in ${wait < UNITS.h ? `${Math.ceil(wait / UNITS.m)}m` : span(wait)}`
+  return `next ${new Date(l.next).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+}
+/** A loop in a line: how often it runs, how far along it is, and when it next runs or why it doesn't. */
+export const loopLine = (l: Loop, running: boolean) =>
+  [l.every ? `Every ${span(l.every)}` : 'Self-paced', `run ${l.runs}/${l.max}`, loopNext(l, running)]
+    .filter(Boolean)
+    .join(' · ')
 
 /** What a running agent is doing now, from its latest step: the tool it runs, or thinking or writing. */
 export function now(task: TaskState, all: TaskState[]) {

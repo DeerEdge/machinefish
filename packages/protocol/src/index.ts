@@ -223,6 +223,21 @@ export type Task = {
   relayed?: true
   /** Messages sent while it ran, which the hub sends one by one as each run ends. */
   queue?: { id: string; prompt: string }[]
+  loop?: Loop
+}
+/** A chat's loop: the hub sends it `prompt` again `every` so many ms, or, with none, when its agent asks to be woken
+ * (the wake tool), until it has sent `max` `runs` or a week has passed `since` it began. `next`: when the next goes, in
+ * ms since the epoch; a self-paced one has none while its run has yet to ask. `paused`: that it waits to be resumed,
+ * and why, in words; `failed`: its last run failed, and a second in a row pauses it. */
+export type Loop = {
+  prompt: string
+  every?: number
+  next?: number
+  runs: number
+  max: number
+  paused?: string
+  since: number
+  failed?: true
 }
 /** `last`: what its CLI reported its session had used by its last run, which a resumed run carries on from. */
 export type Spend = {
@@ -234,7 +249,8 @@ export type Spend = {
 }
 /** One line of Claude Code's `--output-format stream-json`, passed through untouched but for `at` (Codex's events
  * are translated into the same shape), or the hub's `{ type: 'prompt', text, images? }` for each message the user sent
- * (`images`: each attached file's `name`, and the `file` the hub keeps it in if it's an image), or the
+ * (`images`: each attached file's `name`, and the `file` the hub keeps it in if it's an image; `label`: what to call
+ * one the hub sent by itself, a loop's run or its agents' reports), or the
  * agent's `{ type: 'partial', text, thinking }`: the reply being written, which browsers get but the hub keeps only
  * when its run ends first, as an `assistant` event marked `interrupted: true`. */
 export type TaskEvent = {
@@ -569,6 +585,9 @@ export type ClientRequest =
   /** A message for a running Claude chat to read between its steps, or else as `task.queue`. */
   | { t: 'task.steer'; id: string; prompt: string }
   | { t: 'task.unqueue'; id: string; item: string }
+  /** Starts the chat's loop, whose first run goes now, `every` so many ms after (a minute at least) or self-paced; or
+   * with `paused` pauses or resumes the one it has; or with neither ends it. */
+  | { t: 'task.loop'; id: string; loop?: Pick<Loop, 'prompt' | 'every'>; paused?: boolean }
   | { t: 'task.stop'; id: string }
   /** Closes a finished task and the agents it started, once none of them runs. */
   | { t: 'task.close'; id: string }
