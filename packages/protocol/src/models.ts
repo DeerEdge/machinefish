@@ -45,7 +45,14 @@ const text = { in: ['text'], out: ['text'] }
 const image = { in: ['text', 'image'], out: ['text'] }
 const paid: Access[] = ['subscription', 'api']
 
-const claude = (id: string, alias: string, label: string, bestFor: string, price: Model['price']): Model => ({
+// `alias`: the name Claude Code takes for its newest model of that tier, which an older one gives up.
+const claude = (
+  id: string,
+  alias: string | undefined,
+  label: string,
+  bestFor: string,
+  price: Model['price'],
+): Model => ({
   id,
   cli: 'claude',
   label,
@@ -56,7 +63,7 @@ const claude = (id: string, alias: string, label: string, bestFor: string, price
   context: 1_000_000,
   price,
   efforts: EFFORTS,
-  aliases: [alias],
+  aliases: alias ? [alias] : undefined,
 })
 const gpt = (id: string, bestFor: string, price: Model['price'], efforts = ULTRA, context = 272_000): Model => ({
   id,
@@ -89,16 +96,13 @@ const UNTESTED = 'Codex through its Responses API is untested there, so try it o
 
 /** Newest and most capable first within each provider. */
 export const CATALOG: Model[] = [
-  {
-    ...claude(
-      'claude-opus-5-5',
-      'opus',
-      'Claude Opus 5.5',
-      'Most coding work: multi-step features, refactors and long agentic sessions.',
-      { in: 4, out: 20 },
-    ),
-    fast: true,
-  },
+  claude(
+    'claude-opus-5-6',
+    'opus',
+    'Claude Opus 5.6',
+    'Most coding work: multi-step features, refactors and long agentic sessions.',
+    { in: 4, out: 20 },
+  ),
   {
     ...claude(
       'claude-fable-5-2',
@@ -110,12 +114,23 @@ export const CATALOG: Model[] = [
     fast: true,
   },
   claude(
-    'claude-sonnet-5-5',
+    'claude-sonnet-5-6',
     'sonnet',
-    'Claude Sonnet 5.5',
+    'Claude Sonnet 5.6',
     'Faster, cheaper everyday coding on well-scoped tasks; good for workers after Opus plans.',
     { in: 2, out: 10 },
   ),
+  {
+    ...claude(
+      'claude-opus-5-5',
+      undefined,
+      'Claude Opus 5.5',
+      'Previous Opus at the same price; the one with fast mode.',
+      { in: 4, out: 20 },
+    ),
+    fast: true,
+  },
+  claude('claude-sonnet-5-5', undefined, 'Claude Sonnet 5.5', 'Previous Sonnet at the same price.', { in: 2, out: 10 }),
   claude(
     'claude-haiku-5-5',
     'haiku',
