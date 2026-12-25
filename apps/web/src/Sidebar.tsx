@@ -1,5 +1,6 @@
 import {
   CHATS_FOLDER,
+  folderKey,
   type MachineState,
   type PastSession,
   type Settings,
@@ -10,6 +11,7 @@ import {
 import {
   ChevronDown,
   ChevronRight,
+  Ellipsis,
   FolderGit2,
   Gauge,
   Link2,
@@ -21,12 +23,13 @@ import {
   SquareTerminal,
   X,
 } from 'lucide-react'
-import { useEffect } from 'react'
+import { type MouseEvent, useEffect, useState } from 'react'
 import { AddFolder } from './AddFolder'
 import { AddMachine } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
 import { now, titleOf } from './activity'
 import { Hub, hub } from './hub'
+import { Menu, type Option } from './Menu'
 import { NewTask, type Props as StartProps } from './NewTask'
 import { OpenSession } from './OpenSession'
 import { MAC, SHORTCUT } from './Search'
@@ -111,37 +114,72 @@ type RowProps = {
 function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, onSelect }: RowProps) {
   const children = all.filter(c => c.parentId === t.id && recent(c))
   const from = theirs.get(t)
+  const to = from?.hub ?? hub
+  const [naming, setNaming] = useState(false)
+  // A joined hub's chats as its view may change them: its own, or any once it fully trusts this computer.
+  const options: Option[] = !from || (from.mutual && (from.trusted || t.peer)) ? [['rename', 'Rename']] : []
+  if (options.length && !t.parentId)
+    options.push(['hide', 'Remove from sidebar', t.status === 'running' ? { off: 'Stop it first' } : {}])
   return (
     <>
       <div className={s.item}>
-        <button
-          type="button"
-          className={cx(s.row, s.session, t.id === selected && s.selected)}
-          onClick={() => onSelect(t.id, from?.key)}
-        >
-          <Dot status={t.status} at={t.last ?? 0} />
-          <AgentLogo agent={t.cli ?? 'claude'} />
-          <span className={s.text}>
-            <span className={s.title}>{titleOf(t)}</span>
-            {t.status === 'running' && <span className={s.now}>{now(t, all)}</span>}
-          </span>
-          {from && <From n={from} />}
-          {/* One short label so the title keeps its room: where it runs if not with its parent, else what it is. */}
-          <span className={s.meta}>
-            {t.machineId !== host ? `@${t.machineId}` : t.role === 'orchestrator' ? t.id : t.role}
-          </span>
-        </button>
-        {online && !from && finished(t, all) && (
+        {naming ? (
+          <input
+            ref={selectAll}
+            className={cx(s.row, s.session, s.naming)}
+            aria-label="Chat name"
+            defaultValue={titleOf(t)}
+            maxLength={200}
+            onKeyDown={e => {
+              if (e.key === 'Escape') e.currentTarget.value = titleOf(t)
+              if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur()
+            }}
+            onBlur={e => {
+              setNaming(false)
+              const name = e.currentTarget.value.trim()
+              if (name !== titleOf(t)) to.send({ t: 'task.rename', id: t.id, name })
+            }}
+          />
+        ) : (
           <button
             type="button"
-            className={s.close}
-            aria-label={`Close ${t.role} ${t.id}`}
-            title="Close: removes its worktree, and its branch once merged"
-            onClick={() => hub.send({ t: 'task.close', id: t.id })}
+            className={cx(s.row, s.session, t.id === selected && s.selected)}
+            onClick={() => onSelect(t.id, from?.key)}
+            onContextMenu={openMenu}
           >
-            <X />
+            <Dot status={t.status} at={t.last ?? 0} />
+            <AgentLogo agent={t.cli ?? 'claude'} />
+            <span className={s.text}>
+              <span className={s.title}>{titleOf(t)}</span>
+              {t.status === 'running' && <span className={s.now}>{now(t, all)}</span>}
+            </span>
+            {from && <From n={from} />}
+            {/* One short label so the title keeps its room: where it runs if not with its parent, else what it is. */}
+            <span className={s.meta}>
+              {t.machineId !== host ? `@${t.machineId}` : t.role === 'orchestrator' ? t.id : t.role}
+            </span>
           </button>
         )}
+        <span className={s.actions}>
+          {options.length > 0 && (
+            <RowMenu
+              label={`More for ${t.role} ${t.id}`}
+              options={options}
+              onPick={v => (v === 'rename' ? setNaming(true) : to.send({ t: 'task.hide', id: t.id }))}
+            />
+          )}
+          {online && !from && finished(t, all) && (
+            <button
+              type="button"
+              className={s.close}
+              aria-label={`Close ${t.role} ${t.id}`}
+              title="Close: removes its worktree, and its branch once merged"
+              onClick={() => hub.send({ t: 'task.close', id: t.id })}
+            >
+              <X />
+            </button>
+          )}
+        </span>
       </div>
       {children.length > 0 && (
         <div className={s.children}>
@@ -253,28 +291,48 @@ function EndedRow({
   onStart: () => void
 }) {
   return (
-    <button
-      type="button"
-      className={cx(s.row, s.session, s.ended)}
-      title={`${p.cwd}: carry on as a chat`}
-      disabled={!machine.online}
-      onClick={() => continueSession(machine, p, onStart)}
-    >
-      <SquareTerminal />
-      <span className={s.text}>
-        <span className={s.title}>{p.title}</span>
+    <div className={s.item}>
+      <button
+        type="button"
+        className={cx(s.row, s.session, s.ended)}
+        title={`${p.cwd}: carry on as a chat`}
+        disabled={!machine.online}
+        onClick={() => continueSession(machine, p, onStart)}
+        onContextMenu={openMenu}
+      >
+        <SquareTerminal />
+        <span className={s.text}>
+          <span className={s.title}>{p.title}</span>
+        </span>
+        <span className={s.meta}>ended</span>
+      </button>
+      <span className={s.actions}>
+        <RowMenu
+          label={`More for ${p.title}`}
+          options={[['forget', 'Remove from sidebar']]}
+          onPick={() => hub.send({ t: 'session.forget', machineId: machine.id, id: p.id })}
+        />
       </span>
-      <span className={s.meta}>ended</span>
-    </button>
+    </div>
   )
 }
 
-/** A task's folder as one key: tasks started before the form used its agent's answer may name it in full or with a
- * trailing slash. */
-function folderKey(repo: string, home?: string) {
-  const p = repo.replace(/(.)\/+$/, '$1')
-  return home && (p === home || p.startsWith(`${home}/`)) ? `~${p.slice(home.length)}` : p
+// Selects a name being edited as it opens, once: a stable ref, not called again on each render.
+const selectAll = (input: HTMLInputElement | null) => input?.select()
+
+/** Opens the menu of the row right-clicked (or given the context menu key), if it has one. */
+function openMenu(e: MouseEvent<HTMLElement>) {
+  const menu = e.currentTarget.parentElement?.querySelector<HTMLElement>('[role="menu"]')
+  if (!menu) return
+  e.preventDefault()
+  menu.showPopover()
 }
+
+type RowMenuProps = { label: string; options: Option[]; onPick: (v: string) => void; className?: string }
+/** What can be done with a row, shown with its other buttons on hover or focus. */
+const RowMenu = ({ label, options, onPick, className = s.close }: RowMenuProps) => (
+  <Menu label={label} value="" options={options} onChange={onPick} trigger={<Ellipsis />} className={className} />
+)
 /** Whether a chat or session in `folder` is outside any project: in the home folder, or machinefish's for chats. */
 export const isChat = (folder: string, home?: string) => ['', '~', CHATS_FOLDER].includes(folderKey(folder, home))
 
@@ -286,9 +344,10 @@ export function continueSession(m: MachineState, { cli, id, cwd, title }: PastSe
   onStart()
 }
 
-// The machines and groups folded away, by `machine`, `machine:folder` or `machine:chats`, in the hub's settings so
-// every window and restart has them. Each change goes on its own, so windows and hubs don't undo each other's, to the
-// hubs that fully trust this computer too, whose sidebars show the same machines and folders by the same keys.
+// The machines and groups folded away, by `machine`, `machine:folder` or `machine:chats` (`machine` being its key, as
+// MachineTree has it), in the hub's settings so every window and restart has them. Each change goes on its own, so
+// windows and hubs don't undo each other's, to the hubs that fully trust this computer too, whose sidebars show the
+// same machines and folders by the same keys.
 function useFolded(settings: Settings, networks: Network[]) {
   const folded = new Set(settings.folded)
   const toggle = (key: string) => {
@@ -306,8 +365,13 @@ const MAX_CHATS = 6
 type Copy = { m: MachineState; n?: Network }
 
 /** A machine once, as this hub sees it, else as the first joined hub that does, with every hub's chats on it and the
- * sessions each sees there. A joined hub's own machine starts chats there if each computer shares with the other. */
+ * sessions each sees there. A joined hub's own machine starts chats there if each computer shares with the other.
+ * `machine`: its key, by the computer whose it is; `name`: what that computer calls it; `tag`: that computer's name,
+ * when another's machine has its name. */
 function MachineTree({
+  machine,
+  name,
+  tag,
   copies,
   all,
   theirs,
@@ -325,6 +389,9 @@ function MachineTree({
   Pick<RowProps, 'all' | 'theirs'> &
   Pick<SidebarProps, 'onViewChats'> &
   ReturnType<typeof useFolded> & {
+    machine: string
+    name: string
+    tag?: string
     copies: Copy[]
     start: StartProps
     sessionKeys: Set<string>
@@ -342,11 +409,14 @@ function MachineTree({
         onStart: () => {},
       }
     : start
-  const tasks = all.filter(t => t.machineId === m.id)
+  const tasks = all.filter(t => copies.some(c => theirs.get(t) === c.n && t.machineId === c.m.id))
   // Agents a terminal started show under its Claude session, or without one (or once it's gone) at the top.
   const top = (t: TaskState) => !t.parentId || (!sessionKeys.has(t.parentId) && !all.some(p => p.id === t.parentId))
   // Chats outside any project go in its Chats group, keyed '' here.
-  const repos = Map.groupBy(tasks.filter(top), t => (isChat(t.repo, m.home) ? '' : folderKey(t.repo, m.home)))
+  const repos = Map.groupBy(
+    tasks.filter(t => top(t) && !t.hidden),
+    t => (isChat(t.repo, m.home) ? '' : folderKey(t.repo, m.home)),
+  )
   // Folders cloned or opened here show before any chat runs in them; another hub's settings aren't this one's.
   for (const folder of n ? [] : (start.settings.added?.[m.id] ?? []))
     if (!isChat(folder, m.home) && !repos.has(folderKey(folder, m.home))) repos.set(folderKey(folder, m.home), [])
@@ -381,12 +451,12 @@ function MachineTree({
           <SessionRow
             key={`${c.n?.key}/${t.sessionId}`}
             session={t}
-            machineId={m.id}
+            machineId={c.m.id}
             local={!c.n}
             all={all}
             theirs={theirs}
             selected={selected}
-            onOpen={worker => onOpenSession(m.id, t.key, worker, c.n?.key)}
+            onOpen={worker => onOpenSession(c.m.id, t.key, worker, c.n?.key)}
             onSelect={onSelect}
           />
         ),
@@ -403,10 +473,10 @@ function MachineTree({
   ]
   chats.push(...sessions.filter(x => folderOf(x.cwd) === ''))
   chats.sort((a, b) => b.at - a.at)
-  const open = !folded.has(m.id)
+  const open = !folded.has(machine)
   // A joined hub that can't be reached still reports its machines as they last were.
   const up = m.online && !n?.error
-  const shut = (repo: string) => folded.has(`${m.id}:${repo}`)
+  const shut = (repo: string) => folded.has(`${machine}:${repo}`)
   return (
     <Hub value={n?.hub ?? hub}>
       <div className={s.machineRow}>
@@ -414,18 +484,18 @@ function MachineTree({
           type="button"
           className={s.fold}
           aria-expanded={open}
-          aria-label={`${open ? 'Collapse' : 'Expand'} ${m.id}`}
-          onClick={() => toggle(m.id)}
+          aria-label={`${open ? 'Collapse' : 'Expand'} ${name}`}
+          onClick={() => toggle(machine)}
         >
           <Chevron open={open} />
         </button>
         <button
           type="button"
           className={cx(s.row, s.machine, !up && s.offline)}
-          title={n ? `Show ${m.id} on ${n.name}, read only` : `Show ${m.id}${own ? ', this computer' : ''}`}
+          title={n ? `Show ${name} on ${n.name}, read only` : `Show ${name}${own ? ', this computer' : ''}`}
           onClick={() => onOpenMachine(m.id, n?.key)}
         >
-          <Monitor /> {m.id} {n && <From n={n} />}
+          <Monitor /> {name} {tag && <span className={s.tag}>{tag}</span>} {n && <From n={n} />}
           <span className={s.meta}>{n?.error ? 'unreachable' : m.online ? tasks.length : 'offline'}</span>
           {up && m.cpu.length > 1 && <Spark values={m.cpu} />}
         </button>
@@ -439,7 +509,7 @@ function MachineTree({
               type="button"
               className={cx(s.row, s.project)}
               aria-expanded={!shut('chats')}
-              onClick={() => toggle(`${m.id}:chats`)}
+              onClick={() => toggle(`${machine}:chats`)}
             >
               <Chevron open={!shut('chats')} /> <MessageSquare /> Chats
               {shut('chats') && <span className={s.meta}>{chats.length}</span>}
@@ -463,13 +533,33 @@ function MachineTree({
                 className={cx(s.row, s.project)}
                 title={repo}
                 aria-expanded={!shut(repo)}
-                onClick={() => toggle(`${m.id}:${repo}`)}
+                onClick={() => toggle(`${machine}:${repo}`)}
+                onContextMenu={openMenu}
               >
                 <Chevron open={!shut(repo)} /> <FolderGit2 /> {repo.split('/').pop()}
                 {shut(repo) && (
                   <span className={s.meta}>{list.length + sessions.filter(x => folderOf(x.cwd) === repo).length}</span>
                 )}
               </button>
+              {!n && (
+                <RowMenu
+                  label={`More for ${repo}`}
+                  options={[
+                    [
+                      'remove',
+                      'Remove from sidebar',
+                      // This hub hides only its own chats, so another's would keep the folder listed.
+                      list.some(t => theirs.has(t))
+                        ? { off: "A paired computer's chats are in it" }
+                        : list.some(t => t.status === 'running')
+                          ? { off: 'A chat in it is running' }
+                          : {},
+                    ],
+                  ]}
+                  onPick={() => hub.send({ t: 'folder.remove', machineId: m.id, path: repo })}
+                  className={cx(s.add, s.more)}
+                />
+              )}
               {up && starts && <NewTask className={s.add} machine={m.id} folder={repo} {...starts} />}
             </div>
             {!shut(repo) && [...sessions.filter(x => folderOf(x.cwd) === repo).map(x => x.row), ...list.map(agentRow)]}
@@ -486,6 +576,8 @@ type SidebarProps = Props & {
   settings: Settings
   /** Whether the hub's snapshot (and its settings) arrived. */
   loaded: boolean
+  /** This hub's own key. */
+  self?: string
   onSearch: () => void
   onShowTasks: () => void
   /** Shows the Tasks view with only this machine's chats outside any project. */
@@ -500,6 +592,7 @@ export function Sidebar({
   tasks,
   settings,
   loaded,
+  self = '',
   onSearch,
   onShowTasks,
   onStartTask,
@@ -509,10 +602,35 @@ export function Sidebar({
   // One list: each machine once, with the chats joined hubs have on it, and the machines only they have.
   const theirs = new Map(networks.flatMap(n => n.tasks.filter(t => !t.closed).map(t => [t, n] as const)))
   const all = [...tasks, ...theirs.keys()]
-  const copies = Map.groupBy(
-    [...machines.map((m): Copy => ({ m })), ...networks.flatMap(n => n.machines.map((m): Copy => ({ m, n })))],
-    c => c.m.id,
-  )
+  const list = [
+    ...machines.map((m): Copy => ({ m })),
+    ...networks.flatMap(n => n.machines.map((m): Copy => ({ m, n }))),
+  ]
+  // This computer's own machine, not one a paired computer shares or that joined from elsewhere: listed first.
+  const own = machines.find(m => !m.remote && !m.peer)
+  // Each machine by the computer whose it is and its id, as two computers' machines may have one name, and a hub
+  // renames a machine shared with it that has its own one's. A machine is only ever another computer's as this hub can
+  // tell, so a joined hub's ids reach no third computer's machines: a joined hub's own are its, and so is the agent it
+  // shares here, which this hub saw come over its link. One it says another computer shared with it is this computer's
+  // if this computer shares with it and it has this machine's id, else it stays with that hub. An agent too old to have
+  // an id goes by its name.
+  const owner = ({ m, n }: Copy) =>
+    !n
+      ? (m.peer ?? self)
+      : !m.peer
+        ? n.key
+        : n.permission !== 'read' && m.uid && m.uid === own?.uid
+          ? self
+          : `shared-${n.key}`
+  const copies = Map.groupBy(list, c => `${owner(c)}/${c.m.uid ?? c.m.id}`)
+  // The name its computer's own hub gives it.
+  const nameOf = (group: Copy[]) => (group.find(c => !c.m.peer) ?? group[0]).m.id
+  const names = [...copies.values()].map(nameOf)
+  // Its computer's name, or just that it's a paired computer's when that has the machine's name too.
+  const tagOf = (group: Copy[]) => {
+    const name = networks.find(n => n.key === owner(group[0]))?.name
+    return name && name !== nameOf(group) ? name : owner(group[0]) === self ? undefined : 'paired'
+  }
   const fold = useFolded(settings, networks)
   // Kept in this browser before the hub kept them: moved there once.
   useEffect(() => {
@@ -524,11 +642,20 @@ export function Sidebar({
       for (const key of JSON.parse(old)) hub.send({ t: 'folded', key, folded: true })
     } catch {} // not a list kept by an earlier version: dropped
   }, [loaded, settings.folded])
-  // This computer's own machine, not one a paired computer shares or that joined from elsewhere: listed first.
-  const own = machines.find(m => !m.remote && !m.peer)
-  const sessionKeys = new Set(
-    [...copies.values()].flat().flatMap(({ m }) => (m.online && m.sessions?.map(t => t.key)) || []),
-  )
+  // Folded before machines went by their computer and id (`name`, `name:folder`, `name:chats`): moved, here only, to
+  // the one machine that has that name, if just one does.
+  useEffect(() => {
+    if (!self) return
+    for (const key of settings.folded ?? []) {
+      const [name] = key.split(':', 1)
+      const to = [...copies].filter(([, group]) => group.some(c => c.m.id === name))
+      if (name.includes('/') || to.length !== 1) continue
+      hub.send({ t: 'folded', key: to[0][0] + key.slice(name.length), folded: true })
+      hub.send({ t: 'folded', key, folded: false })
+    }
+  }, [self, settings.folded, copies])
+  const ownKey = `${self}/${own?.uid ?? own?.id}`
+  const sessionKeys = new Set(list.flatMap(({ m }) => (m.online && m.sessions?.map(t => t.key)) || []))
   return (
     <nav className={s.nav}>
       <button type="button" className={cx(s.row, s.link)} onClick={onSearch}>
@@ -570,12 +697,15 @@ export function Sidebar({
         <AddMachine className={s.add} settings={settings} />
       </div>
       {[...copies]
-        .toSorted(([a], [b]) => Number(b === own?.id) - Number(a === own?.id))
-        .map(([id, list]) => (
+        .toSorted(([a], [b]) => Number(b === ownKey) - Number(a === ownKey))
+        .map(([key, group]) => (
           <MachineTree
-            key={id}
-            own={id === own?.id}
-            copies={list}
+            key={key}
+            machine={key}
+            name={nameOf(group)}
+            tag={names.filter(id => id === nameOf(group)).length > 1 ? tagOf(group) : undefined}
+            own={key === ownKey}
+            copies={group}
             all={all}
             theirs={theirs}
             start={{ machines, tasks, settings, onStart: onStartTask }}

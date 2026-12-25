@@ -1,11 +1,14 @@
-/* Each menu anchors to its own button, however many share a row. */
+/* Each menu anchors to its own button, however many share a row, whatever its class. */
 .anchor {
   anchor-scope: --menu;
 }
 
+.anchor > button {
+  anchor-name: --menu;
+}
+
 /* A quiet chip, like other chat apps' model switch. */
 .button {
-  anchor-name: --menu;
   gap: var(--space-1);
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--hover);

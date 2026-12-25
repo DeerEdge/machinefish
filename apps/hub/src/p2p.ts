@@ -2,6 +2,7 @@
 import { type ChildProcess, fork } from 'node:child_process'
 import { createHash, randomBytes, randomUUID, scrypt } from 'node:crypto'
 import { createSocket, type Socket as Udp } from 'node:dgram'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { chmod, readFile, rename, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, Server } from 'node:http'
 import { type AddressInfo, createServer, type Server as TcpServer } from 'node:net'
@@ -447,6 +448,15 @@ async function ask(
   changed()
 }
 
+/** The id of this computer's machine, as its agent keeps it (made here if that hasn't run yet). */
+function machineUid() {
+  const file = path.join(data, 'machine-id')
+  try {
+    writeFileSync(file, randomUUID(), { flag: 'wx' })
+  } catch {} // kept from before
+  return readFileSync(file, 'utf8')
+}
+
 /** Starts or stops sharing this computer with a joined hub, as its permission says. */
 function sync(key: string) {
   const network = networks.get(key)
@@ -460,6 +470,8 @@ function sync(key: string) {
         MACHINEFISH_DATA: path.join(data, 'shared', key.slice(0, 16)),
         // Its chats are that hub's, so they stay sandboxed whatever it asks for.
         MACHINEFISH_SHARED: '1',
+        // The same machine as this hub's own agent, which keeps its id in this hub's data.
+        MACHINEFISH_UID: machineUid(),
         // What this hub or app was started with is theirs alone.
         MACHINEFISH_TOKEN: undefined,
         MACHINEFISH_UI_DIR: undefined,
@@ -602,6 +614,7 @@ export const lists = () => ({
   networks: [...networks].map(([key, { name, permission }]) => ({ key, name, permission, error: errors.get(key) })),
   nearby: [...nearby].map(([key, { name }]) => ({ key, name })),
   pairing: [...asking].map(([id, { name, check }]) => ({ id, name, check })),
+  self: keyPair?.publicKey.toString('hex'),
 })
 
 /** Shows this computer to the others on the local network that show themselves, and lists them, while `on`: while

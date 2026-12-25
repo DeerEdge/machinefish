@@ -7,6 +7,9 @@ export type OS = 'macOS' | 'Linux' | 'Windows'
 
 export type MachineInfo = {
   id: string
+  /** A random id its agent keeps, the same in every hub it's in, as its name `id` may differ: a hub renames a
+   * machine named like one it has. */
+  uid?: string
   os: OS
   osVersion: string
   arch: string
@@ -191,6 +194,11 @@ export type Task = {
   effort?: string
   /** Shown before its prompt: the model, for one of two chats comparing models. */
   title?: string
+  /** What the user renamed it to, shown instead of its prompt unless empty. */
+  name?: string
+  /** Removed from the sidebar, until its folder is opened again; its chat and worktree stay. False, not unset, once
+   * shown again, as browsers merge a task's changes into what they have. */
+  hidden?: boolean
   /** Closed by its orchestrator's `wait`: its worktree is gone, but its chat stays, read-only, until that closes. */
   closed?: boolean
   /** The last of its agent's reports (TaskReport) the hub stored, so one resent after a reconnect is dropped. */
@@ -203,8 +211,9 @@ export type Task = {
   /** What its runs used: their tokens, and the USD of the metered ones (an API key; plans and local models add $0). */
   spend?: Spend
   /** Whether a paired computer's view started it, set by the hub unless it fully trusts that computer: it runs
-   * sandboxed, without the hub's tools. */
-  peer?: true
+   * sandboxed, without the hub's tools. The hub keeps that computer's key, as only its view may act on the chat
+   * without trust (`true`, in a chat started before, is no computer's); others, agents included, get just `true`. */
+  peer?: true | string
   /** Whether a paired computer's view started or prompted it: its agents ask before acting on a third computer's
    * machine, and its tools work over the DHT only while that computer is trusted. */
   relayed?: true
@@ -320,6 +329,15 @@ export const DEFAULT_FOLDER = '~/machinefish'
 /** Where chats outside any project run on a machine: machinefish's own folder, which its agent creates and makes a
  * repository of on first use. */
 export const CHATS_FOLDER = '~/.machinefish/chats'
+/** A task's folder as one key: tasks started before the form used its agent's answer may name it in full or with a
+ * trailing slash. */
+export function folderKey(repo: string, home?: string) {
+  // A loop, not a regex: a backtracking one is quadratic on a long run of slashes.
+  let end = repo.length
+  while (end > 1 && repo[end - 1] === '/') end--
+  const p = repo.slice(0, end)
+  return home && (p === home || p.startsWith(`${home}/`)) ? `~${p.slice(home.length)}` : p
+}
 
 /** A folder on a machine as its agent found it: the resolved path (home as `~`), the names of the folders in it (not
  * hidden ones, capped) and whether it is inside a git work tree; `empty`: that repository has no commit yet (a task
@@ -503,6 +521,10 @@ export type ClientRequest =
   | { t: 'task.stop'; id: string }
   /** Closes a finished task and the agents it started, once none of them runs. */
   | { t: 'task.close'; id: string }
+  /** Names a task; an empty name shows its prompt again. */
+  | { t: 'task.rename'; id: string; name: string }
+  /** Removes a task that isn't running from the sidebar (`hidden`), or with `show`, puts it back. */
+  | { t: 'task.hide'; id: string; show?: true }
   /** One of the machine's `branches`; deleting an open top-level task's discards the task with it. */
   | { t: 'branch.merge'; machineId: string; repo: string; id: string }
   | { t: 'branch.delete'; machineId: string; repo: string; id: string }
@@ -561,8 +583,12 @@ export type ClientRequest =
   | { t: 'session.import'; machineId: string; cli: Cli; session: string; repo: string; title: string }
   /** Answered with `repo.clone` to this browser only; the new folder is added to the machine's `added`. */
   | { t: 'repo.clone'; machineId: string; url: string; parent: string }
-  /** Adds a folder to the machine's `added`. */
+  /** Adds a folder to the machine's `added`, and shows the chats removed from the sidebar there again. */
   | { t: 'folder.add'; machineId: string; path: string }
+  /** Removes a folder from the machine's `added`, and the chats there that aren't running from the sidebar. */
+  | { t: 'folder.remove'; machineId: string; path: string }
+  /** Removes an ended terminal session from the machine's `history`. */
+  | { t: 'session.forget'; machineId: string; id: string }
 
 /** Hub → browser. */
 export type ClientMessage =
@@ -571,7 +597,8 @@ export type ClientMessage =
   /** On connecting and as it grows. */
   | { t: 'spent'; spent: Spent }
   | ({ t: 'join' } & Join)
-  | { t: 'peers'; peers: Peer[]; networks: Peer[]; nearby: Nearby[]; pairing: Pairing[] }
+  /** `self`: this hub's own public key (hex), which its machines go by in other hubs' sidebars. */
+  | { t: 'peers'; peers: Peer[]; networks: Peer[]; nearby: Nearby[]; pairing: Pairing[]; self?: string }
   /** `expires`: in ms since the epoch. */
   | { t: 'code'; code: string; expires: number }
   /** `error`: why joining failed; `waiting`: both computers show `check`, for the user here to confirm (by its `id`)

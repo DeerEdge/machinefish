@@ -25,6 +25,8 @@ type State = {
   settings: Settings
   spent: Spent
   notice: string
+  /** This hub's own public key. */
+  self?: string
 }
 const initial: State = {
   machines: [],
@@ -53,7 +55,7 @@ function reduce(s: State, msg: ClientMessage): State {
       loaded: true,
     }
   if (msg.t === 'requests') return { ...s, requests: msg.requests }
-  if (msg.t === 'peers') return { ...s, pairing: msg.pairing }
+  if (msg.t === 'peers') return { ...s, pairing: msg.pairing, self: msg.self }
   if (msg.t === 'settings') return { ...s, settings: msg.settings }
   if (msg.t === 'spent') return { ...s, spent: msg.spent }
   if (msg.t === 'notice') return { ...s, notice: msg.text }

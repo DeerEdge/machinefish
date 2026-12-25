@@ -51,6 +51,8 @@ type Orchestrator = {
   workers: TaskState[]
   /** Whether it's outside any project, as the sidebar's Chats groups have it. */
   chat: boolean
+  /** A task chat removed from the sidebar. */
+  hidden?: boolean
 }
 
 type Props = {
@@ -138,7 +140,7 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession, onStart, chats }
       .filter(t => t.role === 'orchestrator')
       .map(t => ({
         key: t.id,
-        title: firstLine(t.prompt),
+        title: t.name || firstLine(t.prompt),
         status: t.status,
         cli: t.cli ?? 'claude',
         machine: t.machineId,
@@ -148,6 +150,7 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession, onStart, chats }
         open: () => onOpen(t.id),
         workers: tasks.filter(w => w.parentId === t.id),
         chat: isChat(t.repo, machines.find(m => m.id === t.machineId)?.home),
+        hidden: t.hidden,
       })),
   ]
     .filter(o => (!only || o.machine === only) && (!onlyChats || o.chat))
@@ -189,6 +192,14 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession, onStart, chats }
             <span className={s.meta}>{o.machine}</span>
             <span className={s.meta}>{o.goals.length ? progress(o.goals) : 'no goal list'}</span>
           </button>
+          {o.hidden && (
+            <div className={s.branch}>
+              <span className={`${s.meta} ${s.clip}`}>Removed from the sidebar</span>
+              <button type="button" onClick={() => hub.send({ t: 'task.hide', id: o.key, show: true })}>
+                Show in sidebar
+              </button>
+            </div>
+          )}
           {o.goals.length > 0 && <GoalList goals={o.goals} />}
           {o.workers.map(w => (
             <button type="button" key={w.id} className={`${s.row} ${s.worker}`} onClick={() => onOpen(w.id)}>

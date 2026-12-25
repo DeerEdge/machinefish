@@ -43,7 +43,7 @@ export function App() {
   useEffect(() => localStorage.setItem('timeline', timeline ? 'open' : 'closed'), [timeline])
   const [theme, setTheme] = useState(initialTheme)
   const [searching, setSearching] = useState(false)
-  const { machines, tasks, requests, pairing, loaded, settings, spent, notice } = useMachinefish()
+  const { machines, tasks, requests, pairing, loaded, settings, spent, notice, self } = useMachinefish()
   const networks = useNetworks()
   // Agents an orchestrator's wait closed are only opened from its chat.
   const listed = tasks.filter(t => !t.closed)
@@ -214,6 +214,7 @@ export function App() {
           tasks={listed}
           settings={settings}
           loaded={loaded}
+          self={self}
           selected={(focused?.kind === 'task' ? focused.target : focused?.id) ?? ''}
           onSelect={(id, network) => {
             layout.open('task', id, { network })
