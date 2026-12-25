@@ -126,14 +126,12 @@ export function useMachinefish() {
 type Joined = Peer & { mutual: boolean; trusted: boolean }
 export type Network = Joined & Pick<ReturnType<typeof shown>, 'machines' | 'tasks' | 'settings'> & { hub: Connection }
 
-/** The hubs this computer joined (each may be viewed), each with its live machines and tasks, and its view to talk to
- * it through. */
-export function useNetworks(enabled: boolean) {
+/** The hubs this computer joined, each with its live machines and tasks, and its view to talk to it through. */
+export function useNetworks() {
   const [joined, setJoined] = useState<Joined[]>([])
   const [states, setStates] = useState<Record<string, State>>({})
   const [views, setViews] = useState<Record<string, Connection>>({})
   useEffect(() => {
-    if (!enabled) return
     const off = hub.on(msg => {
       if (msg.t === 'peers')
         setJoined(
@@ -146,7 +144,7 @@ export function useNetworks(enabled: boolean) {
     })
     hub.send({ t: 'peers' })
     return off
-  }, [enabled])
+  }, [])
   const keys = joined.map(n => n.key).join()
   useEffect(() => {
     const views = Object.fromEntries(keys ? keys.split(',').map(key => [key, connect(key)]) : [])

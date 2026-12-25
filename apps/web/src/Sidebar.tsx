@@ -13,7 +13,7 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import { AddFolder } from './AddFolder'
-import { AddMachine, viewOf } from './AddMachine'
+import { AddMachine } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
 import { now, titleOf } from './activity'
 import { Hub, hub } from './hub'
@@ -79,9 +79,10 @@ type Props = {
   selected: string
   /** `network`: the joined hub the task is on, unless it's this one. */
   onSelect: (taskId: string, network?: string) => void
-  onOpenMachine: (machineId: string) => void
+  /** `network`, here and for sessions: the joined hub that sees it, unless it's this one. */
+  onOpenMachine: (machineId: string, network?: string) => void
   /** A terminal session's chat, or with `worker` one of its subagents or background commands. */
-  onOpenSession: (machineId: string, key: string, worker?: string) => void
+  onOpenSession: (machineId: string, key: string, worker?: string, network?: string) => void
 }
 
 type RowProps = {
@@ -253,8 +254,6 @@ const Chevron = ({ open }: { open: boolean }) => (open ? <ChevronDown /> : <Chev
 
 /** A machine as a hub sees it: `n`, the joined hub, unless it's this one. */
 type Copy = { m: MachineState; n?: Network }
-// A joined hub's machines and sessions open in its read-only view.
-const viewNetwork = (n: Network) => () => location.assign(viewOf(n.key))
 
 /** A machine once, as this hub sees it, else as the first joined hub that does, with every hub's chats on it and the
  * sessions each sees there. A joined hub's own machine starts chats there if each computer shares with the other. */
@@ -312,9 +311,8 @@ function MachineTree({
         <button
           type="button"
           className={cx(s.row, s.machine, !m.online && s.offline)}
-          disabled={!!n && !m.online}
-          title={n ? `View ${m.id} on ${n.name}, read only` : `Show ${m.id}`}
-          onClick={n ? viewNetwork(n) : () => onOpenMachine(m.id)}
+          title={n ? `Show ${m.id} on ${n.name}, read only` : `Show ${m.id}`}
+          onClick={() => onOpenMachine(m.id, n?.key)}
         >
           <Monitor /> {m.id} {n && <From n={n} />}
           <span className={s.meta}>{n?.error ? 'unreachable' : m.online ? tasks.length : 'offline'}</span>
@@ -334,7 +332,7 @@ function MachineTree({
                   all={all}
                   theirs={theirs}
                   selected={selected}
-                  onOpen={c.n ? viewNetwork(c.n) : worker => onOpenSession(m.id, t.key, worker)}
+                  onOpen={worker => onOpenSession(m.id, t.key, worker, c.n?.key)}
                   onSelect={onSelect}
                 />
               ))

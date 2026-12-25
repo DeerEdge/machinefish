@@ -53,13 +53,6 @@ function PermissionPicker(props: { label: string; value: Permission; onChange: (
   )
 }
 
-/** This window, showing a joined hub read-only. */
-export function viewOf(key: string) {
-  const query = new URLSearchParams(location.search)
-  query.set('network', key)
-  return `?${query}`
-}
-
 /** The computers paired with this hub, the hubs it joined and the computers nearby. */
 export function usePeers() {
   const [lists, setLists] = useState<{ peers: Peer[]; networks: Peer[]; nearby: Nearby[] }>({
@@ -227,7 +220,6 @@ function Pairing() {
                 {n.name} · {PERMISSIONS[n.permission]}
                 {n.error && <span className={s.error}>{n.error}</span>}
               </span>
-              <a href={viewOf(n.key)}>View</a>
               <button type="button" onClick={() => hub.send({ t: 'network.leave', key: n.key })}>
                 Leave
               </button>

@@ -52,7 +52,7 @@ export function BranchActions({
 }
 
 /** The task's chat, under where its work is, and its machine's access level unless sandboxed. `focus`: the chat takes
- * the keyboard as it opens. `readOnly`: another hub's chat this computer may only see. */
+ * the keyboard as it opens. `readOnly`: why this computer may only see it, as another hub's chat. */
 export function TaskView({
   task,
   branch,
@@ -64,7 +64,7 @@ export function TaskView({
   branch?: Branch
   access?: ChatAccess
   focus: boolean
-  readOnly?: boolean
+  readOnly?: string
 }) {
   const hub = useContext(Hub)
   const idle = task.status !== 'running'
@@ -103,7 +103,7 @@ export function TaskView({
         )}
         <button
           type="button"
-          disabled={task.status === 'running' || task.closed || readOnly}
+          disabled={task.status === 'running' || task.closed || !!readOnly}
           title="Commit the task's changes and open a pull request"
           onClick={() => hub.send({ t: 'task.pr', id: task.id })}
         >

@@ -2,7 +2,7 @@ import { type AccountCommand, DEFAULT_FOLDER, type MachineState } from '@machine
 import { SquareTerminal } from 'lucide-react'
 import { usePeers } from './AddMachine'
 import d from './Dialog.module.css'
-import { hub, network } from './hub'
+import { hub } from './hub'
 import s from './MachinePanel.module.css'
 import { AccountsList, MachineCard } from './Machines'
 import { NewTask, type Props as StartProps } from './NewTask'
@@ -10,8 +10,7 @@ import { NewTask, type Props as StartProps } from './NewTask'
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
 
 /** A machine's block: a terminal or chat to start there, how it's connected, its default folder and accounts, and its
- * live stats. Another hub's view shows only the stats, since that hub takes no changes from it. `onRun`: opens a
- * terminal on it, running `command` instead of a shell. */
+ * live stats. `onRun`: opens a terminal on it, running `command` instead of a shell. */
 export function MachinePanel({
   m,
   start,
@@ -22,7 +21,6 @@ export function MachinePanel({
   onRun: (command?: AccountCommand) => void
 }) {
   const { peers } = usePeers()
-  if (network) return <MachineCard m={m} />
   const peer = peers.find(p => p.key === m.peer)
   const { settings } = start
   // As Settings saves it; the other machines keep theirs.

@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from 'react'
 import s from './App.module.css'
 import { firstLine, titleOf } from './activity'
 import { Blocks } from './Blocks'
-import { network } from './hub'
 import { Logo } from './Logo'
 import { Machines } from './Machines'
 import { NeedsYou } from './NeedsYou'
@@ -22,10 +21,6 @@ import { useMachinefish, useNetworks } from './useMachinefish'
 
 const views = ['Workspace', 'Machines', 'Plugins', 'Settings'] as const
 type Theme = 'light' | 'dark'
-
-// This hub's own view, from another hub's.
-const home = new URLSearchParams(location.search)
-home.delete('network')
 
 function initialTheme(): Theme {
   const saved = localStorage.getItem('theme')
@@ -47,7 +42,7 @@ export function App() {
   const [theme, setTheme] = useState(initialTheme)
   const [searching, setSearching] = useState(false)
   const { machines, tasks, requests, pairing, loaded, settings, spent, notice } = useMachinefish()
-  const networks = useNetworks(!network)
+  const networks = useNetworks()
   // Agents an orchestrator's wait closed are only opened from its chat.
   const listed = tasks.filter(t => !t.closed)
   // A chat's view is its top chat's: the one the user started, or the terminal session an agent came from.
@@ -68,15 +63,16 @@ export function App() {
     layout.open('terminal', id, options)
     setView('Workspace')
   }
-  // One block per machine, focused if it's open.
-  const openMachine = (id: string) => {
-    layout.open('machine', id, { id: `machine/${id}` })
+  // One block per machine as each hub sees it, focused if it's open.
+  const openMachine = (id: string, network?: string) => {
+    layout.open('machine', id, { id: network ? `machine/${network}/${id}` : `machine/${id}`, network })
     setView('Workspace')
   }
-  const openSession = (machineId: string, key: string, worker?: string) => {
-    const session = machines.find(m => m.id === machineId)?.sessions?.find(t => t.key === key)
+  const openSession = (machineId: string, key: string, worker?: string, network?: string) => {
+    const on = network ? networks.find(n => n.key === network)?.machines : machines
+    const session = on?.find(m => m.id === machineId)?.sessions?.find(t => t.key === key)
     const title = worker ? session?.workers.find(w => w.id === worker)?.description : session?.name
-    layout.open('session', machineId, { id: sessionBlock(key, worker), session: key, worker, title })
+    layout.open('session', machineId, { id: sessionBlock(key, worker), session: key, worker, title, network })
     setView('Workspace')
   }
   // A maximized block takes the sidebar's room too, so maximizing even a lone block visibly does something.
@@ -156,12 +152,7 @@ export function App() {
           ))}
         </div>
         <span className={s.spacer} />
-        {network && (
-          <a className={s.network} href={`?${home}`}>
-            Read only · back to this computer
-          </a>
-        )}
-        {!network && window.machinefish && (
+        {window.machinefish && (
           <button
             type="button"
             aria-label="New browser"
@@ -175,24 +166,21 @@ export function App() {
             <Plus />
           </button>
         )}
-        {!network && (
-          <button
-            type="button"
-            aria-label="New terminal"
-            title={terminalOn ? `New terminal on ${terminalOn.id}` : 'No machine online'}
-            disabled={!terminalOn}
-            onClick={() =>
-              terminalOn &&
-              openTerminal(terminalOn.id, {
-                cwd:
-                  focusedTask?.machineId === terminalOn.id ? `~/.machinefish/worktrees/${focusedTask.id}` : undefined,
-              })
-            }
-          >
-            <SquareTerminal />
-            <Plus />
-          </button>
-        )}
+        <button
+          type="button"
+          aria-label="New terminal"
+          title={terminalOn ? `New terminal on ${terminalOn.id}` : 'No machine online'}
+          disabled={!terminalOn}
+          onClick={() =>
+            terminalOn &&
+            openTerminal(terminalOn.id, {
+              cwd: focusedTask?.machineId === terminalOn.id ? `~/.machinefish/worktrees/${focusedTask.id}` : undefined,
+            })
+          }
+        >
+          <SquareTerminal />
+          <Plus />
+        </button>
         <NeedsYou requests={requests} pairing={pairing} tasks={tasks} />
         <button type="button" className={s.toggle} aria-pressed={timeline} onClick={() => setTimeline(!timeline)}>
           <History /> Timeline
@@ -248,15 +236,13 @@ export function App() {
               onStart={startingTask}
             />
           ) : (
-            !network && (
-              <StartTask
-                machines={machines}
-                tasks={tasks}
-                settings={settings}
-                onStart={startingTask}
-                onRun={(id, command) => openTerminal(id, { command })}
-              />
-            )
+            <StartTask
+              machines={machines}
+              tasks={tasks}
+              settings={settings}
+              onStart={startingTask}
+              onRun={(id, command) => openTerminal(id, { command })}
+            />
           )
         ) : view === 'Machines' ? (
           <Machines machines={[...machines, ...networks.flatMap(n => n.machines.map(m => ({ ...m, from: n.name })))]} />

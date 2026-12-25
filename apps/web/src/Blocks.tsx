@@ -7,6 +7,7 @@ import s from './Blocks.module.css'
 import { Browser } from './Browser'
 import { Hub, hub } from './hub'
 import { MachinePanel } from './MachinePanel'
+import { MachineCard } from './Machines'
 import { SessionChat } from './SessionChat'
 import { Workspace } from './Subagent'
 import { TaskView } from './TaskView'
@@ -87,15 +88,30 @@ function BlockView({
   drag,
   setDrag,
 }: Props & { block: Block; drag?: Drag; setDrag: (drag?: Drag) => void }) {
-  // Another hub's chat, as that hub's view shows it, and talked to through it.
+  // Another hub's chat, session or machine, as that hub's view shows it, and talked to through it.
   const from = block.network ? networks.find(n => n.key === block.network) : undefined
   const own = block.network ? (from ?? { tasks: [], machines: [], settings: {} }) : { tasks, machines, settings }
   const task = block.kind === 'task' ? own.tasks.find(t => t.id === block.target) : undefined
   // A third computer's machine shared into that hub isn't this computer's to use; this computer's own is.
   const usable = (id: string) =>
     !own.machines.some(m => m.id === id && m.peer) || machines.some(m => m.id === id && !m.peer)
-  const machine = machines.find(m => m.id === block.target)
+  const machine = own.machines.find(m => m.id === block.target)
   const session = block.kind === 'session' ? machine?.sessions?.find(t => t.key === block.session) : undefined
+  // Why this computer may only see another hub's chat or session, as that hub's checks on its view decide: it never
+  // gets terminals, and gets chats only as each computer shares with the other.
+  const why = !from
+    ? undefined
+    : block.kind === 'session'
+      ? `${from.name} doesn't let other computers type into its terminals`
+      : !task
+        ? undefined
+        : !from.mutual
+          ? `this computer and ${from.name} don't both share`
+          : !(from.trusted || task.peer)
+            ? `${from.name} hasn't given this computer Full trust`
+            : !usable(task.machineId)
+              ? `${task.machineId} is shared with ${from.name}, not this computer`
+              : undefined
   const worker = session?.workers.find(w => w.id === block.worker)
   const isMax = layout.maximized === block.id
   const header = useRef<HTMLElement>(null)
@@ -168,6 +184,11 @@ function BlockView({
             ? URL.parse(pages[block.tab ?? 0] ?? '')?.host
             : `${task?.machineId ?? block.target}${from && from.name !== task?.machineId ? ` · ${from.name}` : ''}`}
         </span>
+        {why && (
+          <span className={s.readOnly} title={`Read only: ${why}`}>
+            read only
+          </span>
+        )}
         <button
           type="button"
           aria-label={isMax ? 'Restore' : 'Maximize'}
@@ -190,7 +211,9 @@ function BlockView({
       </header>
       <div className={s.body}>
         {block.kind === 'machine' ? (
-          machine ? (
+          machine && from ? (
+            <MachineCard m={{ ...machine, from: from.name }} />
+          ) : machine ? (
             <MachinePanel
               m={machine}
               start={{ machines, tasks, settings, onStart }}
@@ -217,14 +240,17 @@ function BlockView({
             cwd={block.cwd}
             focus={layout.focused === block.id}
           />
-        ) : block.kind === 'session' ? (
-          <SessionChat
-            machineId={block.target}
-            machine={machine}
-            shellKey={block.session ?? ''}
-            worker={block.worker}
-            focus={layout.focused === block.id}
-          />
+        ) : block.kind === 'session' && (from || !block.network) ? (
+          <Hub value={from?.hub ?? hub}>
+            <SessionChat
+              machineId={block.target}
+              machine={machine}
+              shellKey={block.session ?? ''}
+              worker={block.worker}
+              focus={layout.focused === block.id}
+              readOnly={why && `Read only: ${why}`}
+            />
+          </Hub>
         ) : task ? (
           <Hub value={from?.hub ?? hub}>
             <Workspace
@@ -246,7 +272,7 @@ function BlockView({
                     : own.settings.access?.[task.machineId]
                 }
                 focus={layout.focused === block.id}
-                readOnly={!!from && (!from.mutual || !(from.trusted || task.peer) || !usable(task.machineId))}
+                readOnly={why && `Read only: ${why}`}
               />
             </Workspace>
           </Hub>
