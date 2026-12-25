@@ -5,6 +5,7 @@ import { createSocket, type Socket as Udp } from 'node:dgram'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { chmod, readFile, rename, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, Server } from 'node:http'
+import { createRequire as requireFrom } from 'node:module'
 import { type AddressInfo, createServer, type Server as TcpServer } from 'node:net'
 import { hostname } from 'node:os'
 import path from 'node:path'
@@ -101,12 +102,35 @@ let data = ''
 let http: Server
 let changed: (notice?: string) => void
 let keyPair: ReturnType<typeof DHT.keyPair>
+// A key of its own for the connections this computer relays, so they never meet the ones it answers, and whether it
+// relays: a relayed connection takes one connection here from each end, of at most so many from a computer and in
+// all, which the other end has this long to join (hyperdht gives up after 15 seconds).
+let relayPair: typeof keyPair
+let relaying = false
+const RELAY_EACH = 16
+const RELAY_ALL = 64
+const RELAY_MS = 30_000
 let dht: DHT | undefined
 // Started only once there's someone to reach: the DHT sees this computer's address.
 const node = () => (dht ??= new DHT({ keyPair }))
 // Behind some routers each new connection has to punch through again, which the DHT allows only every 20 seconds, so
 // a view's connections would fail; reusing the route a hub's lasting connection (its watch) opened avoids that.
-const dial = (key: Buffer) => node().connect(key, { reusableSocket: true })
+// Between some networks no direct connection can be made (two routers that both pick ports at random, or a Wi-Fi that
+// keeps its computers apart). Once that happened with a computer, a connection to it also goes through one of the
+// joined hubs that relay, until a direct one works: that hub passes on, if it relays for both, the encrypted packets,
+// which it has no keys to read.
+function dial(key: Buffer) {
+  const id = hex(key)
+  const through = blocked.has(id) ? [...relays].flatMap(([k, relay]) => (k === id ? [] : [relay])) : []
+  const stream = node().connect(key, { reusableSocket: true, relayThrough: through.length ? through : null })
+  stream.once('error', (e: Error & { code?: string }) => {
+    if (blocked.has(id) || !/HOLEPUNCH|^REMOTE/.test(e.code ?? '')) return
+    blocked.add(id)
+    // Only for a while: either computer may be on another network by then.
+    setTimeout(() => blocked.delete(id), BLOCKED_MS)
+  })
+  return stream
+}
 let listening: Promise<void> | undefined
 
 // This hub's side: the computers it paired, its unused codes (their secret's hash → their DHT topic), each paired
@@ -124,11 +148,15 @@ const confirms = new Map<string, (match: boolean) => void>()
 const nearby = new Map<string, { name: string; seen: number }>()
 let udp: { socket: Udp; timer: NodeJS.Timeout } | undefined
 const open = new Map<Socket, string>()
+// The connections of the computers this one relays for.
+const relayed = new Map<Socket, string>()
 const peerOf = new WeakMap<object, string>()
 const names = new Map<string, string>()
 const drop = (key: string, keep?: Socket) => {
-  for (const [stream, k] of open) if (k === key && stream !== keep) stream.destroy()
+  for (const [stream, k] of [...open, ...relayed]) if (k === key && stream !== keep) stream.destroy()
 }
+// Relaying costs this computer its bandwidth, so it's for the computers it shares with, not those that only read.
+const relayable = (key: string) => can(peers.get(key)?.permission, 'share')
 // The joining side: the hubs this computer joined (with what it chose to do there, once a hub allowed less), why one
 // can't be reached, a loopback port per hub that carries each connection to it, the agent sharing this computer with
 // it, and the connection that hears what it may do there.
@@ -137,6 +165,11 @@ const errors = new Map<string, string>()
 const tunnels = new Map<string, { tcp: TcpServer; port: Promise<number> }>()
 const sharing = new Map<string, Promise<ChildProcess>>()
 const watches = new Map<string, Socket>()
+// The joined hubs that relay for this computer (each one's relay key), and the computers no direct connection could
+// be made to in the last while.
+const relays = new Map<string, Buffer>()
+const blocked = new Set<string>()
+const BLOCKED_MS = 10 * 60_000
 // Hubs this computer is joining, which may view it as soon as they've paired, before it hears they have.
 const joining = new Set<string>()
 
@@ -175,6 +208,7 @@ export async function openP2p(dir: string, server: Server, onChange: (notice?: s
     await rename(`${file}.tmp`, file)
   }
   keyPair = DHT.keyPair(seed)
+  relayPair = DHT.keyPair(createHash('sha256').update(seed).update('relay').digest())
   await load('peers.json', peers)
   await load('names.json', names)
   await load('networks.json', networks)
@@ -182,14 +216,64 @@ export async function openP2p(dir: string, server: Server, onChange: (notice?: s
   for (const key of networks.keys()) sync(key)
 }
 
+// The relay first, so a computer that asks what it may do here hears at once whether this one relays; without it,
+// this hub works as before.
 const listen = () =>
-  (listening ??= node()
-    .createServer({ reusableSocket: true }, accept)
-    .listen(keyPair)
+  (listening ??= startRelay()
+    .catch(e => console.error("p2p: can't relay:", e.message))
+    .then(() => node().createServer({ reusableSocket: true }, accept).listen(keyPair))
     .catch(e => {
       listening = undefined
       throw e
     }))
+
+/** Relays connections between the computers this one shares with, for those that can't reach each other directly. It
+ * gives them nothing but each other's packets, which it can't read. */
+async function startRelay() {
+  if (relaying) return
+  // The relay hyperdht itself connects through, so both ends of one speak the same version. (Under another name, as
+  // the desktop app's bundle declares `createRequire` itself.)
+  const { Server } = requireFrom(import.meta.resolve('hyperdht'))('blind-relay') as typeof import('blind-relay')
+  const server = new Server({ createStream: opts => node().createRawStream({ ...opts, framed: true }) })
+  let last: { token: Buffer; key: string; stream: Socket } | undefined
+  await node()
+    .createServer({ firewall: key => !relayable(hex(key)) }, stream => {
+      const key = hex(stream.remotePublicKey)
+      stream.on('error', () => {}) // it closes either way
+      // The firewall asked during the handshake; the computer may have been revoked since.
+      if (!relayable(key) || relayed.size >= RELAY_ALL) return stream.destroy()
+      if ([...relayed.values()].filter(k => k === key).length >= RELAY_EACH) return stream.destroy()
+      relayed.set(stream, key)
+      const timer = setTimeout(() => stream.destroy(), RELAY_MS)
+      stream.on('close', () => {
+        clearTimeout(timer)
+        relayed.delete(stream)
+      })
+      const session = server.accept(stream, { id: stream.remotePublicKey })
+      session.on('error', () => {})
+      // One relayed connection each. The relay notes down every one a connection asks for, as many as fit in a
+      // message, so it only hears the first: a second ends the connection instead. Its handler is the only place to
+      // do that; were it ever gone, no relaying rather than no limit.
+      const pair = session._pair
+      const ask = pair?.onmessage
+      if (!ask) return stream.destroy()
+      pair.onmessage = (...message) => {
+        pair.onmessage = () => stream.destroy()
+        return ask(...message)
+      }
+      session.on('pair', (_initiator: boolean, token: Buffer) => {
+        clearTimeout(timer)
+        // Both ends hear they're joined, one right after the other: to another computer, never back to the same one.
+        if (last?.token.equals(token) && last.key === key) {
+          last.stream.destroy()
+          stream.destroy()
+        }
+        last = { token, key, stream }
+      })
+    })
+    .listen(relayPair)
+  relaying = true
+}
 
 function accept(stream: Socket) {
   const key = hex(stream.remotePublicKey)
@@ -200,7 +284,8 @@ function accept(stream: Socket) {
     // Kept open while it's paired, so dropping its connections tells it to ask again.
     if (String(first) === WATCH) {
       const permission = peers.get(key)?.permission ?? (joining.has(key) ? 'read' : null)
-      const grant = JSON.stringify({ permission })
+      const relay = relaying && relayable(key) ? hex(relayPair.publicKey) : undefined
+      const grant = JSON.stringify({ permission, relay })
       return permission ? stream.write(grant) : stream.end(grant)
     }
     // A joining computer opens with its request in JSON; a paired one speaks HTTP, as over TCP.
@@ -497,6 +582,8 @@ function sync(key: string) {
   tunnels.get(key)?.tcp.close()
   tunnels.delete(key)
   errors.delete(key)
+  relays.delete(key)
+  blocked.delete(key)
 }
 
 /** Keeps a connection to a joined hub open to hear what this computer may do there, while it's joined. The hub closes
@@ -521,14 +608,11 @@ function watch(key: string, wait = 1000) {
 /** Takes what a joined hub now lets this computer do there, as far as this computer chose it; nothing left, it leaves.
  * Whether the hub's answer was one. */
 function granted(key: string, data: Buffer) {
-  let permission: unknown
-  try {
-    permission = JSON.parse(String(data)).permission
-  } catch {
-    return false
-  }
+  const { permission, relay } = parse(data)
   const network = networks.get(key)
   if (!network || !(permission === null || known(permission))) return false
+  if (typeof relay === 'string' && /^[0-9a-f]{64}$/.test(relay)) relays.set(key, Buffer.from(relay, 'hex'))
+  else relays.delete(key)
   if (permission && network.auto) {
     delete network.auto
     save('networks.json', networks)
