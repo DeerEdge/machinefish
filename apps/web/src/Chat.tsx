@@ -10,7 +10,7 @@ import {
   type TaskState,
   unavailable,
 } from '@machinefish/protocol'
-import { ArrowUp, GitFork, Mic, Pencil, Square, X } from 'lucide-react'
+import { ArrowUp, GitFork, ListPlus, Mic, Pencil, Square, X } from 'lucide-react'
 import {
   createContext,
   type ReactNode,
@@ -968,6 +968,17 @@ function Composer({ task, focus, onSend }: ComposerProps) {
             onClick={() => field.current && mic.toggle(field.current)}
           >
             <Mic />
+          </button>
+        )}
+        {running && !onSend && text.trim() && (
+          <button
+            type="button"
+            className={s.mic}
+            aria-label="Queue"
+            title={`Queue for when it finishes (${MAC ? '⌥' : 'Alt+'}Enter)`}
+            onClick={() => send(text, true)}
+          >
+            <ListPlus />
           </button>
         )}
         <button
