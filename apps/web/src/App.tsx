@@ -57,9 +57,10 @@ export function App() {
     return id
   })
   const focused = layout.columns.flatMap(c => c.blocks).find(b => b.id === layout.focused)
-  // A new terminal goes to the focused block's machine (in a task's worktree), else the first online one.
+  // A new terminal goes to the focused block's machine (in a task's worktree), else the first online one. A block of
+  // a joined hub's names a machine that hub knows, not necessarily one of ours.
   const focusedTask = focused?.kind === 'task' ? tasks.find(t => t.id === focused.target) : undefined
-  const near = focused?.kind === 'terminal' ? focused.target : focusedTask?.machineId
+  const near = focused?.kind === 'task' ? focusedTask?.machineId : focused?.network ? undefined : focused?.target
   const terminalOn = machines.find(m => m.online && m.id === near) ?? machines.find(m => m.online)
   const openTerminal = (id: string, options?: Parameters<typeof layout.open>[2]) => {
     layout.open('terminal', id, options)
