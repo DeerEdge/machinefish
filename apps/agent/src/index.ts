@@ -532,6 +532,10 @@ const baseKey = (id: string) => `branch.machinefish/${id}.machinefishbase`
 // Kept with the branch rather than in memory so follow-ups still resume the conversation after an agent restart.
 const sessionKey = (id: string) => `branch.machinefish/${id}.machinefishsession`
 const children = new Map<string, ChildProcess>()
+// Runs stopped while their worktree was still being prepared, which then end before they spawn.
+const stopped = new Set<string>()
+// Runs still being prepared, which a hello names as running too so the hub doesn't count them out.
+const preparing = new Set<string>()
 // A run outliving its agent can't report anything, so stop runs with it (node --watch restarts send SIGTERM).
 process.once('SIGTERM', () => {
   saveTerminals()
@@ -560,6 +564,7 @@ function readOutbox(id: string): TaskReport[] {
   })
 }
 function deliver(msg: { t: 'task.event'; id: string; event: TaskEvent } | { t: 'task.exit'; id: string; ok: boolean }) {
+  if (msg.t === 'task.exit') preparing.delete(msg.id)
   const seq = (seqs.get(msg.id) ?? 0) + 1
   seqs.set(msg.id, seq)
   const report = { ...msg, seq }
@@ -724,6 +729,9 @@ function spawnRun(
   after?: () => Promise<unknown>,
   extraEnv: Record<string, string> = {},
 ) {
+  preparing.delete(id)
+  // Like a stopped run's, its exit has no code, so it counts as failed.
+  if (stopped.delete(id)) return deliver({ t: 'task.exit', id, ok: false })
   // Codex's sandbox can't write the repository's .git, so its `git status` mustn't try to lock the index there.
   const env = cmd === 'codex' ? { ...process.env, GIT_OPTIONAL_LOCKS: '0', ...extraEnv } : process.env
   const child = spawnProcess(cmd, args, { cwd: path.join(WORKTREES, id), env, stdio: ['ignore', 'pipe', 'inherit'] })
@@ -880,6 +888,9 @@ async function firstCommit(repo: string, name: string) {
 }
 
 async function runTask(task: Task, token?: string) {
+  // A stop that came after this task's last run ended isn't for this one.
+  stopped.delete(task.id)
+  preparing.add(task.id)
   const dir = path.join(WORKTREES, task.id)
   try {
     // An imported session's transcript shows first, so its chat has it even if its folder can't take a worktree.
@@ -945,6 +956,8 @@ const withFiles = (prompt: string, files: string[]) =>
   files.length ? `${prompt}\n\nAttached files:\n${files.join('\n')}` : prompt
 
 async function continueTask(task: Task, prompt: string, token?: string, attached?: Image[]) {
+  stopped.delete(task.id)
+  preparing.add(task.id)
   try {
     const dir = path.join(WORKTREES, task.id)
     // /clear: the next message starts a new session in the same worktree.
@@ -1672,7 +1685,13 @@ function connect(attempt = 0) {
   ws.on('open', () => {
     attempt = 0
     console.log(`connected to ${HUB_URL} as ${info.id}`)
-    send({ t: 'hello', machine: info, running: [...children.keys()], outbox: unacked(), moves: [...moves.values()] })
+    send({
+      t: 'hello',
+      machine: info,
+      running: [...children.keys(), ...preparing],
+      outbox: unacked(),
+      moves: [...moves.values()],
+    })
     if (tell) send({ t: 'notice', text: `renamed from ${BASE_NAME}, which another machine already uses` })
     reportAccounts()
     reportMcp()
@@ -1776,8 +1795,11 @@ function connect(attempt = 0) {
       for (const [id, seq] of Object.entries(msg.seqs)) if (TASK_ID.test(id)) trim(id, seq)
     } else if (msg.t === 'task.start') runTask(msg.task, msg.token)
     else if (msg.t === 'task.send') continueTask(msg.task, msg.prompt, msg.token, msg.images)
-    else if (msg.t === 'task.stop') children.get(msg.id)?.kill()
-    else if (msg.t === 'task.pr') openPr(msg.task)
+    else if (msg.t === 'task.stop') {
+      const child = children.get(msg.id)
+      if (child) child.kill()
+      else stopped.add(msg.id)
+    } else if (msg.t === 'task.pr') openPr(msg.task)
     else if (msg.t === 'task.close')
       closeTask(msg.task, msg.discard)
         .then(

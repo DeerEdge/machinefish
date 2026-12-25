@@ -51,7 +51,7 @@ import {
   unframe,
 } from '@machinefish/protocol'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
-import { type Hub, output, overBudget, type StartFields, serveMcp } from './mcp.ts'
+import { type Hub, output, runRefused, type StartFields, serveMcp } from './mcp.ts'
 import {
   answer,
   claim,
@@ -378,6 +378,7 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
     addEvent(task, { type: 'assistant', message, interrupted: true, uuid: crypto.randomUUID() })
   }
   task.status = ok ? 'done' : 'failed'
+  stopping.delete(task.id)
   // What the user sent meanwhile goes next, however the run ended: stopping it is how they send it now.
   if (held || !sendQueued(task)) taskChanged(task)
 }
@@ -394,7 +395,7 @@ function sendQueued(task: TaskState) {
   const [next, ...rest] = task.queue ?? []
   const machine = machines.get(task.machineId)
   if (!next || !machine || task.status === 'running' || moving.has(task.id)) return false
-  const over = overBudget(hub, findModel(task.model) ?? CATALOG.find(m => m.cli === (task.cli ?? 'claude')), machine)
+  const over = runRefused(hub, task)
   if (over) {
     addEvent(task, { type: 'note', text: `Queued messages wait: ${over}`, uuid: crypto.randomUUID() })
     return false
@@ -486,6 +487,7 @@ function sendPrompt(task: TaskState, prompt: string, images: Image[] = []) {
   const agent = agentSockets.get(task.machineId)
   if (agent?.readyState !== WebSocket.OPEN || task.status === 'running' || moving.has(task.id)) return false
   task.status = 'running'
+  bump(task.id)
   taskChanged(task)
   // Images are kept in the task's folder, so its chat can show them after a reload and they go with the task; other
   // files only by name.
@@ -511,9 +513,38 @@ function sendPrompt(task: TaskState, prompt: string, images: Image[] = []) {
   return true
 }
 
-function stopTask(task: TaskState) {
-  const agent = agentSockets.get(task.machineId)
-  if (agent && task.status === 'running') json(agent, { t: 'task.stop', id: task.id })
+// Runs being stopped, until they end: an agent's hello gets their stop again.
+const stopping = new Set<string>()
+// Each task's count of runs stopped or started, so a start the user approves late isn't for a run since stopped.
+const epochs = new Map<string, number>()
+const bump = (id: string) => epochs.set(id, (epochs.get(id) ?? 0) + 1)
+/** Stops a run and its agents', however deep, as they work for it; one merely finishing leaves them running. A paired
+ * computer's view (`peer`) stops only those it may. */
+function stopTask(task: TaskState, peer?: string) {
+  const under = (t: Task): TaskState[] =>
+    [...tasks.values()].filter(c => c.parentId === t.id).flatMap(c => [c, ...under(c)])
+  const agents = under(task).filter(
+    t => t.status === 'running' && (peer === undefined || viewMay(peer, { t: 'task.stop', id: t.id })),
+  )
+  let sent = 0
+  for (const t of [task, ...agents].filter(t => t.status === 'running')) {
+    const agent = agentSockets.get(t.machineId)
+    // Kept until the run ends, as a connection can drop with the stop unsent: its agent's hello gets it again.
+    stopping.add(t.id)
+    bump(t.id)
+    // One closing is still registered until it has closed, but would drop the stop.
+    if (agent?.readyState === WebSocket.OPEN) {
+      json(agent, { t: 'task.stop', id: t.id })
+      if (t !== task) sent++
+    }
+  }
+  const later = agents.length - sent
+  if (agents.length)
+    addEvent(task, {
+      type: 'note',
+      text: `Stopped ${sent} agent${sent === 1 ? '' : 's'}${later ? `; ${later} more once their machines are back` : ''}`,
+      uuid: crypto.randomUUID(),
+    })
 }
 
 // Closed tasks whose agent hasn't reported its cleanup yet.
@@ -835,6 +866,7 @@ const hub: Hub = {
   close: t => closeTask(t, tasks.has(t.parentId ?? '')),
   move: moveTask,
   permit,
+  epoch: id => (stopping.has(id) ? -1 : (epochs.get(id) ?? 0)),
   budget: (p: Provider) => {
     const limit = settings.budgets?.[p]
     return limit === undefined ? undefined : { cap: limit, spent: thisMonth()[p] ?? 0 }
@@ -963,6 +995,9 @@ agents.on('connection', ws => {
       const own = [...tasks.values()].filter(t => t.machineId === machine?.id)
       for (const task of own)
         if (task.status === 'running' && !msg.running.includes(task.id)) runEnded(task, false, true)
+      // Stopped while it was away: still running, it stops now.
+      for (const task of own)
+        if (stopping.has(task.id) && task.status === 'running') json(ws, { t: 'task.stop', id: task.id })
       // Then where moves went meanwhile; one the agent doesn't know (it restarted) leaves the chat where it was.
       const moves = new Map((msg.moves ?? []).map(m => [m.id, m]))
       if (msg.moves) movers.add(machine.id)
@@ -1191,8 +1226,7 @@ clients.on('connection', ws => {
       const title = typeof msg.title === 'string' ? msg.title.slice(0, 100) : undefined
       const ref = typeof msg.ref === 'string' && msg.ref ? msg.ref.slice(0, 200) : undefined
       const pick = picked(msg.model, msg.effort, undefined, msg.fast)
-      const machine = machines.get(machineId)
-      const over = machine && overBudget(hub, findModel(pick.model), machine)
+      const over = runRefused(hub, { machineId, model: pick.model, parentId })
       if (over) return json(ws, { t: 'notice', text: over })
       // A trusted computer's chats are the user here's own: they run at the machine's access, with its tools.
       const sandboxed = peer && !trusted(peer) ? peer : undefined
@@ -1323,14 +1357,17 @@ clients.on('connection', ws => {
     } else if (msg.t === 'machine.forget') forgetMachine(String(msg.id))
     else if (msg.t === 'task.diff' || msg.t === 'task.pr' || msg.t === 'task.send' || msg.t === 'task.stop') {
       const task = tasks.get(msg.id)
+      // Its agents may be on machines that are online while its own isn't.
+      if (task && msg.t === 'task.stop') return stopTask(task, peer)
       // A closed task's worktree is gone.
       const agent = task && !task.closed && agentSockets.get(task.machineId)
       if (!agent) return
       if (msg.t === 'task.diff') {
         diffRequests.set(msg.id, ws)
         json(agent, msg)
-      } else if (msg.t === 'task.stop') stopTask(task)
-      else if (msg.t === 'task.send') {
+      } else if (msg.t === 'task.send') {
+        const over = runRefused(hub, task)
+        if (over) return json(ws, { t: 'notice', text: over })
         if (peer !== undefined) task.relayed = true
         // Its worktree is being replaced, so the message waits for the move, as one sent while running would; the
         // queue keeps only text.
