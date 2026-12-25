@@ -1,5 +1,5 @@
 // What each agent CLI is told and allowed for its role, and how its output reads as Claude's stream-json.
-import { existsSync, globSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, globSync, readdirSync, readFileSync, readlinkSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -90,15 +90,73 @@ const STORES = [
   `/tmp/pnpm-store-operation-locks-${os.userInfo().uid}`,
 ]
 
+// The tools a run's commands use from the home folder, whose install folders they need besides the bin folder.
+const TOOLS = ['node', 'npm', 'npx', 'pnpm', 'git', 'codex']
+// What git reads in the repository's git dir to work in a worktree and commit there, which also has every other
+// worktree's own git data.
+const GIT = ['HEAD', 'config', 'objects', 'refs', 'packed-refs', 'logs', 'info', 'hooks', 'shallow', 'modules', 'lfs']
+/** The links on the way to a path, each where it is, then the path as the sandboxes see it, through them, whether or
+ * not it exists yet: a command reads every one of them to get there. */
+function chain(p: string, links: string[] = []): string[] {
+  const parts = p.split(path.sep)
+  for (let i = 2; i <= parts.length && links.length < 40; i++) {
+    const at = parts.slice(0, i).join(path.sep)
+    let to: string
+    try {
+      to = readlinkSync(at)
+    } catch {
+      continue // not a link
+    }
+    return chain(path.resolve(path.dirname(at), to, ...parts.slice(i)), [...links, at])
+  }
+  return [...links, p]
+}
+const real = (p: string) => chain(p).pop() as string
+/** The folders a sandboxed run, which may be another computer's, can't read but what `readable` lists in them: the
+ * home folder and the repository's git dir, so files made after the run starts stay hidden too. */
+const hidden = (commonDir: string) => [os.homedir(), commonDir].map(real)
+
+/** What a sandboxed run may read there: its own worktree and chat files, the repository's git data but other
+ * worktrees', package stores, git's settings, the bin folders on PATH and the install folders their tools link to. */
+function readable(id: string, commonDir: string) {
+  const home = os.homedir()
+  const bins = (process.env.PATH ?? '').split(path.delimiter).filter(d => d.startsWith(home + path.sep))
+  const installs = TOOLS.flatMap(tool => {
+    const link = bins.map(d => path.join(d, tool)).find(existsSync)
+    const dir = link && path.dirname(real(link))
+    if (!dir || dir === real(path.dirname(link))) return []
+    return [link, path.basename(dir) === 'bin' ? path.dirname(dir) : dir]
+  })
+  const roots = hidden(commonDir)
+  return [
+    path.join(MACHINEFISH, 'worktrees', id),
+    path.join(MACHINEFISH, 'images', id),
+    ...[...GIT, path.join('worktrees', id)].map(f => path.join(commonDir, f)),
+    ...[...STORES, '~/.gitconfig', '~/.config/git'].map(p => p.replace(/^~/, home)),
+    ...bins,
+    ...installs,
+  ]
+    .flatMap(p => chain(p))
+    .filter(p => !roots.some(r => (r + path.sep).startsWith(p + path.sep))) // never a whole hidden folder
+}
+
+/** What a run's commands may not read, as Claude's sandbox settings. The user's own tools run unsandboxed MCP servers
+ * and browsers that read the home folder anyway, so only secrets are hidden from theirs. */
+function reads(access: ChatAccess, id: string, commonDir: string) {
+  if (access !== 'sandboxed') return { denyRead: secrets() }
+  return { denyRead: [...secrets(), ...hidden(commonDir)], allowRead: readable(id, commonDir) }
+}
+
 /** Claude's settings for a run. Lean: the user's settings stay out, and with them their plugins (skills, hooks, MCP
  * servers), user-scope MCP servers and claude.ai connectors, which would load into every prompt; the project's
  * settings, plugins and CLAUDE.md still apply. Sandboxed: the OS, not permission prompts nobody could answer,
  * contains a run's commands, so they run unprompted. They may write the worktree, the repository's git data (to
- * commit) and package stores, not read secrets, and reach any host but this machine's own services (the hub's local
- * UI hands out terminals). With the user's tools, their settings, plugins and connectors load too, and commands may
- * run local servers: on macOS that also opens every local port to them, the hub's among them, as the sandbox can't
- * allow binding without it. With full access, it's the user's own Claude Code, with only the hooks given. */
-function settings(access: ChatAccess, denyWrite: string[] = [], hooks?: object) {
+ * commit) and package stores, not read secrets (or, sandboxed, the rest of the home folder), and reach any host but
+ * this machine's own services (the hub's local UI hands out terminals). With the user's tools, their settings, plugins
+ * and connectors load too, and commands may run local servers: on macOS that also opens every local port to them, the
+ * hub's among them, as the sandbox can't allow binding without it. With full access, it's the user's own Claude
+ * Code, with only the hooks given. */
+function settings(access: ChatAccess, read: ReturnType<typeof reads>, denyWrite: string[] = [], hooks?: object) {
   const sources = ['--setting-sources', access === 'sandboxed' ? 'project,local' : 'user,project,local']
   if (access === 'full') return [...sources, ...(hooks ? ['--settings', JSON.stringify({ hooks })] : [])]
   const tools = access === 'tools'
@@ -112,7 +170,7 @@ function settings(access: ChatAccess, denyWrite: string[] = [], hooks?: object) 
         enabled: true,
         autoAllowBashIfSandboxed: true,
         allowUnsandboxedCommands: false,
-        filesystem: { denyRead: secrets(), allowWrite: STORES, denyWrite },
+        filesystem: { ...read, allowWrite: STORES, denyWrite },
         network: { allowedDomains: ['*'], allowLocalBinding: tools || undefined },
       },
     }),
@@ -209,7 +267,7 @@ export async function roleArgs(
     return [
       '--permission-mode',
       'default',
-      ...settings('sandboxed', [gitDir]),
+      ...settings('sandboxed', reads('sandboxed', task.id, gitDir), [gitDir]),
       ...system(VERIFIER),
       '--allowedTools',
       ...WEB,
@@ -222,7 +280,7 @@ export async function roleArgs(
   const allowed = [
     '--permission-mode',
     access === 'full' ? 'bypassPermissions' : 'acceptEdits',
-    ...settings(access, [], hooks.length ? { PreToolUse: hooks } : undefined),
+    ...settings(access, reads(access, task.id, gitDir), [], hooks.length ? { PreToolUse: hooks } : undefined),
     ...(access === 'sandboxed' ? [] : ['--chrome']),
     '--allowedTools',
     'Bash(git add:*)',
@@ -269,13 +327,49 @@ export const toml = (v: unknown): string =>
         .join(',')}}`
     : JSON.stringify(v)
 
+/** Globs for all in `dir` but `id`'s entry, made later or not: names that differ from it at some character, end
+ * before it or go on past it. Task ids need no escaping. */
+const allBut = (dir: string, id: string) =>
+  [...[...id].map((c, i) => `${dir}/${id.slice(0, i)}[!${c}]*`), `${dir}/${id}?*`]
+    .flatMap(g => [g, `${g}/**`])
+    .concat([...id].slice(1).map((_, i) => `${dir}/${id.slice(0, i + 1)}`))
+
+/** What a Codex run's commands may and may not read. A folder Codex hides can't be looked up on the way to what it
+ * shows inside, as commands do, and its globs outweigh what it shows, so what a sandboxed run can't read is listed
+ * name by name as of its start: a name made later stays readable, but in the folders of every chat's worktree, chat
+ * files and git data, where globs hide all but the run's own. A folder that can't be listed, or has too many names
+ * to, is hidden whole but for what's shown inside. */
+function codexFiles(access: ChatAccess, id: string, commonDir: string) {
+  const { denyRead, allowRead } = reads(access, id, commonDir)
+  if (!allowRead) return denyRead.map(p => [p, 'deny'])
+  const chats = [
+    path.join(MACHINEFISH, 'worktrees'),
+    path.join(MACHINEFISH, 'images'),
+    path.join(commonDir, 'worktrees'),
+  ].map(real)
+  const others = (dir: string): string[] => {
+    if (allowRead.includes(dir) || chats.includes(dir)) return []
+    if (!allowRead.some(p => p.startsWith(dir + path.sep))) return [dir]
+    try {
+      // Not links: hiding one hides where it leads, which is hidden or shown where it is.
+      const names = readdirSync(dir, { withFileTypes: true }).filter(e => !e.isSymbolicLink())
+      if (names.length <= 100) return names.flatMap(e => others(path.join(dir, e.name)))
+    } catch {} // gone or unreadable
+    return [dir]
+  }
+  return [
+    ...[...secrets(), ...hidden(commonDir).flatMap(others), ...chats.flatMap(d => allBut(d, id))].map(p => [p, 'deny']),
+    ...allowRead.map(p => [p, 'read']),
+  ]
+}
+
 // Codex's sandbox as a permission profile, since its workspace-write mode can't hide files; its proxy lets commands
 // reach any host but this machine's own services, which plain network access would let through. With the user's
 // tools, commands may run local servers, which opens this machine's services to them too.
-const codexProfile = (more: string[][] = [], tools = false) =>
+const codexProfile = (files: string[][], more: string[][] = [], tools = false) =>
   toml({
     extends: ':workspace',
-    filesystem: Object.fromEntries([...secrets().map(p => [p, 'deny']), ...STORES.map(p => [p, 'write']), ...more]),
+    filesystem: Object.fromEntries([...files, ...STORES.map(p => [p, 'write']), ...more]),
     network: { enabled: true, domains: { '*': 'allow' }, ...(tools && { allow_local_binding: true }) },
   })
 
@@ -293,14 +387,14 @@ function codexMcp(tools: boolean) {
   }
 }
 
-/** What a Codex orchestrator needs beyond a worker: the hub's MCP endpoint, and its worktree's git dir and the
- * repository's, which its commits and merges write. */
-export type CodexOrchestrator = { mcpUrl: string; gitDir: string; commonDir: string }
+/** What a Codex orchestrator needs beyond a worker: the hub's MCP endpoint, and its worktree's git dir, which its
+ * commits and merges write with the repository's. */
+export type CodexOrchestrator = { mcpUrl: string; gitDir: string }
 
 /** A commit or merge writes the worktree's own git data and the repository's refs, objects and logs. Codex won't let
  * a whole .git be written, which keeps the repository's config and hooks out of reach; the files that point git at the
  * repository stay read-only too, or a fake one could run commands through the agent's own, unsandboxed git calls. */
-const gitWrites = ({ gitDir, commonDir }: CodexOrchestrator) => [
+const gitWrites = (gitDir: string, commonDir: string) => [
   [gitDir, 'write'],
   ...['refs', 'objects', 'logs'].map(d => [path.join(commonDir, d), 'write']),
   ...['commondir', 'gitdir', 'config.worktree'].map(f => [path.join(gitDir, f), 'read']),
@@ -315,6 +409,7 @@ const gitWrites = ({ gitDir, commonDir }: CodexOrchestrator) => [
 export function codexArgs(
   task: Task,
   prompt: string,
+  commonDir: string,
   session?: string,
   images: string[] = [],
   orchestrator?: CodexOrchestrator,
@@ -330,6 +425,7 @@ export function codexArgs(
     default_tools_approval_mode: 'approve',
   }
   const shared = sharedInstructions('codex', task)
+  const writes = orchestrator && gitWrites(orchestrator.gitDir, commonDir)
   const args = [
     '--json',
     ...modelArgs(task),
@@ -352,7 +448,7 @@ export function codexArgs(
           '-c',
           'default_permissions="machinefish"',
           '-c',
-          `permissions.machinefish=${codexProfile(orchestrator && gitWrites(orchestrator), level === 'tools')}`,
+          `permissions.machinefish=${codexProfile(codexFiles(level, task.id, commonDir), writes, level === 'tools')}`,
         ]),
     // Its plan tool, whose steps the chat and the Tasks view show.
     '-c',

@@ -783,15 +783,16 @@ async function codex(task: Task, prompt: string, token?: string, session?: strin
   const translate = codexEvents(thread => saveSession(task.id, thread))
   let orchestrator: CodexOrchestrator | undefined
   if (task.role === 'orchestrator' && token)
-    orchestrator = {
-      mcpUrl: MCP_URL,
-      gitDir: await run('git', ['rev-parse', '--absolute-git-dir'], dir),
-      commonDir: await run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], dir),
-    }
+    orchestrator = { mcpUrl: MCP_URL, gitDir: await run('git', ['rev-parse', '--absolute-git-dir'], dir) }
+  // The repository's git dir, which an orchestrator's commits write and a sandboxed run may read only some of.
+  const commonDir =
+    orchestrator || task.role === 'verifier' || access(task) === 'sandboxed'
+      ? await run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], dir)
+      : ''
   spawnRun(
     task.id,
     'codex',
-    codexArgs(task, prompt, session, images, orchestrator, access(task)),
+    codexArgs(task, prompt, commonDir, session, images, orchestrator, access(task)),
     e => {
       for (const event of translate(e)) report(task.id, event)
     },
