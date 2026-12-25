@@ -626,15 +626,15 @@ const epochs = new Map<string, number>()
 const bump = (id: string) => epochs.set(id, (epochs.get(id) ?? 0) + 1)
 /** Stops a run and its agents', however deep, as they work for it; one merely finishing leaves them running. A paired
  * computer's view (`peer`) stops only those it may. */
-function stopTask(task: TaskState, peer?: string) {
+function stopTask(task: TaskState, peer?: string, own = false) {
   const under = (t: Task): TaskState[] =>
-    [...tasks.values()].filter(c => c.parentId === t.id).flatMap(c => [c, ...under(c)])
+    own ? [] : [...tasks.values()].filter(c => c.parentId === t.id).flatMap(c => [c, ...under(c)])
   const all = under(task).filter(t => peer === undefined || viewMay(peer, { t: 'task.stop', id: t.id }))
   const agents = all.filter(t => t.status === 'running')
   let sent = 0
   const running = [task, ...agents].filter(t => t.status === 'running')
   // A loop would send its next run, undoing the stop, so each waits to be resumed: between runs too.
-  for (const t of [task, ...all]) endLoop(t, 'it was stopped', true)
+  if (!own) for (const t of [task, ...all]) endLoop(t, 'it was stopped', true)
   for (const t of running) {
     const agent = agentSockets.get(t.machineId)
     // Kept until the run ends, as a connection can drop with the stop unsent: its agent's hello gets it again.
@@ -1526,7 +1526,7 @@ clients.on('connection', ws => {
     else if (msg.t === 'task.diff' || msg.t === 'task.pr' || msg.t === 'task.send' || msg.t === 'task.stop') {
       const task = tasks.get(msg.id)
       // Its agents may be on machines that are online while its own isn't.
-      if (task && msg.t === 'task.stop') return stopTask(task, peer)
+      if (task && msg.t === 'task.stop') return stopTask(task, peer, msg.own === true)
       // A closed task's worktree is gone.
       const agent = task && !task.closed && agentSockets.get(task.machineId)
       if (!agent) return

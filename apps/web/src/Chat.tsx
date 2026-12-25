@@ -880,8 +880,8 @@ function Composer({ task, focus, onSend }: ComposerProps) {
               <button
                 type="button"
                 className={s.queueButton}
-                title="Stop the agent and send the queued messages"
-                onClick={() => hub.send({ t: 'task.stop', id: task.id })}
+                title="Stop this run and send the queued messages; the agents it started keep working"
+                onClick={() => hub.send({ t: 'task.stop', id: task.id, own: true })}
               >
                 Send now
               </button>
