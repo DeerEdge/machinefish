@@ -452,8 +452,10 @@ export type HubMessage =
    * `session.unwatch`; `id` is the hub's, as for `folder`. */
   | { t: 'session.watch'; id: number; key: string; worker?: string }
   | { t: 'session.unwatch'; id: number }
-  /** Types `text` into the session's terminal and presses Enter. */
-  | { t: 'session.send'; key: string; text: string }
+  /** Types `text` into the session's terminal, after pasting each image's path, and presses Enter. */
+  | { t: 'session.send'; key: string; text: string; images?: Image[] }
+  /** Answers the AskUserQuestion call (`id`, its tool_use id) the session waits on, by keys (see questionKeys). */
+  | { t: 'session.answer'; key: string; id: string; answers: Answers }
   /** Lists the machine's Claude Code and Codex sessions; `id` is the hub's, as for `folder`. */
   | { t: 'sessions.list'; id: number }
   /** Clones `url` (as typed; see cloneTarget) into a new folder in `parent`; `id` is the hub's, as for `folder`. */
@@ -530,7 +532,8 @@ export type ClientRequest =
    * only; watching the same `ref` again starts over. Nothing of it is kept on the hub. */
   | { t: 'session.watch'; ref: string; machineId: string; key: string; worker?: string }
   | { t: 'session.unwatch'; ref: string }
-  | { t: 'session.send'; machineId: string; key: string; text: string }
+  | { t: 'session.send'; machineId: string; key: string; text: string; images?: Image[] }
+  | { t: 'session.answer'; machineId: string; key: string; id: string; answers: Answers }
   /** A page of a task's events: its latest, or those just before the `before`th; answered with `task.events` to this
    * browser only. */
   | { t: 'task.events'; id: string; before?: number }
@@ -587,6 +590,25 @@ export type ClientMessage =
   | { t: 'sessions.list'; machineId: string; sessions: PastSession[] }
   /** `url` as asked. */
   | { t: 'repo.clone'; machineId: string; url: string; progress?: string; path?: string; error?: string }
+
+/** Per question of an AskUserQuestion call, the number of the option picked, or of each picked where it takes several. */
+export type Answers = (number | number[])[]
+/** The keys that give `answers` to Claude Code's question prompt in a terminal, as tried with its version 2.1: a
+ * question's option number, which moves on by itself, or where it takes several each one's (toggling it) and then →;
+ * Enter submits, but for a lone question of one choice, which its number answers. Undefined for anything but the
+ * tool's 1–4 questions of 2–4 options, and given the `questions` asked, for anything but an answer of each one's kind
+ * among its options: a number past them picks its "Other", whose text the keys after it would fill in. */
+export function questionKeys(answers: unknown, questions?: { multiSelect?: unknown; options?: unknown }[]) {
+  const count = (i: number) => (!questions ? 4 : Array.isArray(questions[i]?.options) ? questions[i].options.length : 0)
+  const option = (i: number) => (n: unknown) => Number.isInteger(n) && Number(n) >= 1 && Number(n) <= count(i)
+  const valid = (a: unknown, i: number) =>
+    (!questions || Array.isArray(a) === !!questions[i]?.multiSelect) &&
+    (Array.isArray(a) ? a.length > 0 && new Set(a).size === a.length && a.every(option(i)) : option(i)(a))
+  if (!Array.isArray(answers) || !answers.length || answers.length > 4 || !answers.every(valid)) return
+  if (questions && answers.length !== questions.length) return
+  const keys = answers.flatMap(a => (Array.isArray(a) ? [...a.map(String), '\x1b[C'] : [String(a)]))
+  return answers.length === 1 && !Array.isArray(answers[0]) ? keys : [...keys, '\r']
+}
 
 /** `name@marketplace`: letters, digits, `.`, `_`, `-`, starting with a letter or digit, so it can't pass as a flag. */
 export const PLUGIN_ID = /^\w[\w.-]*@\w[\w.-]*$/

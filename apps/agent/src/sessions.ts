@@ -252,6 +252,23 @@ export function follow({ file, job }: { file: string; job?: boolean }, send: (ev
   }
 }
 
+/** The AskUserQuestion call a transcript waits on: the one tool call near its end without a result, so not while a
+ * permission prompt for another may be showing. */
+export async function pendingQuestion(file: string) {
+  const { size } = await stat(file)
+  type Call = { id: string; name?: string; input?: { questions?: { multiSelect?: unknown; options?: unknown }[] } }
+  const calls = new Map<string, Call>()
+  for (const line of (await bytes(file, Math.max(0, size - TAIL), size)).toString().split('\n'))
+    try {
+      for (const c of JSON.parse(line).message?.content ?? []) {
+        if (c.type === 'tool_use') calls.set(c.id, c)
+        if (c.type === 'tool_result') calls.delete(c.tool_use_id)
+      }
+    } catch {} // cut off by where the read starts, or not the shape expected
+  const [call, ...more] = calls.values()
+  return call?.name === 'AskUserQuestion' && !more.length && Array.isArray(call.input?.questions) ? call : undefined
+}
+
 const CODEX = process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex')
 const MAX_PAST = 200
 const TITLE_TAIL = 64 << 10

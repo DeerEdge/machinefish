@@ -573,3 +573,80 @@
 .ring .full {
   stroke: var(--danger);
 }
+
+/* Questions Claude asks the user: each with its options, the ones picked marked. */
+.questions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: var(--space-3) 0;
+  padding: var(--space-3);
+  border: 1px solid var(--hover);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+}
+
+.question {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.question p {
+  margin: 0 0 var(--space-1);
+}
+
+.chip {
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--hover);
+  color: var(--muted);
+  font: var(--text-xs) var(--font-mono);
+}
+
+.option {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  border: 1px solid var(--hover);
+  text-align: left;
+}
+
+.option:disabled {
+  cursor: default;
+}
+
+.option:hover:enabled {
+  border-color: var(--muted);
+}
+
+.option[aria-pressed="true"] {
+  border-color: var(--info);
+}
+
+.option b {
+  font-weight: 500;
+}
+
+.option span {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.answer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--muted);
+}
+
+.submit {
+  border: 1px solid var(--muted);
+}
+
+.submit:disabled {
+  border-color: var(--hover);
+  color: var(--muted);
+  cursor: default;
+}
