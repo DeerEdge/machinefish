@@ -109,6 +109,21 @@
   padding: 0;
 }
 
+/* Another hub's chat or session this computer may only see; it takes the room the host leaves before the buttons. */
+.host:has(+ .readOnly) {
+  margin-right: 0;
+}
+
+.readOnly {
+  flex: none;
+  margin-right: auto;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--hover);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
 .header button {
   padding: var(--space-1);
   background: none;

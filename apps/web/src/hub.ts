@@ -4,9 +4,6 @@ import { createContext } from 'react'
 type Listener = (msg: ClientMessage) => void
 type ByteListener = (stream: number, data: Uint8Array) => void
 
-/** The hub this window shows read-only, by its key: one this computer joined, which this hub relays. */
-export const network = new URLSearchParams(location.search).get('network')?.match(/^[0-9a-f]{64}$/)?.[0]
-
 const subscribe = <T>(set: Set<T>, l: T) => {
   set.add(l)
   return () => {
@@ -92,6 +89,6 @@ export function connect(view?: string) {
 export type Connection = ReturnType<typeof connect>
 
 /** One shared connection to the hub for the whole app. */
-export const hub = connect(network)
+export const hub = connect()
 /** The hub a chat talks to: this one, or the joined hub it lives on, through that hub's view. */
 export const Hub = createContext(hub)

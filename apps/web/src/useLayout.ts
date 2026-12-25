@@ -1,13 +1,12 @@
 import type { AccountCommand } from '@machinefish/protocol'
 import { useEffect, useState } from 'react'
-import { network } from './hub'
 
 /** `target`: a task's id, or the machine's id for the rest ('' for a browser). `command`: a terminal that runs a sign-in
  * or sign-out instead of a shell. `cwd`: where a terminal's shell starts. `session`: the terminal key of the Claude
  * session a session block shows as a chat, or, with `worker`, one of its subagents or background commands, titled
  * `title` once that's no longer listed, as a browser block is by its active tab's page's. `tabs`: the pages a browser
  * block's tabs show ('' for none), `tab` the one shown; `url`, its one page from before tabs, opens as its only tab.
- * `network`: the key of the joined hub a task block's chat lives on, unless it's this hub's. */
+ * `network`: the key of the joined hub a task's chat, a session or a machine lives on, unless it's this hub's. */
 export type Block = {
   id: string
   kind: 'terminal' | 'task' | 'session' | 'machine' | 'browser'
@@ -36,21 +35,19 @@ export const MAX_COLUMNS = 3
 
 // A reloaded block reattaches to its shell by key, so it mustn't carry a command to run again.
 const withoutCommands = (key: string, value: unknown) => (key === 'command' ? undefined : value)
-// Another hub's view keeps its layout for that window only, and leaves this hub's alone.
-const storage = network ? sessionStorage : localStorage
 type View = { columns: Column[]; focused: string; maximized: string }
 const EMPTY: View = { columns: [], focused: '', maximized: '' }
 /** `links`: chats shown in another's view (models compared side by side), by the chat whose view it is. */
 type Views = { current: string; views: Record<string, View>; links?: Record<string, string> }
 // The layout from before views were per chat becomes the view of none.
 const load = (): Views =>
-  JSON.parse(storage.getItem('views') ?? 'null') ?? {
+  JSON.parse(localStorage.getItem('views') ?? 'null') ?? {
     current: '',
     views: {
       '': {
-        columns: JSON.parse(storage.getItem('layout') ?? '[]'),
-        focused: storage.getItem('focused') ?? '',
-        maximized: storage.getItem('maximized') ?? '',
+        columns: JSON.parse(localStorage.getItem('layout') ?? '[]'),
+        focused: localStorage.getItem('focused') ?? '',
+        maximized: localStorage.getItem('maximized') ?? '',
       },
     },
   }
@@ -62,7 +59,7 @@ export function useLayout(
   chatOf: (block: Pick<Block, 'kind' | 'target' | 'session' | 'network'>) => string | undefined,
 ) {
   const [state, setState] = useState(load)
-  useEffect(() => storage.setItem('views', JSON.stringify(state, withoutCommands)), [state])
+  useEffect(() => localStorage.setItem('views', JSON.stringify(state, withoutCommands)), [state])
   const { columns, focused, maximized } = state.views[state.current] ?? EMPTY
   const update = (change: (view: View) => View, chat?: string) =>
     setState(s => {

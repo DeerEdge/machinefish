@@ -39,7 +39,7 @@ import s from './Chat.module.css'
 import { atPath, ChatTask, fit, Gallery, mentioned, type Picture, Pictures, picturesOf, Thumb } from './ChatImage'
 import { DictationOff } from './DictationOff'
 import { useDictation } from './dictation'
-import { Hub, network } from './hub'
+import { Hub } from './hub'
 import { ModelOptions } from './ModelOptions'
 import { STARTS, Subagent, Workspace } from './Subagent'
 import { GoalList, progress } from './Tasks'
@@ -809,9 +809,13 @@ function seen(list: HTMLElement, first: RefObject<First>, onTop?: () => void) {
 }
 
 /** A task's Claude Code stream-json events as a terminal-style transcript: prose, and one row per tool call.
- * `readOnly`: no composer, as for a terminal session's subagent. `onTop`: the reader reached the top, where older
- * events would be. */
-export function Chat({ readOnly, onTop, ...props }: ComposerProps & { readOnly?: boolean; onTop?: () => void }) {
+ * `readOnly`: no composer, as for a terminal session's subagent, or, as another hub's chat, why not in its place.
+ * `onTop`: the reader reached the top, where older events would be. */
+export function Chat({
+  readOnly,
+  onTop,
+  ...props
+}: ComposerProps & { readOnly?: boolean | string; onTop?: () => void }) {
   const { task } = props
   const end = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
@@ -850,7 +854,7 @@ export function Chat({ readOnly, onTop, ...props }: ComposerProps & { readOnly?:
           <Rows
             rows={rows}
             running={task.status === 'running'}
-            task={readOnly || props.onSend || network || task.closed ? undefined : task}
+            task={readOnly || props.onSend || task.closed ? undefined : task}
           />
         </ChatTask>
         {task.status === 'running' && !live?.text && (
@@ -873,8 +877,9 @@ export function Chat({ readOnly, onTop, ...props }: ComposerProps & { readOnly?:
       {task.closed ? (
         <p className={s.closed}>Closed: its worktree was removed</p>
       ) : (
-        !readOnly && !network && <Composer {...props} />
+        !readOnly && <Composer {...props} />
       )}
+      {typeof readOnly === 'string' && !task.closed && <p className={s.readOnly}>{readOnly}</p>}
     </div>
   )
 }

@@ -1,18 +1,26 @@
 import type { MachineState, TaskEvent, TaskState } from '@machinefish/protocol'
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { Chat } from './Chat'
-import { hub } from './hub'
+import { Hub } from './hub'
 import s from './SessionChat.module.css'
 
 // As many as the hub keeps of a task's chat.
 const MAX_EVENTS = 2000
 
-type Props = { machineId: string; machine?: MachineState; shellKey: string; worker?: string; focus: boolean }
+type Props = {
+  machineId: string
+  machine?: MachineState
+  shellKey: string
+  worker?: string
+  focus: boolean
+  readOnly?: string
+}
 
 /** A Claude session in one of the machine's terminals as a chat, live from its transcript: a message sent here is
  * typed into the terminal, so the two are views of one session. With `worker`, one of its subagents, read-only, or
- * the output of one of its background commands. */
-export function SessionChat({ machineId, machine, shellKey, worker, focus }: Props) {
+ * the output of one of its background commands. `readOnly`: why this computer may only see it, as another hub's. */
+export function SessionChat({ machineId, machine, shellKey, worker, focus, readOnly }: Props) {
+  const hub = useContext(Hub)
   const [events, setEvents] = useState<TaskEvent[]>([])
   useEffect(() => {
     const ref = crypto.randomUUID()
@@ -41,7 +49,7 @@ export function SessionChat({ machineId, machine, shellKey, worker, focus }: Pro
       off()
       hub.send({ t: 'session.unwatch', ref })
     }
-  }, [machineId, shellKey, worker])
+  }, [hub, machineId, shellKey, worker])
 
   const output = events.findLast(e => e.type === 'output')
   if (output) return <pre className={s.output}>{String(output.text)}</pre>
@@ -63,7 +71,7 @@ export function SessionChat({ machineId, machine, shellKey, worker, focus }: Pro
     <Chat
       task={task}
       focus={focus}
-      readOnly={!!worker || !session}
+      readOnly={readOnly || !!worker || !session}
       onSend={text => hub.send({ t: 'session.send', machineId, key: shellKey, text })}
     />
   )
