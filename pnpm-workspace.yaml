@@ -3,8 +3,11 @@ packages:
   - packages/*
 
 # Install scripts we don't need: node-pty and esbuild ship prebuilt binaries (their scripts are fallbacks), and
-# electron-winstaller only matters for Squirrel.Windows installers, which we don't build.
+# electron-winstaller only matters for Squirrel.Windows installers, which we don't build. transformers.js runs in the
+# web UI on onnxruntime-web, so onnxruntime-node's binary download and protobufjs's postinstall aren't needed.
 allowBuilds:
   node-pty: false
   esbuild: false
   electron-winstaller: false
+  onnxruntime-node: false
+  protobufjs: false

@@ -42,7 +42,10 @@
     ],
     "mac": {
       "target": "dmg",
-      "category": "public.app-category.developer-tools"
+      "category": "public.app-category.developer-tools",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "machinefish uses the microphone for dictation, transcribed on this computer."
+      }
     },
     "win": {
       "target": "nsis"

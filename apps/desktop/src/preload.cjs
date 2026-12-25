@@ -32,8 +32,7 @@ contextBridge.exposeInMainWorld('machinefish', {
   focus: () => ipcRenderer.invoke('focus'),
   version: () => ipcRenderer.invoke('version'),
   ...(process.platform === 'darwin' && {
-    dictate: () => ipcRenderer.invoke('dictate'),
-    dictationSettings: () => ipcRenderer.invoke('dictation.settings'),
+    microphone: () => ipcRenderer.invoke('microphone'),
     awake: () => ipcRenderer.invoke('awake'),
     setAwake: on => ipcRenderer.invoke('awake.set', on),
   }),

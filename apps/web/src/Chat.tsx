@@ -52,7 +52,6 @@ import {
   picturesOf,
   Thumb,
 } from './ChatImage'
-import { DictationOff } from './DictationOff'
 import { useDictation } from './dictation'
 import { Hub } from './hub'
 import { ModelOptions } from './ModelOptions'
@@ -956,15 +955,16 @@ function Composer({ task, focus, onSend }: ComposerProps) {
           />
         )}
         {!onSend && <ContextMeter task={task} />}
-        <span className={s.hint}>{(!mic.settings && mic.error) || note}</span>
-        <DictationOff open={!!mic.settings} onSettings={() => mic.settings?.()} onClose={mic.dismiss} />
+        <span className={s.hint}>{mic.error || mic.status || note}</span>
         {mic.supported && (
           <button
             type="button"
             className={s.mic}
             aria-label={mic.listening ? 'Stop dictation' : 'Dictate'}
             aria-pressed={mic.listening}
-            title={window.machinefish ? 'Dictate with macOS Dictation' : "Dictate (your browser's speech service)"}
+            title={
+              window.machinefish ? 'Dictate (transcribed on this computer)' : "Dictate (your browser's speech service)"
+            }
             onClick={() => field.current && mic.toggle(field.current)}
           >
             <Mic />
