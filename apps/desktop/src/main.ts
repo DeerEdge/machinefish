@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { HUB_PORT } from '@machinefish/protocol'
-import { app, BrowserWindow, dialog, ipcMain, Menu, screen, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, screen, session, shell, systemPreferences } from 'electron'
 import { applyUpdate, checkUpdate, stageUpdate, type Update } from './update.ts'
 
 const mac = process.platform === 'darwin'
@@ -65,21 +65,8 @@ ipcMain.handle('folder.pick', async (e, id: unknown) => {
   return { path: picked?.startsWith(home + path.sep) ? `~${picked.slice(home.length)}` : picked }
 })
 
-// Electron's Web Speech API can't reach Google's speech service without its key, so the mic button starts the
-// system's Dictation in the focused field instead. With Dictation off, as on a new Mac, that silently does nothing,
-// and Apple's speech recognizer, which the app could run itself, needs Siri or Dictation on too; so the answer says
-// whether it's on, for the UI to point to the setting.
-const dictationOn = () =>
-  new Promise<boolean>(done =>
-    execFile('defaults', ['read', 'com.apple.HIToolbox', 'AppleDictationAutoEnable'], (e, out) =>
-      done(!e && out.trim() === '1'),
-    ),
-  )
-ipcMain.handle('dictate', () => {
-  if (!mac) return false
-  Menu.sendActionToFirstResponder('startDictation:')
-  return dictationOn()
-})
+// Dictation records in the page; macOS asks once whether the app may use the microphone, and says if it may.
+ipcMain.handle('microphone', () => mac && systemPreferences.askForMediaAccess('microphone'))
 // An idle or lid-closed Mac sleeps, which stops its chats and cluster; `pmset disablesleep` prevents both, but only an
 // administrator may set it, so macOS asks for the password. The UI shows what `pmset` reports, not what was asked.
 const sleepDisabled = () =>
@@ -104,10 +91,6 @@ ipcMain.handle('focus', e => {
   win?.show()
   app.focus({ steal: true })
 })
-ipcMain.handle(
-  'dictation.settings',
-  () => mac && shell.openExternal('x-apple.systempreferences:com.apple.preference.keyboard?Dictation'),
-)
 
 // The UI asks; only the latest check's release can be installed, so the page can't pick what gets downloaded.
 let update: Update | undefined

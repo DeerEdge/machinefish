@@ -8,10 +8,8 @@ declare global {
     machinefish?: {
       browsers(): Promise<string[]>
       openIn(url: string, browser?: string): Promise<void>
-      /** Starts macOS Dictation in the focused field; whether Dictation is turned on. macOS only. */
-      dictate?(): Promise<boolean>
-      /** Opens the Dictation setting in System Settings; macOS only. */
-      dictationSettings?(): Promise<void>
+      /** Asks macOS for the microphone (once); whether the app may use it. macOS only. */
+      microphone?(): Promise<boolean>
       /** Whether this Mac is kept from sleeping (`pmset disablesleep`); macOS only. */
       awake?(): Promise<boolean>
       /** Turns that on or off after macOS asks for the administrator's password; rejects if it's declined or fails. */
