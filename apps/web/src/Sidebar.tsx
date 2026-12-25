@@ -404,6 +404,8 @@ function MachineTree({
   chats.push(...sessions.filter(x => folderOf(x.cwd) === ''))
   chats.sort((a, b) => b.at - a.at)
   const open = !folded.has(m.id)
+  // A joined hub that can't be reached still reports its machines as they last were.
+  const up = m.online && !n?.error
   const shut = (repo: string) => folded.has(`${m.id}:${repo}`)
   return (
     <Hub value={n?.hub ?? hub}>
@@ -419,15 +421,15 @@ function MachineTree({
         </button>
         <button
           type="button"
-          className={cx(s.row, s.machine, !m.online && s.offline)}
+          className={cx(s.row, s.machine, !up && s.offline)}
           title={n ? `Show ${m.id} on ${n.name}, read only` : `Show ${m.id}${own ? ', this computer' : ''}`}
           onClick={() => onOpenMachine(m.id, n?.key)}
         >
           <Monitor /> {m.id} {n && <From n={n} />}
           <span className={s.meta}>{n?.error ? 'unreachable' : m.online ? tasks.length : 'offline'}</span>
-          {m.online && m.cpu.length > 1 && <Spark values={m.cpu} />}
+          {up && m.cpu.length > 1 && <Spark values={m.cpu} />}
         </button>
-        {m.online && starts && <NewTask className={s.add} machine={m.id} {...starts} />}
+        {up && starts && <NewTask className={s.add} machine={m.id} {...starts} />}
       </div>
       {open && sessions.filter(x => folderOf(x.cwd) === undefined).map(x => x.row)}
       {open && chats.length > 0 && (
@@ -447,7 +449,7 @@ function MachineTree({
                 View all {chats.length}
               </button>
             )}
-            {m.online && starts && <NewTask className={s.add} machine={m.id} folder={CHATS_FOLDER} {...starts} />}
+            {up && starts && <NewTask className={s.add} machine={m.id} folder={CHATS_FOLDER} {...starts} />}
           </div>
           {!shut('chats') && chats.slice(0, MAX_CHATS).map(c => c.row)}
         </div>
@@ -468,7 +470,7 @@ function MachineTree({
                   <span className={s.meta}>{list.length + sessions.filter(x => folderOf(x.cwd) === repo).length}</span>
                 )}
               </button>
-              {m.online && starts && <NewTask className={s.add} machine={m.id} folder={repo} {...starts} />}
+              {up && starts && <NewTask className={s.add} machine={m.id} folder={repo} {...starts} />}
             </div>
             {!shut(repo) && [...sessions.filter(x => folderOf(x.cwd) === repo).map(x => x.row), ...list.map(agentRow)]}
           </div>
