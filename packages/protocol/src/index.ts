@@ -307,6 +307,14 @@ export type Settings = {
   history?: number
 }
 
+// Enough to line up the next steps, few and small enough that saving and broadcasting the task stays cheap.
+const MAX_QUEUED = 20
+const MAX_QUEUE_TEXT = 1e6
+export const QUEUE_FULL = 'The queue is full; wait for it to go out or remove some'
+/** Whether a chat's queue has room for one more message. */
+export const queueFits = (queue: { prompt: string }[], prompt: string) =>
+  queue.length < MAX_QUEUED && queue.reduce((n, q) => n + q.prompt.length, prompt.length) <= MAX_QUEUE_TEXT
+
 /** The choices for Settings' `history`, 0 for all of them; a page still stops at about 2 MB. */
 export const CHAT_HISTORY = [200, 500, 1000, 2000, 5000, 0]
 
