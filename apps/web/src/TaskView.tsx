@@ -1,6 +1,6 @@
 import { type Branch, CHAT_ACCESS, type ChatAccess, type TaskState } from '@machinefish/protocol'
 import { GitBranch, GitMerge, GitPullRequest, Trash2 } from 'lucide-react'
-import { useContext } from 'react'
+import { useContext, useEffect, useRef } from 'react'
 import { count, modelOf } from './activity'
 import { Chat } from './Chat'
 import { Hub } from './hub'
@@ -68,6 +68,21 @@ export function TaskView({
 }) {
   const hub = useContext(Hub)
   const idle = task.status !== 'running'
+  // Its events load as its chat shows, the latest page first (again after a reconnect, as one asked for while
+  // disconnected is lost), the one before each time the reader scrolls up to the top, once.
+  const asked = useRef<number>(undefined)
+  useEffect(() => {
+    if (task.from !== undefined) return
+    asked.current = undefined
+    const ask = () => hub.send({ t: 'task.events', id: task.id })
+    ask()
+    return hub.on(msg => msg.t === 'snapshot' && ask())
+  }, [hub, task.id, task.from])
+  const older = () => {
+    if (!task.more || asked.current === task.from) return
+    asked.current = task.from
+    hub.send({ t: 'task.events', id: task.id, before: task.from })
+  }
   return (
     <article className={s.task}>
       <header className={s.header}>
@@ -95,7 +110,7 @@ export function TaskView({
           <GitPullRequest /> Create PR
         </button>
       </header>
-      <Chat task={task} focus={focus} readOnly={readOnly} />
+      <Chat task={task} focus={focus} readOnly={readOnly} onTop={older} />
     </article>
   )
 }

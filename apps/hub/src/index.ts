@@ -1,8 +1,10 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs'
 import { appendFile, chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage } from 'node:http'
 import { homedir, networkInterfaces } from 'node:os'
 import path from 'node:path'
+import { format } from 'node:util'
 import {
   type AgentMessage,
   type Answer,
@@ -28,6 +30,7 @@ import {
   type Provider,
   type Settings,
   type Spent,
+  summary,
   type Task,
   type TaskEvent,
   type TaskReport,
@@ -62,6 +65,9 @@ const streams = new Map<number, { client: WebSocket; agent: WebSocket }>()
 let nextStream = 1
 const tasks = new Map<string, TaskState>()
 const MAX_EVENTS = 2000
+// A page of a chat's history: so many events, or about so many bytes once a screenshot or two make them large.
+const PAGE = 200
+const PAGE_BYTES = 2e6
 // Diffs can be large, so each goes only to the browser that asked for it.
 const diffRequests = new Map<string, WebSocket>()
 // The plugin directory is megabytes and changes rarely: one machine lists it once, then the hub serves it.
@@ -96,13 +102,36 @@ const json = (ws: WebSocket, msg: ClientMessage | HubMessage) =>
 const broadcast = (msg: ClientMessage) => {
   for (const ws of clients.clients) json(ws, msg)
 }
-const taskOnly = ({ events, ...task }: TaskState) => task
+const taskOnly = ({ events, count, ...task }: TaskState) => task
 
 // Tasks live on disk so a hub restart keeps them: ~/.machinefish/tasks/<id>/ holds task.json and events.jsonl.
 // Writes go one at a time so events land in order. Tasks still running reconcile when their agent says hello.
 // A hub on another port (a dev build next to the app) keeps its own tasks, settings and grants.
 const DATA = path.join(homedir(), '.machinefish', HUB_PORT === 7070 ? '' : `hub-${HUB_PORT}`)
 const TASKS = path.join(DATA, 'tasks')
+// The desktop app runs the hub in its main process, where nothing shows its output, so it's kept here too, the
+// previous 5 MB in hub.log.1, only the user's to read. Nothing logged names a token, key or prompt, and credentials in
+// URLs (an agent's git or marketplace errors) are hidden.
+const LOG = path.join(DATA, 'hub.log')
+const MAX_LOG = 5e6
+mkdirSync(DATA, { recursive: true })
+let logged = statSync(LOG, { throwIfNoEntry: false })?.size ?? 0
+for (const level of ['log', 'warn', 'error'] as const) {
+  const print = console[level].bind(console)
+  console[level] = (...args: unknown[]) => {
+    print(...args)
+    try {
+      const line = `${new Date().toISOString()} ${level} ${format(...args).replace(/:\/\/[^/\s@]+@/g, '://***@')}\n`
+      if (logged + line.length > MAX_LOG) {
+        // Counted afresh even if the rename fails (the log was deleted), so the next line starts a new one.
+        logged = 0
+        renameSync(LOG, `${LOG}.1`)
+      }
+      appendFileSync(LOG, line, { mode: 0o600 })
+      logged += line.length
+    } catch {} // a full disk mustn't stop the hub
+  }
+}
 let disk = Promise.resolve()
 const persist = (write: () => Promise<unknown>) => {
   disk = disk.then(write).then(
@@ -114,13 +143,11 @@ for (const id of await readdir(TASKS).catch(() => [])) {
   const dir = path.join(TASKS, id)
   try {
     const task: Task = JSON.parse(await readFile(path.join(dir, 'task.json'), 'utf8'))
-    const lines = (await readFile(path.join(dir, 'events.jsonl'), 'utf8').catch(() => '')).split('\n')
-    const events: TaskEvent[] = lines
-      .filter(Boolean)
-      .slice(-MAX_EVENTS)
-      .map(l => JSON.parse(l))
+    const lines = (await readFile(path.join(dir, 'events.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean)
+    const events: TaskEvent[] = lines.slice(-MAX_EVENTS).map(l => JSON.parse(l))
     // task.json is saved when the task changes, its events as they come, so either may have the latest report.
-    tasks.set(task.id, { ...task, seq: Math.max(task.seq ?? 0, events.findLast(e => e.seq)?.seq ?? 0), events })
+    const seq = Math.max(task.seq ?? 0, events.findLast(e => e.seq)?.seq ?? 0)
+    tasks.set(task.id, { ...task, seq, events, count: lines.length })
   } catch (e) {
     console.error(`skipping task ${id}:`, e)
   }
@@ -187,8 +214,10 @@ function addEvent(task: TaskState, received: TaskEvent) {
   // imported session's past messages keep theirs.
   const event = { ...received, at: past(received.at) }
   task.events = [...task.events, event].slice(-MAX_EVENTS)
+  task.count = (task.count ?? 0) + 1
   persist(() => appendFile(path.join(TASKS, task.id, 'events.jsonl'), `${JSON.stringify(event)}\n`))
-  broadcast({ t: 'task.event', id: task.id, event })
+  // Numbered, so a browser can place it among the pages of history it loads.
+  broadcast({ t: 'task.event', id: task.id, event, n: task.count - 1 })
   if (event.type === 'result') addSpend(task, event)
   const goals = nextGoals(task.goals, event)
   if (!goals) return
@@ -220,6 +249,7 @@ function addSpend(task: TaskState, e: TaskEvent) {
   task.spend = {
     usd: usd + metered,
     tokens: tokens + input + output + used('cache_read_input_tokens') + used('cache_creation_input_tokens'),
+    cost: (task.spend?.cost ?? 0) + cost,
     last: { cost: e.total_cost_usd as number | undefined, usage: totals },
   }
   taskChanged(task)
@@ -316,7 +346,7 @@ function startTask({ role, ...fields }: StartFields) {
     id: crypto.randomUUID().slice(0, 8),
     status: 'running',
   }
-  const state = { ...task, events: [] }
+  const state = { ...task, events: [], count: 0 }
   tasks.set(task.id, state)
   json(agent, { t: 'task.start', task: { ...task, prompt: withChats(task.prompt) }, token: tokenFor(task) })
   taskChanged(task)
@@ -487,7 +517,7 @@ const broadcastMachine = (machine: MachineState) => {
   for (const ws of clients.clients) json(ws, { t: 'machine', machine: shown(ws, machine) })
 }
 // What a paired computer's view may ask for: what it can see, never a change, a terminal, a sign-in or the token.
-const READ_ONLY = new Set(['image', 'session.watch', 'session.unwatch', 'search'])
+const READ_ONLY = new Set(['image', 'session.watch', 'session.unwatch', 'search', 'task.events'])
 // What a view may also do once each computer shares with the other: start, follow up and stop chats, as the user here
 // would. Never settings, terminals, pairing or installs, nor approvals but between trusted computers (other chats of
 // its own get no tools to ask for them).
@@ -865,18 +895,32 @@ agents.on('connection', ws => {
 })
 
 clients.on('connection', ws => {
-  json(ws, {
-    t: 'snapshot',
-    machines: [...machines.values()].map(m => shown(ws, m)),
-    tasks: [...tasks.values()],
-    requests: requests(),
-    settings,
-  })
-  json(ws, { t: 'spent', spent: thisMonth() })
-  // Pairing requests wait on the user wherever they are in the app.
-  if (!via.has(ws)) json(ws, { t: 'peers', ...lists() })
   const peer = via.get(ws)
+  try {
+    // Chats' events are many megabytes in all, too much for a paired computer's view: each loads as its chat shows.
+    json(ws, {
+      t: 'snapshot',
+      machines: [...machines.values()].map(m => shown(ws, m)),
+      tasks: [...tasks.values()].map(summary),
+      requests: requests(),
+      settings,
+    })
+    json(ws, { t: 'spent', spent: thisMonth() })
+    // Pairing requests wait on the user wherever they are in the app.
+    if (peer === undefined) json(ws, { t: 'peers', ...lists() })
+  } catch (e) {
+    console.error(`hub: couldn't send ${peer ? "a paired computer's view" : 'a browser'} its snapshot:`, e)
+    return ws.close(1011)
+  }
+  // A message that throws is logged rather than stopping the hub.
   ws.on('message', (data, binary) => {
+    try {
+      onMessage(data, binary)
+    } catch (e) {
+      console.error('hub: a browser or view message failed:', e)
+    }
+  })
+  function onMessage(data: RawData, binary: boolean) {
     if (peer !== undefined && (binary || !viewMay(peer, parse(data)))) return
     if (binary) {
       const s = streamOf(data)
@@ -1123,7 +1167,18 @@ clients.on('connection', ws => {
       json(agent, { t: 'session.watch', id, key, worker: typeof worker === 'string' ? worker : undefined })
     } else if (msg.t === 'session.unwatch') unwatch(w => w.client === ws && w.ref === msg.ref)
     else if (msg.t === 'search') json(ws, { t: 'search', q: String(msg.q), hits: search(String(msg.q)) })
-    else if (msg.t === 'plugins.directory') {
+    else if (msg.t === 'task.events') {
+      const task = tasks.get(msg.id)
+      if (!task) return
+      const count = task.count ?? task.events.length
+      const oldest = count - task.events.length
+      const end = Math.max(oldest, Math.min(Number.isSafeInteger(msg.before) ? Number(msg.before) : count, count))
+      let from = end
+      for (let bytes = 0; from > oldest && end - from < PAGE && bytes < PAGE_BYTES; )
+        bytes += JSON.stringify(task.events[--from - oldest]).length
+      const events = task.events.slice(from - oldest, end - oldest)
+      json(ws, { t: 'task.events', id: task.id, from, events, more: from > oldest })
+    } else if (msg.t === 'plugins.directory') {
       if (directory) return json(ws, { t: 'plugins.directory', plugins: directory })
       directoryRequests.add(ws)
       const agent = agentSockets.values().next().value
@@ -1134,7 +1189,7 @@ clients.on('connection', ws => {
       if (msg.t === 'term.close') streams.delete(msg.stream)
       json(s.agent, msg)
     }
-  })
+  }
   ws.on('close', () => {
     endStreams(s => s.client === ws, 'agent')
     unwatch(w => w.client === ws)
@@ -1192,17 +1247,28 @@ server.on('upgrade', (req, socket, head) => {
   // Agents aren't browsers and send none, nor do a paired computer's connections, so a page can't use its tunnel
   // (through DNS rebinding) either.
   const origin = req.headers.origin
-  if (!wss || (origin && (peerKey(req) || URL.parse(origin)?.host !== req.headers.host))) return socket.destroy()
+  // Only paired computers' refusals are logged: anyone on the network could fill the log with their own.
+  const peer = peerKey(req)
+  if (!wss || (origin && (peer || URL.parse(origin)?.host !== req.headers.host))) {
+    if (peer)
+      console.error(`p2p: refused a paired computer's connection ${wss ? 'from a web page' : 'to an unknown path'}`)
+    return socket.destroy()
+  }
   // Another computer may only join as an agent, with the token or paired over the DHT with permission to share, or
   // view this hub, paired with permission to read.
-  if (!local(req) && !(wss === agents ? joins(req) || may(req, 'share') : wss === clients && may(req, 'read')))
+  if (!local(req) && !(wss === agents ? joins(req) || may(req, 'share') : wss === clients && may(req, 'read'))) {
+    if (peer) console.error(`p2p: refused a paired computer's ${wss === agents ? 'agent' : 'view'}: not allowed`)
     return socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n')
+  }
   wss.handleUpgrade(req, socket, head, ws => {
     ws.on('error', () => {}) // a bad frame closes that connection; it mustn't stop the hub
-    const key = peerKey(req)
-    if (key) via.set(ws, key)
+    if (peer) via.set(ws, peer)
     else if (!local(req)) remote.add(ws)
-    if (network) view(ws, network)
+    if (network)
+      view(ws, network).catch(e => {
+        console.error("p2p: couldn't open a view:", e)
+        ws.close()
+      })
     else wss.emit('connection', ws, req)
   })
 })

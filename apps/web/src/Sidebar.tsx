@@ -46,7 +46,7 @@ export const Dot = ({ status, at, title }: DotProps) =>
 
 // How long a finished agent its orchestrator hasn't closed stays listed under it; its chat still shows it.
 const LINGER = 5 * 60_000
-const recent = (t: TaskState) => t.status === 'running' || Date.now() - (t.events.at(-1)?.at ?? 0) < LINGER
+const recent = (t: TaskState) => t.status === 'running' || Date.now() - (t.last ?? 0) < LINGER
 
 /** Marks what's on a joined hub, rather than this one. */
 const From = ({ n }: { n: Network }) => {
@@ -96,7 +96,7 @@ function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, 
           className={cx(s.row, s.session, t.id === selected && s.selected)}
           onClick={() => onSelect(t.id, from?.key)}
         >
-          <Dot status={t.status} at={t.events.at(-1)?.at ?? 0} />
+          <Dot status={t.status} at={t.last ?? 0} />
           <AgentLogo agent={t.cli ?? 'claude'} />
           <span className={s.text}>
             <span className={s.title}>{titleOf(t)}</span>
