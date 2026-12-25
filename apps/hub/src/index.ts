@@ -12,11 +12,15 @@ import {
   CATALOG,
   CHAT_ACCESS,
   CHAT_HISTORY,
+  CHATS_FOLDER,
   type Cli,
   type ClientMessage,
   type ClientRequest,
   type Config,
+  cloneParent,
+  cloneTarget,
   costBasis,
+  DEFAULT_FOLDER,
   type DirectoryEntry,
   EFFORTS,
   findModel,
@@ -26,6 +30,7 @@ import {
   type HubMessage,
   type Image,
   type MachineState,
+  type Moved,
   nextGoals,
   type Pairing,
   type PastSession,
@@ -377,12 +382,21 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
 // Enough to line up the next steps, few and small enough that saving and broadcasting the task stays cheap.
 const MAX_QUEUED = 20
 const MAX_QUEUE_TEXT = 1e6
+const QUEUE_FULL = 'The queue is full; wait for it to go out or remove some'
+/** Adds a message to a chat's queue; false if that's full. */
+function enqueue(task: TaskState, prompt: string) {
+  const queue = task.queue ?? []
+  if (queue.length >= MAX_QUEUED || queue.reduce((n, q) => n + q.prompt.length, prompt.length) > MAX_QUEUE_TEXT)
+    return false
+  task.queue = [...queue, { id: crypto.randomUUID().slice(0, 8), prompt }]
+  return true
+}
 /** Sends a finished chat's next queued message; one its provider's budget won't pay for waits, with a note, as does
  * one for a machine that's away, until it says hello or the user queues another. */
 function sendQueued(task: TaskState) {
   const [next, ...rest] = task.queue ?? []
   const machine = machines.get(task.machineId)
-  if (!next || !machine || task.status === 'running') return false
+  if (!next || !machine || task.status === 'running' || moving.has(task.id)) return false
   const over = overBudget(hub, findModel(task.model) ?? CATALOG.find(m => m.cli === (task.cli ?? 'claude')), machine)
   if (over) {
     addEvent(task, { type: 'note', text: `Queued messages wait: ${over}`, uuid: crypto.randomUUID() })
@@ -473,7 +487,7 @@ function startTask({ role, ...fields }: StartFields) {
 /** Resumes a finished run with a follow-up; false while it runs or when its machine is offline. */
 function sendPrompt(task: TaskState, prompt: string, images: Image[] = []) {
   const agent = agentSockets.get(task.machineId)
-  if (agent?.readyState !== WebSocket.OPEN || task.status === 'running') return false
+  if (agent?.readyState !== WebSocket.OPEN || task.status === 'running' || moving.has(task.id)) return false
   task.status = 'running'
   taskChanged(task)
   // Images are kept in the task's folder, so its chat can show them after a reload and they go with the task; other
@@ -576,18 +590,80 @@ const family = (task: TaskState): TaskState[] => [
   ...[...tasks.values()].filter(t => t.parentId === task.id).flatMap(family),
   task,
 ]
-/** Closes a finished task with the agents it started; not while any runs or sits on a machine that can't clean up.
+/** Closes a finished task with the agents it started; not while any runs, moves or sits on a machine that can't clean up.
  * `keep`: an orchestrator's wait closing its worker, whose chat stays, read-only, until the orchestrator closes;
  * `discard`: the task's own work goes, merged or not. */
 function closeTask(task: TaskState, keep = false, discard = false) {
   const open = family(task).filter(t => !t.closed)
-  if (open.some(t => t.status === 'running' || !agentSockets.has(t.machineId))) return
+  if (open.some(t => t.status === 'running' || moving.has(t.id) || !agentSockets.has(t.machineId))) return
   if (!keep) return forget(family(task), discard ? task : undefined)
   for (const t of open) {
     cleanUp(t)
     t.closed = true
     taskChanged(t)
   }
+}
+
+// Chats moving into a repository, until their agent says how it went, with the tool call waiting on each while it
+// still is; their queues wait meanwhile.
+const moving = new Map<string, ((said: string | Error) => void) | undefined>()
+// Machines whose agent can move chats, as its hello tells its moves.
+const movers = new Set<string>()
+/** Moves a general chat into a repository, cloning it first when given a URL (see the move_to_repo tool). */
+async function moveTask(task: TaskState, repo: string) {
+  const agent = agentSockets.get(task.machineId)
+  if (tasks.get(task.id) !== task || task.parentId || task.repo !== CHATS_FOLDER)
+    throw new Error(`Only a general chat (one in ${CHATS_FOLDER}) can move into a repository.`)
+  // As a paired computer's view can't clone with Add folder either.
+  if (cloneTarget(repo) && task.relayed)
+    throw new Error("A chat a paired computer prompted can't clone; the user can clone it here, then move by its path.")
+  // The agent's own git, unsandboxed, runs in a repository's config and hooks, which a chat could have written in a
+  // folder it may write to; so only a fresh clone, or a folder the user picked: listed, their default, or their chat's.
+  const home = machines.get(task.machineId)?.home
+  const picked = [
+    ...(settings.added?.[task.machineId] ?? []),
+    settings.folders?.[task.machineId] ?? DEFAULT_FOLDER,
+    ...[...tasks.values()].filter(t => t.machineId === task.machineId && !t.parentId && !t.relayed).map(t => t.repo),
+  ]
+  if (!cloneTarget(repo) && !picked.some(f => folderKey(f, home) === folderKey(repo, home)))
+    throw new Error(
+      `${repo} isn't a folder the user opened in machinefish; give its clone URL, or ask them to open it.`,
+    )
+  if (!agent || moving.has(task.id)) throw new Error('Already moving, or this machine is offline.')
+  if (!movers.has(task.machineId)) throw new Error("This machine's machinefish can't move chats yet; update it first.")
+  json(agent, { t: 'task.move', task: taskOnly(task), repo, parent: cloneParent(settings.folders?.[task.machineId]) })
+  const said = await new Promise<string | Error>(resolve => moving.set(task.id, resolve))
+  if (said instanceof Error) throw said
+  return said
+}
+/** Records where a chat's move left its worktree, then lets its queue go, the chat's continuation first. */
+function moved(task: TaskState, { repo, error }: Omit<Moved, 'id'>) {
+  const done = moving.get(task.id)
+  moving.delete(task.id)
+  const home = machines.get(task.machineId)?.home
+  const branch = `machinefish/${task.id}`
+  let said: string | Error
+  // The agent says where the worktree is either way, so the chat follows it even if the move stopped halfway.
+  if (!repo || folderKey(repo, home) === folderKey(task.repo, home))
+    said = new Error(error || "Couldn't move this chat.")
+  else {
+    task.repo = repo
+    addFolder(task.machineId, repo)
+    addEvent(task, { type: 'note', text: `Moved to ${repo}, on ${branch}`, uuid: crypto.randomUUID() })
+    // Named, not by its path, which agents took to mean its own checkout.
+    const where = `Your working directory is now a git worktree of the ${path.basename(repo)} repository, on branch ${branch}: work and commit only there.`
+    said = error
+      ? new Error(`Moved to ${repo}, on ${branch}, but: ${error}`)
+      : `Moved. ${where} Git can't write it until your next turn, so end this one now in a line: machinefish resumes this conversation there at once.`
+    // Next in its queue, as the run that moved has its sandbox set up for the repository it left.
+    if (!error)
+      task.queue = [
+        { id: crypto.randomUUID().slice(0, 8), prompt: `This chat moved. ${where} Carry on with the task.` },
+        ...(task.queue ?? []),
+      ]
+  }
+  if (!sendQueued(task)) taskChanged(task)
+  done?.(said)
 }
 
 // Pending handshakes, and machine pairs ("from>to") the user always allows.
@@ -760,6 +836,7 @@ const hub: Hub = {
   stop: stopTask,
   // A terminal has no chat to show its closed agents in, so they go.
   close: t => closeTask(t, tasks.has(t.parentId ?? '')),
+  move: moveTask,
   permit,
   budget: (p: Provider) => {
     const limit = settings.budgets?.[p]
@@ -889,6 +966,19 @@ agents.on('connection', ws => {
       const own = [...tasks.values()].filter(t => t.machineId === machine?.id)
       for (const task of own)
         if (task.status === 'running' && !msg.running.includes(task.id)) runEnded(task, false, true)
+      // Then where moves went meanwhile; one the agent doesn't know (it restarted) leaves the chat where it was.
+      const moves = new Map((msg.moves ?? []).map(m => [m.id, m]))
+      if (msg.moves) movers.add(machine.id)
+      else movers.delete(machine.id)
+      for (const task of own) {
+        const m = moves.get(task.id)
+        // One underway that a restarted hub didn't know of holds the queue too.
+        if (m?.moving) moving.set(task.id, moving.get(task.id))
+        else if (m || moving.has(task.id))
+          moved(task, { repo: m && fits(m.repo, MAX_PATH) ? m.repo : undefined, error: String(m?.error ?? '') })
+      }
+      // Once applied, or for a chat that's gone, so the agent stops telling them.
+      for (const m of moves.values()) if (!m.moving) json(ws, { t: 'task.moved', id: m.id })
       // Only then their queues, whose new runs the agent couldn't have named as running.
       for (const task of own) if (!task.closed) sendQueued(task)
       ack(Object.fromEntries(own.map(t => [t.id, t.seq ?? 0])), true)
@@ -913,6 +1003,12 @@ agents.on('connection', ws => {
       console.log(text)
       if (!task.parentId) broadcast({ t: 'notice', text })
       return
+    } else if (msg.t === 'task.moved') {
+      const task = tasks.get(msg.id)
+      if (!machine) return
+      if (task?.machineId === machine.id)
+        moved(task, { repo: fits(msg.repo, MAX_PATH) ? msg.repo : undefined, error: String(msg.error ?? '') })
+      return json(ws, { t: 'task.moved', id: msg.id })
     } else if (msg.t === 'folder') {
       const asked = folderRequests.get(msg.id)
       if (!asked || asked.machineId !== machine?.id) return
@@ -1043,6 +1139,12 @@ agents.on('connection', ws => {
     if (agentSockets.get(machine.id) === ws) {
       agentSockets.delete(machine.id)
       dropTerminals(machine.id)
+      // Still moving: the agent tells how it went once it's back.
+      for (const [id, done] of moving)
+        if (tasks.get(id)?.machineId === machine.id) {
+          done?.(new Error("Its machine went offline; the chat follows the move when it's back."))
+          moving.set(id, undefined)
+        }
     }
     seen[machine.id] = Date.now()
     saveSeen()
@@ -1233,7 +1335,12 @@ clients.on('connection', ws => {
       } else if (msg.t === 'task.stop') stopTask(task)
       else if (msg.t === 'task.send') {
         if (peer !== undefined) task.relayed = true
-        sendPrompt(task, msg.prompt, images(msg.images))
+        // Its worktree is being replaced, so the message waits for the move, as one sent while running would; the
+        // queue keeps only text.
+        if (!sendPrompt(task, msg.prompt, images(msg.images)) && moving.has(task.id) && typeof msg.prompt === 'string')
+          if (msg.images?.length) json(ws, { t: 'notice', text: 'This chat is moving; attach files once it has moved' })
+          else if (!enqueue(task, msg.prompt)) json(ws, { t: 'notice', text: QUEUE_FULL })
+          else taskChanged(task)
       } else if (task.status !== 'running') json(agent, { t: 'task.pr', task: taskFor(taskOnly(task)) })
     } else if (msg.t === 'task.queue' || msg.t === 'task.unqueue') {
       const task = tasks.get(msg.id)
@@ -1241,12 +1348,8 @@ clients.on('connection', ws => {
       if (msg.t === 'task.unqueue') task.queue = task.queue?.filter(q => q.id !== msg.item)
       else if (typeof msg.prompt !== 'string' || !msg.prompt.trim()) return
       else {
-        const queue = task.queue ?? []
-        const size = queue.reduce((n, q) => n + q.prompt.length, msg.prompt.length)
-        if (queue.length >= MAX_QUEUED || size > MAX_QUEUE_TEXT)
-          return json(ws, { t: 'notice', text: 'The queue is full; wait for it to go out or remove some' })
+        if (!enqueue(task, msg.prompt)) return json(ws, { t: 'notice', text: QUEUE_FULL })
         if (peer !== undefined) task.relayed = true
-        task.queue = [...queue, { id: crypto.randomUUID().slice(0, 8), prompt: msg.prompt }]
         // Its run may have ended as this was sent, or its queue be waiting for its machine or budget.
         if (sendQueued(task)) return
       }

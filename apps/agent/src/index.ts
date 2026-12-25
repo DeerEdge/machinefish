@@ -38,6 +38,7 @@ import {
   MCP_NAME,
   type McpChange,
   type McpServer,
+  type Moved,
   type OS,
   PLUGIN_ID,
   PROVIDERS,
@@ -282,6 +283,13 @@ const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i
 let hub: WebSocket | undefined
 // Tasks outlive a hub connection, so they report through whichever socket is current.
 const send = (msg: AgentMessage) => hub?.readyState === WebSocket.OPEN && hub.send(JSON.stringify(msg))
+// Moves underway, then how each went until the hub acknowledges it: each hello tells them, so a hub that was away
+// doesn't lose track of a chat's worktree.
+const moves = new Map<string, Moved>()
+function moveEnded(moved: Moved) {
+  moves.set(moved.id, moved)
+  send({ t: 'task.moved', ...moved })
+}
 const reportUsage = () =>
   readUsage().then(
     usage => send({ t: 'usage', usage }),
@@ -843,6 +851,34 @@ async function claudeArgs(task: Task, token?: string) {
   return [...modelArgs(task), ...(await roleArgs(task, MCP_URL, gitDir, token, access(task)))]
 }
 
+/** The branch a repository has checked out, or its commit if HEAD is detached; fails if it has no commit. */
+const head = (repo: string) =>
+  run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], repo).catch(() => run('git', ['rev-parse', 'HEAD'], repo))
+
+/** Makes a folder a repository if it isn't one, and commits the files already there, so a worktree can branch from
+ * it (by machinefish if no one is configured); `name` is how the user knows the folder. */
+async function firstCommit(repo: string, name: string) {
+  const repository = await run('git', ['rev-parse', '--git-dir'], repo).then(
+    () => true,
+    // Any other failure (such as a repository owned by someone else) is git's to report below.
+    e => !/not a git repository/.test(errorText(e)),
+  )
+  if (!repository) {
+    // Every folder under a home that's a repository would seem to be in it.
+    if ((await realpath(repo)) === (await realpath(os.homedir())))
+      throw new Error("Pick a folder in your home folder; machinefish won't make it a git repository")
+    await gitWrite(['init'], repo)
+  }
+  // A folder this big is likely not a project (a home or downloads folder), so it's left for the user to set up.
+  const files = (await run('git', ['ls-files', '--others', '--exclude-standard'], repo)).split('\n').length
+  if (files > MAX_FIRST_COMMIT)
+    throw new Error(`${name} has over ${MAX_FIRST_COMMIT} files; make it a git repository yourself first`)
+  const named = await run('git', ['config', 'user.email'], repo).catch(() => '')
+  const author = named ? [] : ['-c', 'user.name=machinefish', '-c', 'user.email=machinefish@localhost']
+  await gitWrite(['add', '-A'], repo)
+  await gitWrite([...author, 'commit', '--allow-empty', '-m', 'Initial commit'], repo)
+}
+
 async function runTask(task: Task, token?: string) {
   const dir = path.join(WORKTREES, task.id)
   try {
@@ -868,31 +904,9 @@ async function runTask(task: Task, token?: string) {
       // An imported session's folder is the user's own, which isn't made a repository or committed to unasked.
       if (task.session && task.repo !== CHATS_FOLDER)
         throw new Error(`${task.repo} has no git commits, so this session can't go on in a worktree`)
-      const repository = await run('git', ['rev-parse', '--git-dir'], repo).then(
-        () => true,
-        // Any other failure (such as a repository owned by someone else) is git's to report below.
-        e => !/not a git repository/.test(errorText(e)),
-      )
-      if (!repository) {
-        // Every folder under a home that's a repository would seem to be in it.
-        if ((await realpath(repo)) === (await realpath(os.homedir())))
-          throw new Error("Pick a folder in your home folder; machinefish won't make it a git repository")
-        await gitWrite(['init'], repo)
-      }
-      // A folder this big is likely not a project (a home or downloads folder), so it's left for the user to set up.
-      const files = (await run('git', ['ls-files', '--others', '--exclude-standard'], repo)).split('\n').length
-      if (files > MAX_FIRST_COMMIT)
-        throw new Error(`${task.repo} has over ${MAX_FIRST_COMMIT} files; make it a git repository yourself first`)
-      const named = await run('git', ['config', 'user.email'], repo).catch(() => '')
-      const author = named ? [] : ['-c', 'user.name=machinefish', '-c', 'user.email=machinefish@localhost']
-      await gitWrite(['add', '-A'], repo)
-      await gitWrite([...author, 'commit', '--allow-empty', '-m', 'Initial commit'], repo)
+      await firstCommit(repo, task.repo)
     }
-    const base =
-      task.ref ??
-      (await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], repo).catch(() =>
-        run('git', ['rev-parse', 'HEAD'], repo),
-      ))
+    const base = task.ref ?? (await head(repo))
     // --end-of-options: a ref is data, never a flag.
     const start = task.ref ? ['--end-of-options', dir, task.ref] : [dir]
     await gitWrite(['worktree', 'add', '-b', `machinefish/${task.id}`, ...start], repo)
@@ -955,12 +969,13 @@ async function continueTask(task: Task, prompt: string, token?: string, attached
 }
 
 const CLONE_TIMEOUT = 10 * 60_000
-/** Clones a repository into a new folder in `parent`, sending git's progress as it goes. */
-function cloneRepo(id: number, typed: string, parent: string) {
+/** Clones a repository into a new folder in `parent`, handing on git's progress as it goes; resolves to that folder
+ * (home as `~`). */
+function cloneRepo(typed: string, parent: string, progress: (line: string) => void) {
   const target = cloneTarget(String(typed))
   const dir = expandHome(String(parent))
-  if (!target) return send({ t: 'repo.clone', id, error: 'Not a repository URL git can clone' })
-  if (!path.isAbsolute(dir)) return send({ t: 'repo.clone', id, error: 'The folder must start with ~ or /' })
+  if (!target) return Promise.reject(new Error('Not a repository URL git can clone'))
+  if (!path.isAbsolute(dir)) return Promise.reject(new Error('The folder must start with ~ or /'))
   const dest = path.join(dir, target.name)
   // `--`: neither can be taken as an option. No prompts: nobody can answer them, so a sign-in or host key git needs
   // fails instead; detached, so ssh has no terminal to ask on either.
@@ -990,17 +1005,82 @@ function cloneRepo(id: number, typed: string, parent: string) {
     tail = (tail + chunk).slice(-4096)
     if (Date.now() - sent < 500) return
     sent = Date.now()
-    send({ t: 'repo.clone', id, progress: last() })
+    progress(last())
   })
   git.on('error', e => (tail = e.message)) // git missing; 'close' still follows
-  git.on('close', code => {
-    clearTimeout(timer)
-    if (code === 0) return send({ t: 'repo.clone', id, path: shown(dest) })
-    const error = timedOut
-      ? `Stopped after ${CLONE_TIMEOUT / 60_000} minutes; remove ${shown(dest)} to try again`
-      : last()
-    send({ t: 'repo.clone', id, error: error || 'git failed' })
-  })
+  return new Promise<string>((resolve, reject) =>
+    git.on('close', code => {
+      clearTimeout(timer)
+      if (code === 0) return resolve(shown(dest))
+      const error = timedOut
+        ? `Stopped after ${CLONE_TIMEOUT / 60_000} minutes; remove ${shown(dest)} to try again`
+        : last()
+      reject(new Error(error || 'git failed'))
+    }),
+  )
+}
+
+/** Moves a chat's worktree into the repository at `typed`, or one it clones there, and returns that repository (home
+ * as `~`). What the chat left uncommitted is committed to its branch first, and it doesn't move while files git
+ * ignores remain, which no branch keeps. The new worktree is at the same path, on a branch of the same name from the
+ * repository's HEAD, so the chat's CLI session resumes there; the old one waits aside until the new one is set up, and
+ * comes back if it can't be, and its branch stays in the old repository unless it holds nothing new. */
+async function moveTask(task: Task, typed: string, parent: string) {
+  if (!TASK_ID.test(task.id)) throw new Error('not a task id')
+  const dir = path.join(WORKTREES, task.id)
+  const aside = `${dir}.moving`
+  const old = expandHome(task.repo)
+  const branch = `machinefish/${task.id}`
+  // The chat's worktree first, so nothing is cloned or committed elsewhere for a move that can't happen.
+  await commitAll(dir, task.prompt)
+  const ignored = await run('git', ['status', '--porcelain', '--ignored'], dir)
+  if (ignored)
+    throw new Error(
+      `Your worktree has files git doesn't keep; delete them or move them out, then move again:\n${ignored}`,
+    )
+  const found = expandHome(cloneTarget(typed) ? await cloneRepo(typed, parent, () => {}) : typed)
+  if (!path.isAbsolute(found)) throw new Error('The repository must be a URL, or a path that starts with ~ or /')
+  if (!existsSync(found)) throw new Error(`There's no folder ${typed} on this machine`)
+  // Git finds a repository in any folder above, which the user didn't pick: checked before anything is committed.
+  const within = await run('git', ['rev-parse', '--show-toplevel'], found).catch(() => '')
+  if (within && within !== (await realpath(found)))
+    throw new Error(`${typed} is inside the repository ${shown(within)}; give that instead`)
+  // A worktree branches from a commit, so a new or empty repository gets a first one, as a chat started there would.
+  if (!(await run('git', ['rev-parse', '--verify', '-q', 'HEAD'], found).catch(() => '')))
+    await firstCommit(found, typed)
+  const top = await run('git', ['rev-parse', '--show-toplevel'], found)
+  const base = await head(top)
+  // Undoing a failed move deletes the branch it made, which mustn't be one that was there already.
+  if (await run('git', ['rev-parse', '--verify', '-q', `refs/heads/${branch}`], top).catch(() => ''))
+    throw new Error(`${shown(top)} already has a branch ${branch}`)
+  const session = await run('git', ['config', sessionKey(task.id)], dir).catch(() => '')
+  await gitWrite(['worktree', 'move', dir, aside], old)
+  let added = false
+  try {
+    await gitWrite(['worktree', 'add', '-b', branch, dir], top)
+    added = true
+    await gitWrite(['config', baseKey(task.id), base], top)
+    if (session) await gitWrite(['config', sessionKey(task.id), session], top)
+  } catch (e) {
+    // Only what this move made, and not forced, so nothing written there since is lost.
+    if (added)
+      await gitWrite(['worktree', 'remove', dir], top)
+        .then(() => gitWrite(['branch', '-d', branch], top))
+        .catch(() => {})
+    await gitWrite(['worktree', 'move', aside, dir], old).catch(back => {
+      throw new Error(
+        `${errorText(e)}\nThe chat's worktree couldn't come back from ${aside} either: ${errorText(back)}`,
+      )
+    })
+    throw e
+  }
+  // Not forced: anything written there since it was committed keeps it, and its branch, where they are; the branch
+  // goes only if it holds nothing new.
+  await gitWrite(['worktree', 'remove', aside], old)
+    .then(() => gitWrite(['branch', '-d', branch], old))
+    .catch(() => {})
+  reportBranches()
+  return shown(top)
 }
 
 // The hub's ids name folders and branches here, so only its own shape passes.
@@ -1565,7 +1645,7 @@ function connect(attempt = 0) {
   ws.on('open', () => {
     attempt = 0
     console.log(`connected to ${HUB_URL} as ${info.id}`)
-    send({ t: 'hello', machine: info, running: [...children.keys()], outbox: unacked() })
+    send({ t: 'hello', machine: info, running: [...children.keys()], outbox: unacked(), moves: [...moves.values()] })
     if (tell) send({ t: 'notice', text: `renamed from ${BASE_NAME}, which another machine already uses` })
     reportAccounts()
     reportMcp()
@@ -1627,8 +1707,30 @@ function connect(attempt = 0) {
         found => send({ t: 'sessions.list', id: msg.id, sessions: found.map(s => ({ ...s, cwd: shown(s.cwd) })) }),
         () => send({ t: 'sessions.list', id: msg.id, sessions: [] }),
       )
-    else if (msg.t === 'repo.clone') cloneRepo(msg.id, msg.url, msg.parent)
-    else if (msg.t === 'image')
+    else if (msg.t === 'repo.clone') {
+      const { id } = msg
+      cloneRepo(msg.url, msg.parent, progress => send({ t: 'repo.clone', id, progress })).then(
+        folder => send({ t: 'repo.clone', id, path: folder }),
+        e => send({ t: 'repo.clone', id, error: e.message }),
+      )
+    } else if (msg.t === 'task.moved') {
+      if (!moves.get(msg.id)?.moving) moves.delete(msg.id)
+    } else if (msg.t === 'task.move') {
+      moves.set(msg.task.id, { id: msg.task.id, moving: true })
+      moveTask(msg.task, msg.repo, msg.parent).then(
+        repo => moveEnded({ id: msg.task.id, repo }),
+        // With where its worktree is now, so the hub follows it even if the move stopped halfway.
+        async e => {
+          const gitDir = await run(
+            'git',
+            ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+            path.join(WORKTREES, msg.task.id),
+          ).catch(() => '')
+          const repo = path.basename(gitDir) === '.git' ? shown(path.dirname(gitDir)) : undefined
+          moveEnded({ id: msg.task.id, repo, error: errorText(e).replace(/^Error: /, '') })
+        },
+      )
+    } else if (msg.t === 'image')
       readImage(msg.task, String(msg.path))
         .catch(() => undefined)
         .then(data => send({ t: 'image', id: msg.id, data }))

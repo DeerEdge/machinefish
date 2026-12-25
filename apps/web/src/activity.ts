@@ -91,7 +91,9 @@ export function describe({ name = '', input = {} }: Content): { name: string; ar
         ? [input.ref ?? 'own branch', input.focus]
         : tool === 'wait'
           ? [Array.isArray(input.ids) ? input.ids.join(', ') : 'all workers']
-          : [input.id, firstLine(input.prompt)]
+          : tool === 'move_to_repo'
+            ? [input.repo]
+            : [input.id, firstLine(input.prompt)]
   return { name: tool, arg: parts.filter(Boolean).join(' · ') }
 }
 

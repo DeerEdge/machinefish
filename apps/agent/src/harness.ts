@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  CHATS_FOLDER,
   type ChatAccess,
   type Cli,
   EFFORTS,
@@ -22,7 +23,10 @@ and completed when it's done`,
   codex: `make a plan with update_plan, before any other work: one step per goal in plain words ("Fix the login \
 redirect", "Test rigorously", "Bump the release"). Then update it as you start each step and as you finish it`,
 }
-const ORCHESTRATOR = (cli: Cli) => `You are a machinefish orchestrator. Plan the work, then delegate independent \
+const ORCHESTRATOR = (
+  cli: Cli,
+  repo: string,
+) => `You are a machinefish orchestrator. Plan the work, then delegate independent \
 parts to worker agents with the machinefish tools: start_worker runs each in parallel in its own git worktree and \
 branch, on this machine or another one, on any model the models tool lists for it (Claude, OpenAI's GPT models on \
 Codex, local or hosted open models): pick by what each is best for and what it costs. Use wait, read and send to \
@@ -35,7 +39,13 @@ several: the user follows your progress there. Before you finish, commit and run
 or delegate what it finds until it passes. End with a summary. In picking models, prefer ones a subscription or \
 the machine pays for (costBasis subscription or local) over metered api ones, skip a subscription with a planLimits \
 window 80% used or more, and choose among the rest by bestFor. An @<model> or @<machine> in the user's message means \
-to run that work on that model or machine.`
+to run that work on that model or machine.${
+  repo === CHATS_FOLDER
+    ? ` This is a general chat, outside any project. When the user asks you to clone a repository or to work in one, \
+never clone it or change files outside your worktree yourself: call move_to_repo with its URL or path first. It clones \
+it and moves this chat into it, and the conversation carries on there.`
+    : ''
+}`
 const WORKER = (commit: string) => `You are a machinefish worker: an orchestrator gave you this task and sees only \
 your final message. Work in your worktree, ${commit}, and end with a short summary of what you did and anything \
 left undone.`
@@ -312,7 +322,7 @@ export async function roleArgs(
     'Bash(git merge:*)',
     // Naming them also turns Claude Code's task list on for models that leave it off.
     ...['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'],
-    ...system(ORCHESTRATOR('claude')),
+    ...system(ORCHESTRATOR('claude', task.repo)),
     '--mcp-config',
     JSON.stringify({ mcpServers: { machinefish } }),
   ]
@@ -479,7 +489,7 @@ export function codexArgs(
     '--',
   ]
   const role = orchestrator
-    ? ORCHESTRATOR('codex')
+    ? ORCHESTRATOR('codex', task.repo)
     : task.role === 'verifier'
       ? VERIFIER
       : `${WORKER('leave your changes uncommitted')} machinefish commits them to your branch when you \

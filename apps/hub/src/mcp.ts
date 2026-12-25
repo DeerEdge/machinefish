@@ -25,6 +25,8 @@ export type Hub = {
   /** Closes a finished task and the agents it started: their worktrees go, and their branches once merged; their
    * chats stay, read-only, until the caller is closed. */
   close: (task: TaskState) => void
+  /** Moves a general chat into a repository, cloning it first when given a URL; resolves to what to tell its agent. */
+  move: (task: TaskState, repo: string) => Promise<string>
   /** Resolves once the user lets `caller` act on another machine; rejects if they don't. */
   permit: (caller: TaskState, machineId: string, action: string) => Promise<void>
   /** A provider's monthly budget and what API keys paid it this month, when it has one. */
@@ -120,6 +122,13 @@ const tools = {
     'prompt',
   ]),
   stop: tool('Stop a running worker.', { id: str }, ['id']),
+  move_to_repo: tool(
+    "Only in a general chat (one in ~/.machinefish/chats): when the user wants you to work on a repository, call this first. It clones the repository (a URL or GitHub's owner/repo) beside this machine's default folder, or takes one already on this machine by its path, and moves this chat there: your worktree, at the same path, becomes the repository's on your branch, and the chat shows under its folder. End your turn right after; this conversation then carries on in the repository by itself.",
+    {
+      repo: { ...str, description: 'A clone URL, owner/repo on GitHub, or the path of a repository on this machine.' },
+    },
+    ['repo'],
+  ),
 }
 
 /** How much of a subscription's plan limits are used, as the machine last read them; a window since reset counts as
@@ -289,6 +298,7 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
     if (!hub.send(t, String(args.prompt))) throw new Error(`Worker ${t.id} is still running or its machine is offline.`)
     return summary(t)
   }
+  if (name === 'move_to_repo') return hub.move(caller, String(args.repo ?? ''))
   if (name === 'stop') {
     hub.stop(child(args.id))
     return 'Stopping.'

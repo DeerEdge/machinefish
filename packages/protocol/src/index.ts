@@ -342,6 +342,8 @@ export function folderKey(repo: string, home?: string) {
   const p = repo.slice(0, end)
   return home && (p === home || p.startsWith(`${home}/`)) ? `~${p.slice(home.length)}` : p
 }
+/** Where a machine clones repositories: beside its default folder, which is a repository of its own. */
+export const cloneParent = (folder = DEFAULT_FOLDER) => folder.replace(/\/[^/]*\/?$/, '') || '/'
 
 /** A folder on a machine as its agent found it: the resolved path (home as `~`), the names of the folders in it (not
  * hidden ones, capped) and whether it is inside a git work tree; `empty`: that repository has no commit yet (a task
@@ -398,15 +400,20 @@ export type TaskReport =
   | { t: 'task.exit'; id: string; ok: boolean; seq?: number }
 
 /** Agent → hub. */
+/** How a chat's move went, or `moving` while it still is (see the move_to_repo tool). */
+export type Moved = { id: string; repo?: string; error?: string; moving?: true }
+
 export type AgentMessage =
   /** `outbox`: the reports the hub hasn't acknowledged, which it handles first; `running`: ids of the tasks this agent
    * is still running, so the hub can fail the ones that then still run there, which the agent lost. */
-  | { t: 'hello'; machine: MachineInfo; running: string[]; outbox: TaskReport[] }
+  | { t: 'hello'; machine: MachineInfo; running: string[]; outbox: TaskReport[]; moves?: Moved[] }
   | ({ t: 'stats' } & Stats)
   | { t: 'term.exit'; stream: number }
   | TaskReport
   /** `kept`: its branch stayed because it isn't merged yet (or cleaning up failed, with `error`). */
   | { t: 'task.closed'; id: string; kept: boolean; error?: string }
+  /** How `task.move` went: the repository the chat's worktree is in now (home as `~`), moved or not, and any error. */
+  | { t: 'task.moved'; id: string; repo?: string; error?: string }
   /** The machine's task branches, on connecting and after anything that may change them. */
   | { t: 'branches'; branches: Branch[] }
   /** How merging or deleting a branch went, for the user. */
@@ -465,6 +472,10 @@ export type HubMessage =
   /** Removes its worktree, and its branch once merged into the repo's HEAD or its parent's branch; `discard`: the
    * worktree's changes and the branch go, merged or not. */
   | { t: 'task.close'; task: Task; discard?: true }
+  /** Moves a chat's worktree into the repository at `repo`, or one it clones (see cloneTarget) into `parent`. */
+  | { t: 'task.move'; task: Task; repo: string; parent: string }
+  /** Acknowledges a move's result, which the agent otherwise sends again with its next hello. */
+  | { t: 'task.moved'; id: string }
   /** Merges a branch into the branch its repository has checked out, committing its worktree's changes (as `prompt`)
    * first; never forced, and not over uncommitted changes there. */
   | { t: 'branch.merge'; repo: string; id: string; prompt?: string }
