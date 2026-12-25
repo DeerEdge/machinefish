@@ -80,6 +80,22 @@ ipcMain.handle('dictate', () => {
   Menu.sendActionToFirstResponder('startDictation:')
   return dictationOn()
 })
+// An idle or lid-closed Mac sleeps, which stops its chats and cluster; `pmset disablesleep` prevents both, but only an
+// administrator may set it, so macOS asks for the password. The UI shows what `pmset` reports, not what was asked.
+const sleepDisabled = () =>
+  new Promise<boolean>(done => execFile('pmset', ['-g'], (e, out) => done(!e && /SleepDisabled\s+1/.test(out))))
+ipcMain.handle('awake', sleepDisabled)
+ipcMain.handle(
+  'awake.set',
+  (_e, on: unknown) =>
+    new Promise<boolean>((done, fail) =>
+      execFile(
+        'osascript',
+        ['-e', `do shell script "pmset -a disablesleep ${on === true ? 1 : 0}" with administrator privileges`],
+        e => (e ? fail(e) : sleepDisabled().then(done)),
+      ),
+    ),
+)
 ipcMain.handle('version', () => app.getVersion())
 // A notification's click brings the app to the front, as the chat it names opens.
 ipcMain.handle('focus', e => {
