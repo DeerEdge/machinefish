@@ -20,6 +20,18 @@ export const SUBAGENTS = new Set(['Task', 'Agent'])
 export const contentOf = (e: TaskEvent) =>
   ((e.message as { content?: Content[] } | undefined)?.content ?? []) as Content[]
 export const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+/** The agents it started, and theirs: `id` is a task's, or a terminal session's key. */
+const descendants = (id: string, all: TaskState[]): TaskState[] =>
+  all.filter(c => c.parentId === id).flatMap(c => [c, ...descendants(c.id, all)])
+/** For one with agents under it: how many of them run ("3 running", '' for none), and what they and it cost at API
+ * prices ("$1.24"). */
+export function rollup(id: string, all: TaskState[]) {
+  const tree = descendants(id, all)
+  if (!tree.length) return
+  const running = tree.filter(c => c.status === 'running').length
+  const cost = [...tree, ...all.filter(t => t.id === id)].reduce((sum, t) => sum + (t.spend?.cost ?? 0), 0)
+  return { running: running ? `${running} running` : '', cost: `$${cost.toFixed(2)}` }
+}
 export const firstLine = (v: unknown) => String(v ?? '').split('\n')[0]
 /** A chat's prompt, after its title (the model, for a chat comparing models) if it has one. */
 export const titleOf = (t: Task) => t.name || (t.title ? `${t.title} · ${t.prompt}` : t.prompt)

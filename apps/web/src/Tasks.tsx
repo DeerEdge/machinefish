@@ -1,8 +1,8 @@
 import type { Cli, Goal, MachineState, Task, TaskState } from '@machinefish/protocol'
 import { Circle, CircleCheck, CircleDot, GitBranch } from 'lucide-react'
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { AgentLogo } from './AgentLogo'
-import { firstLine, now } from './activity'
+import { firstLine, now, rollup } from './activity'
 import { hub } from './hub'
 import { continueSession, Dot, isChat } from './Sidebar'
 import s from './Tasks.module.css'
@@ -49,6 +49,7 @@ type Orchestrator = {
   open: () => void
   /** The agents a task chat or terminal started. */
   workers: TaskState[]
+  tree?: ReturnType<typeof rollup>
   /** Whether it's outside any project, as the sidebar's Chats groups have it. */
   chat: boolean
   /** A task chat removed from the sidebar. */
@@ -103,6 +104,7 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession, onStart, chats }
           last: t.at,
           open: () => onOpenSession(m.id, t.key),
           workers: tasks.filter(w => w.parentId === t.key),
+          tree: rollup(t.key, tasks),
           chat: isChat(t.cwd, m.home),
         })),
       ),
@@ -134,10 +136,12 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession, onStart, chats }
       last: Math.max(...workers.map(w => w.last ?? 0)),
       open: () => onOpen(workers[0].id),
       workers,
+      tree: rollup(key, tasks),
       chat: false,
     })),
     ...tasks
-      .filter(t => t.role === 'orchestrator')
+      // A sub-orchestrator shows under its parent.
+      .filter(t => t.role === 'orchestrator' && !t.parentId)
       .map(t => ({
         key: t.id,
         title: t.name || firstLine(t.prompt),
@@ -149,6 +153,7 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession, onStart, chats }
         last: t.last ?? 0,
         open: () => onOpen(t.id),
         workers: tasks.filter(w => w.parentId === t.id),
+        tree: rollup(t.id, tasks),
         chat: isChat(t.repo, machines.find(m => m.id === t.machineId)?.home),
         hidden: t.hidden,
       })),
@@ -189,6 +194,7 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession, onStart, chats }
             <Dot status={o.status} at={o.last} />
             <AgentLogo agent={o.cli} />
             <span className={s.title}>{o.title}</span>
+            {o.tree && <span className={s.meta}>{[o.tree.running, o.tree.cost].filter(Boolean).join(' · ')}</span>}
             <span className={s.meta}>{o.machine}</span>
             <span className={s.meta}>{o.goals.length ? progress(o.goals) : 'no goal list'}</span>
           </button>
@@ -201,15 +207,7 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession, onStart, chats }
             </div>
           )}
           {o.goals.length > 0 && <GoalList goals={o.goals} />}
-          {o.workers.map(w => (
-            <button type="button" key={w.id} className={`${s.row} ${s.worker}`} onClick={() => onOpen(w.id)}>
-              <Dot status={w.status} at={w.last} />
-              <AgentLogo agent={w.cli ?? 'claude'} />
-              <span className={s.title}>{firstLine(w.prompt)}</span>
-              <span className={`${s.meta} ${s.clip}`}>{w.status === 'running' ? now(w, tasks) : w.role}</span>
-              {w.machineId !== o.machine && <span className={s.meta}>@{w.machineId}</span>}
-            </button>
-          ))}
+          <Workers workers={o.workers} tasks={tasks} machine={o.machine} onOpen={onOpen} />
         </section>
       ))}
       {kept.length > 0 && (
@@ -229,4 +227,32 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession, onStart, chats }
       )}
     </div>
   )
+}
+
+type WorkersProps = Pick<Props, 'tasks' | 'onOpen'> & { workers: TaskState[]; machine: string }
+
+/** An orchestrator's agents, with each sub-orchestrator's indented under it. */
+function Workers({ workers, tasks, machine, onOpen }: WorkersProps) {
+  return workers.map(w => {
+    const tree = rollup(w.id, tasks)
+    const under = tasks.filter(c => c.parentId === w.id)
+    return (
+      <Fragment key={w.id}>
+        <button type="button" className={`${s.row} ${s.worker}`} onClick={() => onOpen(w.id)}>
+          <Dot status={w.status} at={w.last} />
+          <AgentLogo agent={w.cli ?? 'claude'} />
+          <span className={s.title}>{firstLine(w.prompt)}</span>
+          <span className={`${s.meta} ${s.clip}`}>
+            {[w.status === 'running' ? now(w, tasks) : w.role, tree?.running, tree?.cost].filter(Boolean).join(' · ')}
+          </span>
+          {w.machineId !== machine && <span className={s.meta}>@{w.machineId}</span>}
+        </button>
+        {under.length > 0 && (
+          <div className={s.nested}>
+            <Workers workers={under} tasks={tasks} machine={w.machineId} onOpen={onOpen} />
+          </div>
+        )}
+      </Fragment>
+    )
+  })
 }
