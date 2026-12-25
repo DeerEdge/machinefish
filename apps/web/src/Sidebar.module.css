@@ -88,7 +88,21 @@ a.row:hover,
   flex: 1;
   min-width: 0;
   padding-left: var(--space-4);
+  color: inherit;
+  background: none;
   font-weight: 500;
+  text-align: left;
+}
+
+.fold {
+  flex: none;
+  padding: var(--space-1);
+  background: none;
+  color: var(--muted);
+}
+
+.fold:hover {
+  color: var(--text);
 }
 
 .session {
