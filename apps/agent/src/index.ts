@@ -359,6 +359,22 @@ async function netRates() {
   return rates
 }
 
+// macOS counts cached files and reclaimable pages as used in `freemem`, so a Mac always looked nearly full; count what
+// Activity Monitor calls Memory Used instead: app memory, wired and compressed.
+async function memUsed() {
+  if (process.platform !== 'darwin') return os.totalmem() - os.freemem()
+  const out = await run('vm_stat', [])
+  const pages = (name: string) => Number(new RegExp(`${name}:\\s+(\\d+)`).exec(out)?.[1] ?? 0)
+  const page = Number(/page size of (\d+)/.exec(out)?.[1] ?? 4096)
+  return (
+    (pages('Anonymous pages') -
+      pages('Pages purgeable') +
+      pages('Pages wired down') +
+      pages('Pages occupied by compressor')) *
+    page
+  )
+}
+
 // /proc counts CPU time in USER_HZ ticks (100 on every mainstream architecture) and memory in pages.
 const USER_HZ = 100
 const PAGE = process.platform === 'linux' ? Number(execFileSync('getconf', ['PAGESIZE'], { encoding: 'utf8' })) : 0
@@ -425,7 +441,7 @@ async function topProcs() {
 // Each sample finishes before the next is scheduled, so a slow one delays the next rather than overlapping it.
 let procs: Proc[] = []
 async function sample(n: number) {
-  const [net, top] = await Promise.all([
+  const [net, top, memory] = await Promise.all([
     netRates().catch(e => {
       console.error('network stats:', e)
       return { netRx: 0, netTx: 0 }
@@ -436,10 +452,10 @@ async function sample(n: number) {
           console.error('process list:', e)
           return procs
         }),
+    memUsed().catch(() => os.totalmem() - os.freemem()),
   ])
   procs = top
-  const memUsed = os.totalmem() - os.freemem()
-  send({ t: 'stats', ...cpuLoad(), memUsed, load: os.loadavg(), uptime: os.uptime(), ...net, procs })
+  send({ t: 'stats', ...cpuLoad(), memUsed: memory, load: os.loadavg(), uptime: os.uptime(), ...net, procs })
   setTimeout(() => sample(n + 1), STATS_MS)
 }
 

@@ -79,7 +79,7 @@ const tool = (description: string, properties: Args = {}, required: string[] = [
 })
 const tools = {
   machines: tool(
-    "List the machines on this hub with their load and the agents running on each, other chats' too (yours: true are this chat's), and busy terminal sessions, to place work where there's room.",
+    "List the machines on this hub with their load and the agents running on each, other chats' too (yours: true are this chat's), their latest open chats that aren't running, and busy terminal sessions, to place work where there's room. Chats other computers' hubs started aren't included.",
   ),
   models: tool(
     "The models each online machine can run now, to pick a worker's: what each is best for, what it takes in, how it's paid for there (subscription, api or local), how much of its subscription's plan limits are used (where the machine knows) or of its provider's monthly budget is left in USD (where it's paid by API key and has one), its price in USD per million input and output tokens (null: unknown or free) and the efforts it takes, then the models each local server has. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
@@ -232,6 +232,11 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
           task: t.prompt.split('\n')[0].slice(0, 120),
           yours: root(t) === root(caller),
         })),
+      // Asked what a machine is working on, an orchestrator otherwise can't tell an idle chat from none.
+      idleChats: [...hub.tasks.values()]
+        .filter(t => t.machineId === m.id && !t.parentId && !t.closed && t.status !== 'running')
+        .slice(-5)
+        .map(t => ({ id: t.id, task: t.prompt.split('\n')[0].slice(0, 120), status: t.status })),
       busyTerminals: (m.online ? (m.sessions ?? []) : [])
         .filter(s => s.status === 'busy')
         .map(s => ({ name: s.name, cli: s.cli, subagents: s.workers.filter(w => w.status === 'running').length })),
