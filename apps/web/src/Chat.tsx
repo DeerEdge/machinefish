@@ -761,6 +761,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
       reader.readAsDataURL(file)
     }
   }
+  const queue = onSend ? [] : (task.queue ?? [])
   const send = (typed = text) => {
     const [, name = '', arg = ''] = /^\/(\w+)\s*(.*)$/s.exec(typed.trim()) ?? []
     const said = onSend ? undefined : perform(name, arg.trim())
@@ -771,12 +772,26 @@ function Composer({ task, focus, onSend }: ComposerProps) {
     }
     const prompt = name === 'verify' && orchestrator ? VERIFY : typed
     const sent = images.map(({ name, data }) => ({ name, data }))
-    if (running || (!prompt.trim() && !sent.length)) return
-    if (!(onSend ? onSend(prompt, sent) : hub.send({ t: 'task.send', id: task.id, prompt, images: sent }))) return
+    if (!prompt.trim() && !sent.length) return
+    // Behind any still waiting, so they go in order. They wait on the hub as text, so files go once they're out.
+    const queueing = running || queue.length > 0
+    if (queueing && sent.length) return setNote('Attach files once the queue is out')
+    const ok = onSend
+      ? onSend(prompt, sent)
+      : hub.send(
+          queueing ? { t: 'task.queue', id: task.id, prompt } : { t: 'task.send', id: task.id, prompt, images: sent },
+        )
+    if (!ok) return
     mic.cancel()
     setText('')
     setImages([])
     setNote('')
+  }
+  // Back into the box, before what's typed there, to send again once edited.
+  const edit = (q: { id: string; prompt: string }) => {
+    hub.send({ t: 'task.unqueue', id: task.id, item: q.id })
+    setText(t => (t ? `${q.prompt}\n${t}` : q.prompt))
+    field.current?.focus()
   }
   return (
     <form
@@ -800,6 +815,46 @@ function Composer({ task, focus, onSend }: ComposerProps) {
         else send()
       }}
     >
+      {queue.length > 0 && (
+        <div className={s.queue}>
+          <p>
+            Queued for when it finishes
+            {running && (
+              <button
+                type="button"
+                className={s.queueButton}
+                title="Stop the agent and send the queued messages"
+                onClick={() => hub.send({ t: 'task.stop', id: task.id })}
+              >
+                Send now
+              </button>
+            )}
+          </p>
+          {queue.map(q => (
+            <div key={q.id} className={s.queued}>
+              <span title={q.prompt}>{q.prompt}</span>
+              <button
+                type="button"
+                className={s.queueButton}
+                aria-label="Edit queued message"
+                title="Edit"
+                onClick={() => edit(q)}
+              >
+                <Pencil />
+              </button>
+              <button
+                type="button"
+                className={s.queueButton}
+                aria-label="Remove queued message"
+                title="Remove"
+                onClick={() => hub.send({ t: 'task.unqueue', id: task.id, item: q.id })}
+              >
+                <X />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       {images.length > 0 && (
         <div className={s.images}>
           {images.map((image, i) => (
@@ -848,7 +903,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
           mic.listening
             ? 'Listening…'
             : running
-              ? 'Working… you can type the next message'
+              ? 'Working… Enter queues the next message'
               : `Ask for changes${onSend ? '' : ', @ to mention, / for commands'}`
         }
         onChange={e => {
@@ -908,7 +963,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
           type="submit"
           className={s.send}
           aria-label={running ? 'Stop' : 'Send'}
-          title={running ? 'Stop the agent' : 'Send (Enter)'}
+          title={running ? `Stop the agent${queue.length ? '; the queued messages go next' : ''}` : 'Send (Enter)'}
           disabled={!running && !text.trim() && !images.length}
         >
           {running ? <Square /> : <ArrowUp />}

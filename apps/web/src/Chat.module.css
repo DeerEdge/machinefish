@@ -654,3 +654,47 @@
   color: var(--muted);
   cursor: default;
 }
+
+/* Messages sent while it runs, waiting on the hub for the run to end. */
+.queue {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.queue p {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0;
+}
+
+.queueButton {
+  padding: var(--space-1) var(--space-2);
+  background: none;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.queueButton:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.queued {
+  display: flex;
+  align-items: center;
+  padding-left: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--hover);
+  color: var(--text);
+}
+
+.queued span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
