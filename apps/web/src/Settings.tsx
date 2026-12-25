@@ -58,6 +58,36 @@ function HistorySlider({ saved = 200 }: { saved?: number }) {
   )
 }
 
+/** Keeps this Mac awake for chats and clusters, lid closed too; macOS asks for the password when it's changed. */
+function KeepAwake() {
+  const [on, setOn] = useState<boolean>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    window.machinefish?.awake?.().then(setOn)
+  }, [])
+  async function change(want: boolean) {
+    setOn(undefined)
+    setError('')
+    await window.machinefish?.setAwake?.(want).then(setOn, async () => {
+      setError('Not changed: the password was declined or it failed')
+      setOn(await window.machinefish?.awake?.())
+    })
+  }
+  return (
+    <>
+      <label className={s.check}>
+        <input type="checkbox" checked={!!on} disabled={on === undefined} onChange={e => change(e.target.checked)} />
+        Keep this computer awake
+      </label>
+      <p className={s.muted}>
+        Stops it sleeping when idle or with the lid closed, so chats and clusters keep running. It asks for your
+        password, and drains the battery if left on.
+      </p>
+      {error && <span className={s.error}>{error}</span>}
+    </>
+  )
+}
+
 /** Retention: how long finished chats are kept, here and (opted in) in Claude Code on every machine; whether restored
  * terminals resume their Claude sessions; notifications; how much of a chat loads at a time; and the folder the start
  * form begins with and what chats may do on each machine. */
@@ -142,6 +172,7 @@ export function Settings({ settings, machines }: { settings: SettingsType; machi
           Notify me when a chat finishes, fails or needs me while machinefish is in the background
         </label>
         <HistorySlider saved={settings.history} />
+        {window.machinefish?.awake && <KeepAwake />}
         {machines.map(m => (
           <Fragment key={m.id}>
             <label>
