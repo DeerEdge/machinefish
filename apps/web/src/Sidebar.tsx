@@ -611,17 +611,13 @@ export function Sidebar({
   // Each machine by the computer whose it is and its id, as two computers' machines may have one name, and a hub
   // renames a machine shared with it that has its own one's. A machine is only ever another computer's as this hub can
   // tell, so a joined hub's ids reach no third computer's machines: a joined hub's own are its, and so is the agent it
-  // shares here, which this hub saw come over its link. One it says another computer shared with it is this computer's
-  // if this computer shares with it and it has this machine's id, else it stays with that hub. An agent too old to have
-  // an id goes by its name.
-  const owner = ({ m, n }: Copy) =>
-    !n
-      ? (m.peer ?? self)
-      : !m.peer
-        ? n.key
-        : n.permission !== 'read' && m.uid && m.uid === own?.uid
-          ? self
-          : `shared-${n.key}`
+  // shares here, which this hub saw come over its link. One it says another computer shared with it is that
+  // computer's if this hub has that machine's id from it, directly or from its own hub, and this computer shares with
+  // the hub saying so; else it stays with that hub. An agent too old to have an id goes by its name.
+  const direct = ({ m, n }: Copy) => (!n ? (m.peer ?? self) : !m.peer ? n.key : undefined)
+  const owners = new Map(list.flatMap(c => (c.m.uid && direct(c) ? [[c.m.uid, direct(c)] as const] : [])))
+  const owner = (c: Copy) =>
+    direct(c) ?? ((c.n?.permission !== 'read' && c.m.uid && owners.get(c.m.uid)) || `shared-${c.n?.key}`)
   const copies = Map.groupBy(list, c => `${owner(c)}/${c.m.uid ?? c.m.id}`)
   // The name its computer's own hub gives it.
   const nameOf = (group: Copy[]) => (group.find(c => !c.m.peer) ?? group[0]).m.id
