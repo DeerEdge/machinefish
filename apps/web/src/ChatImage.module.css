@@ -46,7 +46,12 @@
   background: var(--hover);
 }
 
-.thumb .save {
+.actions {
+  display: inline-flex;
+  gap: var(--space-1);
+}
+
+.thumb .actions {
   position: absolute;
   top: var(--space-2);
   right: var(--space-2);
