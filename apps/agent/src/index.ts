@@ -969,6 +969,17 @@ async function continueTask(task: Task, prompt: string, token?: string, attached
 }
 
 const CLONE_TIMEOUT = 10 * 60_000
+// A clone goes into a `.cloning-` sibling that becomes the folder once it's whole, so one cut short never leaves a
+// folder that blocks the retry. Each is recorded here, and only recorded ones are swept up when the agent starts: git
+// outlives an agent killed mid-clone, and may leave its folder behind.
+const CLONES = path.join(DATA, 'clones')
+const CLONING = /\.cloning-[0-9a-f]+$/
+for (const record of existsSync(CLONES) ? readdirSync(CLONES) : []) {
+  const file = path.join(CLONES, record)
+  const folder = readFileSync(file, 'utf8')
+  if (CLONING.test(folder)) rmSync(folder, { recursive: true, force: true })
+  rmSync(file)
+}
 /** Clones a repository into a new folder in `parent`, handing on git's progress as it goes; resolves to that folder
  * (home as `~`). */
 function cloneRepo(typed: string, parent: string, progress: (line: string) => void) {
@@ -977,9 +988,18 @@ function cloneRepo(typed: string, parent: string, progress: (line: string) => vo
   if (!target) return Promise.reject(new Error('Not a repository URL git can clone'))
   if (!path.isAbsolute(dir)) return Promise.reject(new Error('The folder must start with ~ or /'))
   const dest = path.join(dir, target.name)
+  if (existsSync(dest)) return Promise.reject(new Error(`${shown(dest)} already exists`))
+  const temp = `${dest}.cloning-${randomBytes(4).toString('hex')}`
+  const record = path.join(CLONES, path.basename(temp))
+  mkdirSync(CLONES, { recursive: true, mode: 0o700 })
+  writeFileSync(record, temp)
+  const done = () => {
+    rmSync(record, { force: true })
+    rmSync(temp, { recursive: true, force: true })
+  }
   // `--`: neither can be taken as an option. No prompts: nobody can answer them, so a sign-in or host key git needs
   // fails instead; detached, so ssh has no terminal to ask on either.
-  const git = spawnProcess('git', ['clone', '--progress', '--', target.url, dest], {
+  const git = spawnProcess('git', ['clone', '--progress', '--', target.url, temp], {
     env: {
       ...process.env,
       GIT_TERMINAL_PROMPT: '0',
@@ -1011,10 +1031,17 @@ function cloneRepo(typed: string, parent: string, progress: (line: string) => vo
   return new Promise<string>((resolve, reject) =>
     git.on('close', code => {
       clearTimeout(timer)
-      if (code === 0) return resolve(shown(dest))
-      const error = timedOut
-        ? `Stopped after ${CLONE_TIMEOUT / 60_000} minutes; remove ${shown(dest)} to try again`
-        : last()
+      if (code === 0 && !existsSync(dest)) {
+        try {
+          renameSync(temp, dest)
+          rmSync(record)
+          return resolve(shown(dest))
+        } catch (e) {
+          tail = (e as Error).message
+        }
+      } else if (code === 0) tail = `${shown(dest)} already exists`
+      done()
+      const error = timedOut ? `Stopped after ${CLONE_TIMEOUT / 60_000} minutes` : last()
       reject(new Error(error || 'git failed'))
     }),
   )
