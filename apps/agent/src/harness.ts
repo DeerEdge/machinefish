@@ -1,5 +1,5 @@
 // What each agent CLI is told and allowed for its role, and how its output reads as Claude's stream-json.
-import { existsSync, globSync, readdirSync, readFileSync, readlinkSync } from 'node:fs'
+import { existsSync, globSync, readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -89,6 +89,8 @@ const secrets = () => [
   '~/.claude/.credentials.json',
   '~/.codex/auth.json',
   '~/.git-credentials',
+  '~/.cargo/credentials',
+  '~/.cargo/credentials.toml',
   ...readdirSync(MACHINEFISH)
     .filter(f => f !== 'worktrees' && f !== 'images')
     .map(f => path.join(MACHINEFISH, f)),
@@ -100,9 +102,22 @@ const STORES = [
   '~/.local/share/pnpm',
   `/tmp/pnpm-store-operation-locks-${os.userInfo().uid}`,
 ]
+/** The stores where they really are. One that is itself a link stays out, as it could lead anywhere, and Codex won't
+ * start with a linked writable folder. */
+const stores = () =>
+  STORES.map(p => p.replace(/^~/, os.homedir()))
+    .filter(p => real(p) === path.join(real(path.dirname(p)), path.basename(p)))
+    .map(real)
 
 // The tools a run's commands use from the home folder, whose install folders they need besides the bin folder.
-const TOOLS = ['node', 'npm', 'npx', 'pnpm', 'git', 'codex']
+const TOOLS = ['node', 'npm', 'npx', 'pnpm', 'git', 'codex', 'claude']
+// Where toolchains install in the home folder. A bin folder on PATH or a tool's install folder is readable only if it
+// really lies in one, so a link into a personal folder can't open it.
+const TOOLCHAINS = [
+  ...['bin', 'opt', 'lib', 'share/claude', 'share/mise', 'share/pnpm', 'share/fnm'].map(d => `.local/${d}`),
+  ...['bin', 'go/bin', 'Library/pnpm', '.codex/packages', '.nvm', '.volta', '.fnm', '.bun', '.deno', '.cargo'],
+  ...['.rustup', '.pyenv', '.rbenv', '.asdf', '.npm-global', '.yarn'],
+]
 // What git reads in the repository's git dir to work in a worktree and commit there, which also has every other
 // worktree's own git data.
 const GIT = ['HEAD', 'config', 'objects', 'refs', 'packed-refs', 'logs', 'info', 'hooks', 'shallow', 'modules', 'lfs']
@@ -123,6 +138,7 @@ function chain(p: string, links: string[] = []): string[] {
   return [...links, p]
 }
 const real = (p: string) => chain(p).pop() as string
+const under = (p: string, dirs: string[]) => dirs.some(d => (p + path.sep).startsWith(d + path.sep))
 /** The folders a sandboxed run, which may be another computer's, can't read but what `readable` lists in them: the
  * home folder and the repository's git dir, so files made after the run starts stay hidden too. */
 const hidden = (commonDir: string) => [os.homedir(), commonDir].map(real)
@@ -132,23 +148,31 @@ const hidden = (commonDir: string) => [os.homedir(), commonDir].map(real)
 function readable(id: string, commonDir: string) {
   const home = os.homedir()
   const bins = (process.env.PATH ?? '').split(path.delimiter).filter(d => d.startsWith(home + path.sep))
+  const roots = hidden(commonDir)
+  const toolchains = TOOLCHAINS.map(d => path.join(roots[0], d))
   const installs = TOOLS.flatMap(tool => {
     const link = bins.map(d => path.join(d, tool)).find(existsSync)
-    const dir = link && path.dirname(real(link))
-    if (!dir || dir === real(path.dirname(link))) return []
-    return [link, path.basename(dir) === 'bin' ? path.dirname(dir) : dir]
+    if (!link) return []
+    const file = real(link)
+    // A tool is a file; a link to a folder would open all of it.
+    if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return []
+    const dir = path.dirname(file)
+    if (dir === real(path.dirname(link))) return []
+    // Never a whole toolchain, which may hold its credentials (~/.cargo): then just its bin folder, or the tool.
+    const up = path.basename(dir) === 'bin' ? path.dirname(dir) : dir
+    return [link, [up, dir].find(d => !toolchains.some(t => under(t, [d]))) ?? file]
   })
-  const roots = hidden(commonDir)
+  const tool = (p: string) => !under(real(p), roots) || under(real(p), toolchains)
   return [
     path.join(MACHINEFISH, 'worktrees', id),
     path.join(MACHINEFISH, 'images', id),
     ...[...GIT, path.join('worktrees', id)].map(f => path.join(commonDir, f)),
-    ...[...STORES, '~/.gitconfig', '~/.config/git'].map(p => p.replace(/^~/, home)),
-    ...bins,
-    ...installs,
+    ...stores(),
+    ...['~/.gitconfig', '~/.config/git'].map(p => p.replace(/^~/, home)),
+    ...[...bins, ...installs].filter(tool),
   ]
     .flatMap(p => chain(p))
-    .filter(p => !roots.some(r => (r + path.sep).startsWith(p + path.sep))) // never a whole hidden folder
+    .filter(p => !roots.some(r => under(r, [p]))) // never a whole hidden folder
 }
 
 /** What a run's commands may not read, as Claude's sandbox settings. The user's own tools run unsandboxed MCP servers
@@ -188,7 +212,7 @@ function settings(
         enabled: true,
         autoAllowBashIfSandboxed: true,
         allowUnsandboxedCommands: false,
-        filesystem: { ...read, allowWrite: STORES, denyWrite },
+        filesystem: { ...read, allowWrite: stores(), denyWrite },
         network: { allowedDomains: ['*'], allowLocalBinding: tools || undefined },
       },
     }),
@@ -353,40 +377,38 @@ export const toml = (v: unknown): string =>
         .join(',')}}`
     : JSON.stringify(v)
 
-/** Globs for all in `dir` but `id`'s entry, made later or not: names that differ from it at some character, end
- * before it or go on past it. Task ids need no escaping. */
-const allBut = (dir: string, id: string) =>
-  [...[...id].map((c, i) => `${dir}/${id.slice(0, i)}[!${c}]*`), `${dir}/${id}?*`]
-    .flatMap(g => [g, `${g}/**`])
-    .concat([...id].slice(1).map((_, i) => `${dir}/${id.slice(0, i + 1)}`))
+/** Globs for all in `dir` but the names `keep`, and all in them, made later or not, walking the names' shared
+ * prefixes: names that differ from all at some character, end on the way to one or go on past one. Codex's `**`
+ * crosses folders, and its classes match `/`, so each class leaves `/` out, after a `-`, which it reads as a range
+ * anywhere else. One glob for a name and another for all in it would be plainer, but too many of those overwhelm the
+ * macOS sandbox. */
+function allBut(dir: string, keep: string[], at = ''): string[] {
+  const next = [...new Set(keep.filter(n => n.length > at.length && n.startsWith(at)).map(n => n[at.length]))]
+  const chars = `${next.includes('-') ? '-' : ''}/${next.filter(c => c !== '-').join('')}`
+  return [`${dir}/${at}[!${chars}]**`]
+    .concat(['', '.', '..', ...keep].includes(at) ? [] : [`${dir}/${at}`]) // `.` and `..` would be `dir` itself
+    .concat(next.flatMap(c => allBut(dir, keep, at + c)))
+}
 
 /** What a Codex run's commands may and may not read. A folder Codex hides can't be looked up on the way to what it
- * shows inside, as commands do, and its globs outweigh what it shows, so what a sandboxed run can't read is listed
- * name by name as of its start: a name made later stays readable, but in the folders of every chat's worktree, chat
- * files and git data, where globs hide all but the run's own. A folder that can't be listed, or has too many names
- * to, is hidden whole but for what's shown inside. */
+ * shows inside, as commands do, and its globs outweigh what it shows, so a sandboxed run's hidden folders are hidden
+ * by globs for all in each folder on the way to what's shown but the names on that way, which also hide names made
+ * after the run starts. What globs can't spell stays hidden. */
 function codexFiles(access: ChatAccess, id: string, commonDir: string) {
   const { denyRead, allowRead } = reads(access, id, commonDir)
   if (!allowRead) return denyRead.map(p => [p, 'deny'])
-  const chats = [
-    path.join(MACHINEFISH, 'worktrees'),
-    path.join(MACHINEFISH, 'images'),
-    path.join(commonDir, 'worktrees'),
-  ].map(real)
-  const others = (dir: string): string[] => {
-    if (allowRead.includes(dir) || chats.includes(dir)) return []
-    if (!allowRead.some(p => p.startsWith(dir + path.sep))) return [dir]
-    try {
-      // Not links: hiding one hides where it leads, which is hidden or shown where it is.
-      const names = readdirSync(dir, { withFileTypes: true }).filter(e => !e.isSymbolicLink())
-      if (names.length <= 100) return names.flatMap(e => others(path.join(dir, e.name)))
-    } catch {} // gone or unreadable
-    return [dir]
+  const shown = allowRead.filter(p => !/[[\]{}*?!^\\]/.test(p))
+  const roots = hidden(commonDir) // the home folder first, which may hold the git dir
+  const ways = new Map(roots.map(root => [root, new Set<string>()]))
+  for (const p of shown) {
+    const root = roots.find(r => under(p, [r]))
+    for (let at = p; root && at !== root; at = path.dirname(at))
+      ways.set(path.dirname(at), (ways.get(path.dirname(at)) ?? new Set()).add(path.basename(at)))
   }
-  return [
-    ...[...secrets(), ...hidden(commonDir).flatMap(others), ...chats.flatMap(d => allBut(d, id))].map(p => [p, 'deny']),
-    ...allowRead.map(p => [p, 'read']),
-  ]
+  // On macOS its globs ignore case, as the disk does.
+  const name = (n: string) => (process.platform === 'darwin' ? n.toLowerCase() : n)
+  const globs = [...ways].flatMap(([dir, names]) => (under(dir, shown) ? [] : allBut(dir, [...names].map(name))))
+  return [...[...secrets(), ...globs].map(p => [p, 'deny']), ...shown.map(p => [p, 'read'])]
 }
 
 // Codex's sandbox as a permission profile, since its workspace-write mode can't hide files; its proxy lets commands
@@ -395,7 +417,7 @@ function codexFiles(access: ChatAccess, id: string, commonDir: string) {
 const codexProfile = (files: string[][], more: string[][] = [], tools = false) =>
   toml({
     extends: ':workspace',
-    filesystem: Object.fromEntries([...files, ...STORES.map(p => [p, 'write']), ...more]),
+    filesystem: Object.fromEntries([...files, ...stores().map(p => [p, 'write']), ...more]),
     network: { enabled: true, domains: { '*': 'allow' }, ...(tools && { allow_local_binding: true }) },
   })
 
