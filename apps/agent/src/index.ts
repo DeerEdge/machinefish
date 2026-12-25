@@ -577,6 +577,21 @@ function deliver(msg: { t: 'task.event'; id: string; event: TaskEvent } | { t: '
     console.error("couldn't keep a task's report:", e)
   }
   send(report)
+  if (msg.t === 'task.exit') sendQueued(msg.id)
+}
+// The chats this agent ran, as the hub last told them, each with its key to the hub's tools.
+const chats = new Map<string, { task: Task; token?: string }>()
+/** With the hub away, sends a chat its next queued message, as the hub would have, so a chat another computer's hub
+ * started here doesn't wait for that computer. Only after a run whose end the hub hasn't acknowledged: once it has,
+ * the queue is its to send or hold. */
+function sendQueued(id: string) {
+  const chat = chats.get(id)
+  const [next, ...rest] = chat?.task.queue ?? []
+  if (!chat || !next || children.has(id) || preparing.has(id) || moves.get(id)?.moving) return
+  if (hub?.readyState === WebSocket.OPEN || readOutbox(id).at(-1)?.t !== 'task.exit') return
+  chat.task.queue = rest
+  report(id, { type: 'prompt', text: next.prompt, key: next.id })
+  continueTask(chat.task, next.prompt, chat.token)
 }
 /** Drops the reports the hub has up to `acked`, and the task's outbox once that's all of them. */
 function trim(id: string, acked: number) {
@@ -1223,6 +1238,7 @@ async function closeTask(
   const dir = path.join(WORKTREES, id)
   const cwd = expandHome(repo)
   shells.get(id)?.pty.kill()
+  chats.delete(id)
   rmSync(outboxFile(id), { force: true })
   if (await stat(dir).catch(() => undefined)) {
     if (!discard) await commitAll(dir, prompt)
@@ -1844,8 +1860,13 @@ function connect(attempt = 0) {
       if (msg.all)
         for (const r of unacked()) if (!Object.hasOwn(msg.seqs, r.id)) rmSync(outboxFile(r.id), { force: true })
       for (const [id, seq] of Object.entries(msg.seqs)) if (TASK_ID.test(id)) trim(id, seq)
+    } else if (msg.t === 'task') {
+      const chat = chats.get(msg.task.id)
+      if (chat) chat.task = msg.task
     } else if (msg.t === 'task.start' || msg.t === 'task.send') {
       const { id } = msg.task
+      // Its queue only as a `task` told it: an older hub tells none, so none is sent for it.
+      chats.set(id, { task: { ...msg.task, queue: chats.get(id)?.task.queue }, token: msg.token })
       early.set(id, [])
       const started =
         msg.t === 'task.start'
@@ -1988,6 +2009,7 @@ function connect(attempt = 0) {
     for (const stream of [...streamShells.keys()]) detach(stream)
     for (const w of watches.values()) w.stop?.()
     watches.clear()
+    for (const id of chats.keys()) sendQueued(id)
     // Exponential backoff with jitter so many agents don't reconnect in lockstep after a hub restart.
     const delay = Math.min(10_000, 1000 * 2 ** attempt) * (0.8 + Math.random() * 0.4)
     setTimeout(() => connect(attempt + 1), delay)
