@@ -5,10 +5,12 @@ import {
   costBasis,
   EFFORTS,
   findModel,
+  type Limit,
   type MachineState,
   type Model,
   PROVIDERS,
   type Provider,
+  type Repo,
   type Role,
   type Task,
   type TaskState,
@@ -90,7 +92,7 @@ const tool = (description: string, properties: Args = {}, required: string[] = [
 })
 const tools = {
   machines: tool(
-    "List the machines on this hub with their load and the agents running on each, other chats' too (yours: true are this chat's), their latest open chats that aren't running, and busy terminal sessions, to place work where there's room. Chats other computers' hubs started aren't included.",
+    "List the machines on this hub with their load and the agents running on each, other chats' too (yours: true are this chat's), their latest open chats that aren't running, busy terminal sessions, free agent slots, whether each has your repository (null: unknown) and its subscriptions' plan limits (the same numbers on machines sharing one, as sharedWith names), then a ranked recommended list of where to start an agent of yours, with why. Chats other computers' hubs started aren't included.",
   ),
   models: tool(
     "The models each online machine can run now, to pick a worker's: what each is best for, what it takes in, how it's paid for there (subscription, api or local), how much of its subscription's plan limits are used (where the machine knows) or of its provider's monthly budget is left in USD (where it's paid by API key and has one), its price in USD per million input and output tokens (null: unknown or free) and the efforts it takes, then the models each local server has. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
@@ -157,15 +159,81 @@ const offered = (caller: TaskState) =>
     name === 'wake' ? caller.loop : caller.role === 'orchestrator' && !caller.peer,
   )
 
-/** How much of a subscription's plan limits are used, as the machine last read them; a window since reset counts as
- * unused. */
-function planLimits(m: Model, machine: MachineState) {
-  if (costBasis(m, machine) !== 'subscription') return
-  return machine.usage?.[m.cli].limits?.map(l => ({
+/** How much of each window of plan limits is used; one since reset counts as unused. */
+const windows = (limits?: Limit[]) =>
+  limits?.map(l => ({
     window: l.window,
     usedPercent: (l.resetsAt ?? Number.POSITIVE_INFINITY) < Date.now() ? 0 : l.usedPercent,
     resetsAt: l.resetsAt && new Date(l.resetsAt).toISOString(),
   }))
+
+/** How much of a subscription's plan limits are used, as the machine last read them. */
+function planLimits(m: Model, machine: MachineState) {
+  if (costBasis(m, machine) !== 'subscription') return
+  return windows(machine.usage?.[m.cli].limits)
+}
+
+/** Each CLI's subscription on `machine`, its limits as the newest reading of any machine signed in to the same account
+ * has them: one plan's quota is shared, however many machines use it. */
+function plans(hub: Pick<Hub, 'machines'>, machine: MachineState) {
+  return (['claude', 'codex'] as const).flatMap(cli => {
+    const { method, plan, email } = machine.accounts?.[cli] ?? {}
+    if (method !== 'subscription') return []
+    const same = [...hub.machines.values()].filter(
+      o => o === machine || (!!email && o.accounts?.[cli]?.method === method && o.accounts[cli].email === email),
+    )
+    const usage = same.map(o => o.usage?.[cli]).toSorted((a, b) => (b?.limitsAt ?? 0) - (a?.limitsAt ?? 0))[0]
+    return [{ cli, plan, limits: windows(usage?.limits), sharedWith: same.filter(o => o !== machine).map(o => o.id) }]
+  })
+}
+
+// A repository is the same on two machines if its origin names the same owner/name or it starts from the same commit.
+const sameRepo = (a: Repo, b: Repo) => (!!a.origin && a.origin === b.origin) || (!!a.root && a.root === b.root)
+
+type Candidate = {
+  id: string
+  online: boolean
+  cpuPercent?: number
+  memUsedPercent: number
+  slots: number
+  freeSlots: number
+  hasRepo: boolean | null
+  plans: ReturnType<typeof plans>
+}
+/** The machines an agent of `caller`'s could start on now, best first, each with a line on why; the orchestrator still
+ * decides. Its own machine first, then room: free slots, its plan's limits, CPU and memory. */
+function recommend(hub: Pick<Hub, 'machines'>, caller: TaskState, list: Candidate[]) {
+  const m = findModel(caller.model) ?? CATALOG.find(m => m.cli === (caller.cli ?? 'claude'))
+  return list
+    .flatMap(c => {
+      const machine = hub.machines.get(c.id)
+      if (!machine || !c.online || !c.freeSlots || c.hasRepo === false || (m && unavailable(m, machine))) return []
+      const own = c.id === caller.machineId
+      const plan = c.plans.find(p => p.cli === m?.cli)
+      const used = plan?.limits?.length ? Math.max(...plan.limits.map(l => l.usedPercent)) : undefined
+      const busy = (c.cpuPercent ?? 0) > 85 || c.memUsedPercent > 90
+      const score =
+        (own ? 3 : 0) +
+        (2 * c.freeSlots) / c.slots +
+        (plan ? ((used ?? 0) >= 80 ? -3 : 2) : m && costBasis(m, machine) === 'local' ? 2 : 0) -
+        (busy ? 2 : 0) -
+        (machine.peer ? 1 : 0) -
+        (c.hasRepo ? 0 : 1)
+      const why = [
+        own ? 'your machine' : 'asks the user first unless always allowed',
+        `${c.freeSlots} of ${c.slots} slots free`,
+        c.hasRepo ? 'has your repository' : 'may not have your repository',
+        plan
+          ? `${plan.cli} plan ${used === undefined ? 'limits unknown' : `${used}% used`}${plan.sharedWith.length ? ` (shared with ${plan.sharedWith.join(', ')})` : ''}`
+          : m && `${m.cli} on ${costBasis(m, machine)}`,
+        busy && 'busy',
+        machine.peer && 'on a paired computer',
+      ]
+      return [{ machine: c.id, score, reason: why.filter(Boolean).join(', ') }]
+    })
+    .toSorted((a, b) => b.score - a.score)
+    .slice(0, 3)
+    .map(({ machine, reason }) => ({ machine, reason }))
 }
 
 /** The monthly budget of `m`'s provider, when an API key pays for `m` on `machine` and the provider has one. */
@@ -290,32 +358,47 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
       throw new Error(`No worker ${id} of yours; wait closes those it returns finished.`)
     return t
   }
-  if (name === 'machines')
-    return [...hub.machines.values()].map(m => ({
-      id: m.id,
-      os: m.os,
-      online: m.online,
-      cores: m.cores,
-      cpuPercent: m.cpu.at(-1),
-      memUsedPercent: Math.round(((m.mem.at(-1) ?? 0) / m.memTotal) * 100),
-      agents: [...hub.tasks.values()]
-        .filter(t => t.machineId === m.id && t.status === 'running')
-        .map(t => ({
+  if (name === 'machines') {
+    // The caller's repository as its machine's git knows it, found by its branch there.
+    const at = hub.machines.get(caller.machineId)
+    const path = at?.branches?.find(b => b.id === caller.id)?.repo ?? caller.repo
+    const repo = at?.repos?.find(r => r.path === path)
+    const machines = [...hub.machines.values()].map(m => {
+      const agents = [...hub.tasks.values()].filter(t => t.machineId === m.id && t.status === 'running')
+      const busyTerminals = (m.online ? (m.sessions ?? []) : []).filter(s => s.status === 'busy')
+      const slots = Math.min(8, Math.max(1, Math.floor(m.cores / 2)))
+      return {
+        id: m.id,
+        os: m.os,
+        online: m.online,
+        cores: m.cores,
+        cpuPercent: m.cpu.at(-1),
+        memUsedPercent: Math.round(((m.mem.at(-1) ?? 0) / m.memTotal) * 100),
+        agents: agents.map(t => ({
           id: t.id,
           role: t.role,
           model: t.model ?? 'default',
           task: t.prompt.split('\n')[0].slice(0, 120),
           yours: root(hub, t.id) === root(hub, caller.id),
         })),
-      // Asked what a machine is working on, an orchestrator otherwise can't tell an idle chat from none.
-      idleChats: [...hub.tasks.values()]
-        .filter(t => t.machineId === m.id && !t.parentId && !t.closed && t.status !== 'running')
-        .slice(-5)
-        .map(t => ({ id: t.id, task: t.prompt.split('\n')[0].slice(0, 120), status: t.status })),
-      busyTerminals: (m.online ? (m.sessions ?? []) : [])
-        .filter(s => s.status === 'busy')
-        .map(s => ({ name: s.name, cli: s.cli, subagents: s.workers.filter(w => w.status === 'running').length })),
-    }))
+        // Asked what a machine is working on, an orchestrator otherwise can't tell an idle chat from none.
+        idleChats: [...hub.tasks.values()]
+          .filter(t => t.machineId === m.id && !t.parentId && !t.closed && t.status !== 'running')
+          .slice(-5)
+          .map(t => ({ id: t.id, task: t.prompt.split('\n')[0].slice(0, 120), status: t.status })),
+        busyTerminals: busyTerminals.map(s => ({
+          name: s.name,
+          cli: s.cli,
+          subagents: s.workers.filter(w => w.status === 'running').length,
+        })),
+        slots,
+        freeSlots: m.online ? Math.max(0, slots - agents.length - busyTerminals.length) : 0,
+        hasRepo: m.id === caller.machineId || (repo && m.repos ? m.repos.some(r => sameRepo(r, repo)) : null),
+        plans: plans(hub, m),
+      }
+    })
+    return { recommended: recommend(hub, caller, machines), machines }
+  }
   if (name === 'models')
     return [...hub.machines.values()]
       .filter(m => m.online)

@@ -1,4 +1,5 @@
 import {
+  CATALOG,
   CHATS_FOLDER,
   DEFAULT_FOLDER,
   type Folder,
@@ -118,8 +119,9 @@ function TaskForm({
   const [picked, setPicked] = useState(start?.machine)
   const machine = online.find(m => m.id === picked)?.id ?? online[0]?.id ?? ''
   const state = online.find(m => m.id === machine)
-  const model = findModel(choice.model)
-  const off = model && state && unavailable(model, state)
+  // Unset, Claude Code's default, which needs Claude Code there too.
+  const model = findModel(choice.model) ?? CATALOG[0]
+  const off = state && unavailable(model, state)
   const rivalModel = findModel(rival?.model)
   const rivalOff = rivalModel && state && unavailable(rivalModel, state)
   const labelOf = (id?: string) => findModel(id)?.label ?? 'Default model'
@@ -164,7 +166,7 @@ function TaskForm({
   const creates = checked === null && (repo === DEFAULT_FOLDER || repo === CHATS_FOLDER)
   const problem =
     checked === null && !creates
-      ? `No folder ${repo} on ${machine}`
+      ? `No folder ${repo} on ${machine}; clone it there or pick another`
       : checked?.path === '~' && !checked.git
         ? "Pick a folder in your home folder; machinefish won't make it a git repository"
         : undefined
@@ -268,7 +270,7 @@ function TaskForm({
       </label>
       {off && (
         <p className={f.problem}>
-          {model.label} can&apos;t run on {machine}: {off}
+          {labelOf(choice.model)} can&apos;t run on {machine}: {off}
         </p>
       )}
       {rivalOff && (

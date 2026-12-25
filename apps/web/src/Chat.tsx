@@ -790,6 +790,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
     }
   }
   const queue = onSend ? [] : (task.queue ?? [])
+  const offline = !onSend && machine?.online === false
   // A running Claude reads a message between its steps, unless others wait to go first; Codex's runs take none.
   const steers = running && task.cli !== 'codex' && !queue.length && !!machine?.steers
   // `now`: into a running Claude's turn rather than the queue, which shows what waits.
@@ -804,8 +805,9 @@ function Composer({ task, focus, onSend }: ComposerProps) {
     const prompt = name === 'verify' && orchestrator ? VERIFY : typed
     const sent = images.map(({ name, data }) => ({ name, data }))
     if (!prompt.trim() && !sent.length) return
-    // Behind any still waiting, so they go in order. They wait on the hub as text, so files go once they're out.
-    const queueing = running || queue.length > 0
+    // Behind any still waiting, so they go in order, and while its machine is offline, until it's back. They wait on
+    // the hub as text, so files go once they're out.
+    const queueing = running || queue.length > 0 || offline
     if (queueing && sent.length) return setNote('Attach files once the queue is out')
     if (queueing && !queueFits(queue, prompt)) return setNote(QUEUE_FULL)
     // A slash command waits for the next run, judged as typed: /verify expands into text the hub can't tell apart.
@@ -875,7 +877,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
       {queue.length > 0 && (
         <div className={s.queue}>
           <p>
-            {queue.length} queued · sent in order when it finishes
+            {queue.length} queued · sent in order when {offline ? `${task.machineId} is back online` : 'it finishes'}
             {running && (
               <button
                 type="button"

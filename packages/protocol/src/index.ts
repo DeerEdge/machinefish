@@ -71,6 +71,7 @@ export type MachineState = MachineInfo & {
   history?: PastSession[]
   mcp?: McpServer[]
   branches?: Branch[]
+  repos?: Repo[]
   /** How its agent reaches the hub, set by the hub: `remote`, from another computer with the hub's token; `peer`, the
    * key of the paired computer sharing it; neither, from this computer. */
   remote?: true
@@ -81,6 +82,9 @@ export type MachineState = MachineInfo & {
  * `base`, the branch the repository has checked out, lacks; `worktree`: its task's worktree is still there, holding
  * uncommitted `changes` or not. */
 export type Branch = { id: string; repo: string; base: string; ahead: number; worktree: boolean; changes: boolean }
+/** A repository the machine's `branches` were read from, as git knows it, so the same one is found on other machines:
+ * the owner/name its `origin` remote's URL ends in, and its first commit. */
+export type Repo = { path: string; origin?: string; root?: string }
 
 /** An MCP server one of the machine's CLIs has, as its own list reports it: Claude Code checks each one's connection,
  * Codex only knows whether it's signed in. `url`: an HTTP or SSE server's. */
@@ -483,7 +487,7 @@ export type AgentMessage =
   | { t: 'task.moved'; id: string; repo?: string; error?: string }
   | ({ t: 'task.steer' } & Bounced)
   /** The machine's task branches, on connecting and after anything that may change them. */
-  | { t: 'branches'; branches: Branch[] }
+  | { t: 'branches'; branches: Branch[]; repos?: Repo[] }
   /** How merging or deleting a branch went, for the user. */
   | { t: 'notice'; text: string }
   | { t: 'task.diff'; id: string; diff: string; error?: string }

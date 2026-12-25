@@ -48,6 +48,7 @@ import {
   PROVIDERS,
   type Proc,
   questionKeys,
+  type Repo,
   type Runtimes,
   type Settings,
   type SharedMessage,
@@ -1303,6 +1304,8 @@ async function closeTask(
   shells.get(id)?.pty.kill()
   chats.delete(id)
   rmSync(outboxFile(id), { force: true })
+  // Otherwise git fails to start in it and reports "spawn git ENOENT", which reads as if git were missing.
+  if (!existsSync(cwd)) throw new Error(`There's no folder ${repo} on this machine`)
   if (await stat(dir).catch(() => undefined)) {
     if (!discard) await commitAll(dir, prompt)
     await gitWrite(['worktree', 'remove', '--force', dir], cwd)
@@ -1336,6 +1339,8 @@ function keepRepo(repo: string) {
     .catch(e => console.error("couldn't save repos:", e))
 }
 
+// Each repository's first commit, by folder: finding it walks the whole history, and it doesn't change.
+const roots = new Map<string, string>()
 /** The task branches in the repositories of the open worktrees, of closed tasks' kept branches and the default
  * folders, with how far each is ahead of what its repository has checked out. */
 async function readBranches() {
@@ -1351,10 +1356,26 @@ async function readBranches() {
     ),
   )
   const branches: Branch[] = []
+  const repos: Repo[] = []
   for (const gitDir of new Set(gitDirs.filter(d => path.basename(d) === '.git'))) {
     const cwd = path.dirname(gitDir)
+    // Only its owner/name, the same however it was cloned, and never credentials a URL may carry.
+    const url = await run('git', ['remote', 'get-url', 'origin'], cwd).catch(() => '')
+    const origin = url
+      .replace(/[?#].*$/, '')
+      .replace(/\.git\/?$/, '')
+      .split(/[:/@]/)
+      .slice(-2)
+      .join('/')
+    if (!roots.get(cwd)) roots.set(cwd, await run('git', ['rev-list', '--max-parents=0', 'HEAD'], cwd).catch(() => ''))
+    repos.push({ path: shown(cwd), origin: origin || undefined, root: roots.get(cwd)?.split('\n')[0] || undefined })
     const base = await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], cwd).catch(() => 'HEAD')
-    const refs = await run('git', ['for-each-ref', '--format=%(refname:lstrip=3)', 'refs/heads/machinefish/'], cwd)
+    // A repository git can't read (a broken .git) has none to list, and mustn't hide the others'.
+    const refs = await run(
+      'git',
+      ['for-each-ref', '--format=%(refname:lstrip=3)', 'refs/heads/machinefish/'],
+      cwd,
+    ).catch(() => '')
     for (const id of refs.split('\n').filter(id => TASK_ID.test(id))) {
       const ahead = Number(await run('git', ['rev-list', '--count', `HEAD..machinefish/${id}`], cwd))
       const dir = path.join(WORKTREES, id)
@@ -1364,11 +1385,11 @@ async function readBranches() {
       branches.push({ id, repo: shown(cwd), base, ahead, worktree, changes })
     }
   }
-  return branches
+  return { branches, repos }
 }
 const reportBranches = () =>
   readBranches().then(
-    branches => send({ t: 'branches', branches }),
+    ({ branches, repos }) => send({ t: 'branches', branches, repos }),
     e => console.error('branches:', errorText(e)),
   )
 
