@@ -29,6 +29,8 @@ export type Hub = {
   move: (task: TaskState, repo: string) => Promise<string>
   /** Resolves once the user lets `caller` act on another machine; rejects if they don't. */
   permit: (caller: TaskState, machineId: string, action: string) => Promise<void>
+  /** Changes each time a task's run is stopped or another starts; -1 while one is being stopped. */
+  epoch: (id: string) => number
   /** A provider's monthly budget and what API keys paid it this month, when it has one. */
   budget: (provider: Provider) => { cap: number; spent: number } | undefined
 }
@@ -153,10 +155,35 @@ function budgetLeft(hub: Pick<Hub, 'budget'>, m: Model, machine: MachineState) {
 }
 
 /** Why `m` (unset: Claude Code's default, an Anthropic model) can't start on `machine` for its provider's budget. */
-export function overBudget(hub: Pick<Hub, 'budget'>, m: Model = CATALOG[0], machine: MachineState) {
+function overBudget(hub: Pick<Hub, 'budget'>, m: Model = CATALOG[0], machine: MachineState) {
   const b = budgetOf(hub, m, machine)
   if (b && b.spent >= b.cap)
     return `${PROVIDERS[m.provider].label}'s $${b.cap} monthly budget is used up; pick a subscription or local model, or raise it in Usage & Accounts.`
+}
+
+/** The chat (or terminal) the agent `id` was started under, however deep. */
+function root(hub: Pick<Hub, 'tasks'>, id: string): string {
+  const parent = hub.tasks.get(id)?.parentId
+  return parent ? root(hub, parent) : id
+}
+
+/** Why `task` can't run now, started or resumed: too many agents running under its parent or chat, so a runaway tree
+ * can't swamp the machines, or its provider's budget (unset, its model is its CLI's default). */
+export function runRefused(
+  hub: Pick<Hub, 'budget' | 'machines' | 'tasks'>,
+  task: Pick<Task, 'machineId' | 'model' | 'cli' | 'parentId'>,
+) {
+  const { parentId } = task
+  const running = [...hub.tasks.values()].filter(t => t.parentId && t.status === 'running')
+  if (
+    parentId &&
+    (running.filter(t => t.parentId === parentId).length >= 8 ||
+      running.filter(t => root(hub, t.id) === root(hub, parentId)).length >= 16)
+  )
+    return 'Too many agents running (at most 8 per orchestrator, 16 per chat); wait for your agents first.'
+  const machine = hub.machines.get(task.machineId)
+  const m = findModel(task.model) ?? CATALOG.find(m => m.cli === (task.cli ?? 'claude'))
+  return machine && overBudget(hub, m, machine)
 }
 
 /** A model of the other family than `author`'s (Claude or OpenAI) that `machine` runs, on a subscription with room
@@ -179,6 +206,9 @@ async function startChild(
   args: Args,
   fields: Pick<StartFields, 'prompt' | 'ref' | 'role'>,
 ) {
+  // One level of sub-orchestrators.
+  if (fields.role === 'orchestrator' && caller.parentId)
+    throw new Error("A sub-orchestrator can't start orchestrators; use start_worker.")
   // Unknown values are refused, not dropped, so the caller learns the choices. Unset, an agent runs like its parent
   // rather than on a CLI's default (often its priciest model).
   const [model, effort] = [args.model, args.effort].map(v => (v === undefined ? undefined : String(v)))
@@ -191,11 +221,19 @@ async function startChild(
   const target = hub.machines.get(machineId)
   const why = m && target && unavailable(m, target)
   if (why) throw new Error(`${machineId} can't run ${m.id}: ${why}.`)
-  const over = target && overBudget(hub, m, target)
-  if (over) throw new Error(over)
+  const refuse = () => {
+    const why = runRefused(hub, { machineId, model: m?.id, cli: m?.cli, parentId: caller.id })
+    if (why) throw new Error(why)
+  }
+  refuse()
   const repo = String(args.repo ?? caller.repo)
   const what = `${fields.role === 'orchestrator' ? 'an' : 'a'} ${fields.role} in ${repo}`
+  const epoch = hub.epoch(caller.id)
+  if (epoch < 0) throw new Error('This run was stopped.')
   await hub.permit(caller, machineId, `Start ${what}: ${fields.prompt.split('\n')[0].slice(0, 200)}`)
+  // Stopped while the user decided, as a stop takes its tree; or others may have started meanwhile.
+  if (hub.epoch(caller.id) !== epoch) throw new Error('This run was stopped.')
+  refuse()
   // A chat's agents in its own repo build on what it has committed: its branch, not the checkout.
   const own = hub.tasks.has(caller.id) && machineId === caller.machineId && repo === caller.repo
   const task = hub.start({
@@ -219,11 +257,6 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
       throw new Error(`No worker ${id} of yours; wait closes those it returns finished.`)
     return t
   }
-  // The chat (or terminal) an agent was started under, however deep.
-  const root = (t: Task): string => {
-    const parent = t.parentId && hub.tasks.get(t.parentId)
-    return parent ? root(parent) : (t.parentId ?? t.id)
-  }
   if (name === 'machines')
     return [...hub.machines.values()].map(m => ({
       id: m.id,
@@ -239,7 +272,7 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
           role: t.role,
           model: t.model ?? 'default',
           task: t.prompt.split('\n')[0].slice(0, 120),
-          yours: root(t) === root(caller),
+          yours: root(hub, t.id) === root(hub, caller.id),
         })),
       // Asked what a machine is working on, an orchestrator otherwise can't tell an idle chat from none.
       idleChats: [...hub.tasks.values()]
@@ -295,6 +328,8 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
   }
   if (name === 'send') {
     const t = child(args.id)
+    const over = runRefused(hub, t)
+    if (over) throw new Error(over)
     if (!hub.send(t, String(args.prompt))) throw new Error(`Worker ${t.id} is still running or its machine is offline.`)
     return summary(t)
   }
