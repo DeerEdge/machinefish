@@ -21,6 +21,7 @@ import {
   type AccountCommand,
   type Accounts,
   type AgentMessage,
+  type Bounced,
   type Branch,
   CHATS_FOLDER,
   type ChatAccess,
@@ -330,6 +331,7 @@ const info: MachineInfo = {
   cores: os.availableParallelism(),
   memTotal: os.totalmem(),
   home: os.homedir(),
+  steers: true,
 }
 
 // CPU % is busy time over total time since the previous sample, per core and across all of them.
@@ -731,12 +733,17 @@ function spawnRun(
 ) {
   preparing.delete(id)
   // Like a stopped run's, its exit has no code, so it counts as failed.
-  if (stopped.delete(id)) return deliver({ t: 'task.exit', id, ok: false })
+  if (stopped.delete(id)) {
+    deliver({ t: 'task.exit', id, ok: false })
+    return
+  }
   // Codex's sandbox can't write the repository's .git, so its `git status` mustn't try to lock the index there.
   const env = cmd === 'codex' ? { ...process.env, GIT_OPTIONAL_LOCKS: '0', ...extraEnv } : process.env
-  const child = spawnProcess(cmd, args, { cwd: path.join(WORKTREES, id), env, stdio: ['ignore', 'pipe', 'inherit'] })
+  // Claude takes its messages on stdin (see claude()).
+  const stdin = cmd === 'claude' ? 'pipe' : 'ignore'
+  const child = spawnProcess(cmd, args, { cwd: path.join(WORKTREES, id), env, stdio: [stdin, 'pipe', 'inherit'] })
   children.set(id, child)
-  createInterface({ input: child.stdout }).on('line', line => {
+  createInterface({ input: child.stdout as NodeJS.ReadableStream }).on('line', line => {
     let event: TaskEvent
     try {
       event = JSON.parse(line)
@@ -761,11 +768,40 @@ function spawnRun(
     deliver({ t: 'task.exit', id, ok })
     reportBranches()
   })
+  return child
 }
 
 type StreamEvent = { type: string; content_block?: { type: string }; delta?: { type: string; text?: string } }
 
-function claude(id: string, args: string[], fast?: boolean) {
+const userMessage = (text: string, uuid?: string) =>
+  `${JSON.stringify({ type: 'user', uuid, message: { role: 'user', content: text } })}\n`
+type Steer = { key: string; prompt: string; text: string }
+// Messages sent while a run is still being set up, for it to read right after its prompt.
+const early = new Map<string, Steer[]>()
+// Messages written to a run, by the uuid Claude echoes once it has read one (--replay-user-messages); any it hasn't
+// when it exits go back to the hub.
+const unread = new Map<string, Steer & { id: string }>()
+/** Writes a message to a running Claude, which the chat shows, telling the hub it arrived (by `key`), once Claude has
+ * read it; one that can't take it any more goes back to the hub to queue. */
+function steer(id: string, s: Steer) {
+  const input = children.get(id)?.stdin
+  if (input?.writable) {
+    const uuid = crypto.randomUUID()
+    unread.set(uuid, { ...s, id })
+    input.write(userMessage(s.prompt, uuid))
+  } else if (early.has(id)) early.get(id)?.push(s)
+  else bounce(id, s)
+}
+// Sent back until the hub acknowledges them: each hello tells them too, so a hub that was away still queues them.
+const bounced = new Map<string, Bounced>()
+function bounce(id: string, { key, text }: Steer) {
+  const b = { key, id, prompt: text }
+  bounced.set(b.key, b)
+  send({ t: 'task.steer', ...b })
+}
+
+/** A Claude run that reads its prompt, and any the user sends while it runs (task.steer), from stdin. */
+function claude(id: string, prompt: string, args: string[], fast?: boolean) {
   // The block being written, sent at most every 100 ms as the whole text so far rather than each delta: a browser
   // that connects mid-reply still sees all of it, and the hub relays it without keeping it.
   let partial: { text: string; thinking: boolean } | undefined
@@ -776,7 +812,14 @@ function claude(id: string, args: string[], fast?: boolean) {
       send({ t: 'task.event', id, event: { type: 'partial', ...partial } })
   }
   const flags = ['--output-format', 'stream-json', '--verbose', '--include-partial-messages']
-  spawnRun(id, 'claude', [...args, ...flags], event => {
+  const input = ['-p', '--input-format', 'stream-json', '--replay-user-messages']
+  const child = spawnRun(id, 'claude', [...args, ...input, ...flags], event => {
+    // Claude has read a message: the hub shows its prompt already, and a steer's now.
+    if (event.type === 'user' && event.isReplay) {
+      const s = unread.get(String(event.uuid))
+      if (s && unread.delete(String(event.uuid))) report(id, { type: 'prompt', text: s.text, key: s.key })
+      return
+    }
     if (event.type === 'stream_event') {
       const e = event.event as StreamEvent
       if (event.parent_tool_use_id) return // a subagent's: its tool call's row shows its messages
@@ -809,7 +852,14 @@ function claude(id: string, args: string[], fast?: boolean) {
       claudeRateLimit(event)
       reportUsage()
     }
+    // Its turn is over: without more input it exits, once it has answered any message it hadn't read yet.
+    if (event.type === 'result') child?.stdin?.end()
     deliver({ t: 'task.event', id, event })
+  })
+  child?.stdin?.on('error', () => {}) // it ended without reading; 'close' reports how
+  child?.stdin?.write(userMessage(prompt))
+  child?.on('close', () => {
+    for (const [uuid, s] of unread) if (s.id === id && unread.delete(uuid)) bounce(id, s)
   })
 }
 
@@ -934,7 +984,7 @@ async function runTask(task: Task, token?: string) {
       return deliver({ t: 'task.exit', id: task.id, ok: true })
     }
     if (task.cli === 'codex') await codex(task, task.prompt, token)
-    else claude(task.id, ['-p', task.prompt, ...(await claudeArgs(task, token))], task.fast)
+    else claude(task.id, task.prompt, await claudeArgs(task, token), task.fast)
   } catch (e) {
     fail(task.id, errorText(e))
   }
@@ -975,7 +1025,7 @@ async function continueTask(task: Task, prompt: string, token?: string, attached
     // Claude reads them with its Read tool, which needs their folder added.
     const dirs = files.length ? ['--add-dir', path.join(IMAGES, task.id)] : []
     const resume = session ? ['--resume', session] : []
-    claude(task.id, ['-p', withFiles(prompt, files), ...resume, ...dirs, ...(await claudeArgs(task, token))], task.fast)
+    claude(task.id, withFiles(prompt, files), [...resume, ...dirs, ...(await claudeArgs(task, token))], task.fast)
   } catch (e) {
     fail(task.id, errorText(e))
   }
@@ -1691,6 +1741,7 @@ function connect(attempt = 0) {
       running: [...children.keys(), ...preparing],
       outbox: unacked(),
       moves: [...moves.values()],
+      bounced: [...bounced.values()],
     })
     if (tell) send({ t: 'notice', text: `renamed from ${BASE_NAME}, which another machine already uses` })
     reportAccounts()
@@ -1793,8 +1844,21 @@ function connect(attempt = 0) {
       if (msg.all)
         for (const r of unacked()) if (!Object.hasOwn(msg.seqs, r.id)) rmSync(outboxFile(r.id), { force: true })
       for (const [id, seq] of Object.entries(msg.seqs)) if (TASK_ID.test(id)) trim(id, seq)
-    } else if (msg.t === 'task.start') runTask(msg.task, msg.token)
-    else if (msg.t === 'task.send') continueTask(msg.task, msg.prompt, msg.token, msg.images)
+    } else if (msg.t === 'task.start' || msg.t === 'task.send') {
+      const { id } = msg.task
+      early.set(id, [])
+      const started =
+        msg.t === 'task.start'
+          ? runTask(msg.task, msg.token)
+          : continueTask(msg.task, msg.prompt, msg.token, msg.images)
+      // Its Claude has its prompt by now; without one (it failed, or ran Codex) they go back to the hub.
+      started.finally(() => {
+        const waiting = early.get(id) ?? []
+        early.delete(id)
+        for (const s of waiting) steer(id, s)
+      })
+    } else if (msg.t === 'task.steer') steer(msg.id, msg)
+    else if (msg.t === 'task.unsteered') bounced.delete(msg.key)
     else if (msg.t === 'task.stop') {
       const child = children.get(msg.id)
       if (child) child.kill()
