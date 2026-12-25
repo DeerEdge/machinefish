@@ -290,7 +290,12 @@ export type Settings = {
   budgets?: Spent
   access?: Record<string, ChatAccess>
   folded?: string[]
+  /** How many of its events a chat loads at a time, one of CHAT_HISTORY; 200 if unset. */
+  history?: number
 }
+
+/** The choices for Settings' `history`, 0 for all of them; a page still stops at about 2 MB. */
+export const CHAT_HISTORY = [200, 500, 1000, 2000, 5000, 0]
 
 /** What a machine's chats may do, each level with its name and what it means. A chat a paired computer starts here
  * through sharing is always sandboxed, and a verifier keeps to its checks at every level. */

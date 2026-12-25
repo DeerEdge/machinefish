@@ -94,8 +94,9 @@ function reduce(s: State, msg: ClientMessage): State {
   if (msg.t === 'task.events') {
     const task = s.tasks[msg.id]
     const end = msg.from + msg.events.length
-    // Pages load older than what's loaded, the first the latest; any newer events came live after it.
-    if (!task || (task.from !== undefined && (msg.from >= task.from || end < task.from))) return s
+    // Pages load older than what's loaded, the first the latest; any newer events came live after it. An empty one
+    // where the loaded ones start says there's no more to load.
+    if (!task || (task.from !== undefined && (msg.from > task.from || end < task.from))) return s
     const events = [...msg.events.slice(0, (task.from ?? end) - msg.from), ...task.events]
     return { ...s, tasks: { ...s.tasks, [msg.id]: { ...task, events, from: msg.from, more: msg.more } } }
   }

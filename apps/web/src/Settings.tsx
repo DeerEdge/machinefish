@@ -1,5 +1,6 @@
 import {
   CHAT_ACCESS,
+  CHAT_HISTORY,
   type ChatAccess,
   DEFAULT_FOLDER,
   type MachineState,
@@ -35,9 +36,31 @@ function AccessSelect({ machine, saved = 'sandboxed' }: { machine: string; saved
   )
 }
 
+/** How many of its events a chat loads at a time. */
+function HistorySlider({ saved = 200 }: { saved?: number }) {
+  const [at, setAt] = useState(Math.max(0, CHAT_HISTORY.indexOf(saved)))
+  const n = CHAT_HISTORY[at]
+  return (
+    <label>
+      Chat history to load at a time: {n ? `${n.toLocaleString()} events` : 'all events'}
+      <input
+        type="range"
+        name="history"
+        min={0}
+        max={CHAT_HISTORY.length - 1}
+        value={at}
+        onChange={e => setAt(Number(e.target.value))}
+      />
+      <span className={s.muted}>
+        When you open a chat, and again each time you scroll to its top; a page stops at about 2 MB either way.
+      </span>
+    </label>
+  )
+}
+
 /** Retention: how long finished chats are kept, here and (opted in) in Claude Code on every machine; whether restored
- * terminals resume their Claude sessions; notifications; and the folder the start form begins with and what chats may
- * do on each machine. */
+ * terminals resume their Claude sessions; notifications; how much of a chat loads at a time; and the folder the start
+ * form begins with and what chats may do on each machine. */
 export function Settings({ settings, machines }: { settings: SettingsType; machines: MachineState[] }) {
   // Only the desktop app knows its version; a browser on the hub has none to show.
   const [version, setVersion] = useState('')
@@ -78,6 +101,7 @@ export function Settings({ settings, machines }: { settings: SettingsType; machi
         folders,
         access,
         resumeClaude: !!form.get('resume'),
+        history: CHAT_HISTORY[Number(form.get('history'))],
       },
     })
   }
@@ -117,6 +141,7 @@ export function Settings({ settings, machines }: { settings: SettingsType; machi
           <input type="checkbox" name="notify" defaultChecked={notifying()} />
           Notify me when a chat finishes, fails or needs me while machinefish is in the background
         </label>
+        <HistorySlider saved={settings.history} />
         {machines.map(m => (
           <Fragment key={m.id}>
             <label>

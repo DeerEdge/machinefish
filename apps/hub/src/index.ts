@@ -1,15 +1,17 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs'
+import { appendFileSync, createReadStream, mkdirSync, renameSync, statSync } from 'node:fs'
 import { appendFile, chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage } from 'node:http'
 import { homedir, networkInterfaces } from 'node:os'
 import path from 'node:path'
+import { createInterface } from 'node:readline'
 import { format } from 'node:util'
 import {
   type AgentMessage,
   type Answer,
   CATALOG,
   CHAT_ACCESS,
+  CHAT_HISTORY,
   type Cli,
   type ClientMessage,
   type ClientRequest,
@@ -68,9 +70,14 @@ const streams = new Map<number, { client: WebSocket; agent: WebSocket }>()
 let nextStream = 1
 const tasks = new Map<string, TaskState>()
 const MAX_EVENTS = 2000
-// A page of a chat's history: so many events, or about so many bytes once a screenshot or two make them large.
+// A page of a chat's history: so many events (by default; see Settings' history), or about so many bytes once a
+// screenshot or two make them large.
 const PAGE = 200
 const PAGE_BYTES = 2e6
+// The chats each browser or view opened (asked for events of), which alone get those chats' events as they come.
+const opened = new WeakMap<WebSocket, Set<string>>()
+// Each browser's or view's reads of chat logs: the last one queued, and the chats they're for.
+const reading = new WeakMap<WebSocket, { done: Promise<unknown>; ids: Set<string> }>()
 // Diffs can be large, so each goes only to the browser that asked for it.
 const diffRequests = new Map<string, WebSocket>()
 // The plugin directory is megabytes and changes rarely: one machine lists it once, then the hub serves it.
@@ -106,6 +113,12 @@ const broadcast = (msg: ClientMessage) => {
   for (const ws of clients.clients) json(ws, msg)
 }
 const taskOnly = ({ events, count, ...task }: TaskState) => task
+/** A task's event to the browsers and views that opened its chat; the others get `brief`, what their sidebar shows. */
+function sendEvent(id: string, event: TaskEvent, n?: number, brief?: TaskEvent) {
+  for (const ws of clients.clients)
+    if (opened.get(ws)?.has(id)) json(ws, { t: 'task.event', id, event, n })
+    else if (brief) json(ws, { t: 'task.event', id, event: brief })
+}
 
 // Tasks live on disk so a hub restart keeps them: ~/.machinefish/tasks/<id>/ holds task.json and events.jsonl.
 // Writes go one at a time so events land in order. Tasks still running reconcile when their agent says hello.
@@ -245,12 +258,20 @@ const past = (at: unknown) => (typeof at === 'number' && at >= 0 && at <= Date.n
 function addEvent(task: TaskState, received: TaskEvent) {
   // Stamped on arrival: prompts, Codex's events and the agent's own (a PR, an error) carry no time of their own. An
   // imported session's past messages keep theirs.
-  const event = { ...received, at: past(received.at) }
+  const event: TaskEvent = { ...received, at: past(received.at) }
   task.events = [...task.events, event].slice(-MAX_EVENTS)
   task.count = (task.count ?? 0) + 1
+  briefed.delete(task.id)
   persist(() => appendFile(path.join(TASKS, task.id, 'events.jsonl'), `${JSON.stringify(event)}\n`))
-  // Numbered, so a browser can place it among the pages of history it loads.
-  broadcast({ t: 'task.event', id: task.id, event, n: task.count - 1 })
+  // Numbered, so a browser can place it among the pages of history it loads. A chat that isn't open shows only when
+  // its task last did something, what it's doing (its latest step) and the model its run started with.
+  const content = event.type === 'assistant' && (event.message as { content?: unknown } | undefined)?.content
+  sendEvent(task.id, event, task.count - 1, {
+    type: event.type,
+    at: event.at,
+    ...(Array.isArray(content) && { message: { content: content.slice(-1) } }),
+    ...(event.type === 'system' && event.subtype === 'init' && { subtype: 'init', model: event.model }),
+  })
   if (event.type === 'result') addSpend(task, event)
   const goals = nextGoals(task.goals, event)
   if (!goals) return
@@ -292,6 +313,36 @@ function addSpend(task: TaskState, e: TaskEvent) {
   persist(() => writeFile(SPENT, JSON.stringify(spent)))
   broadcast({ t: 'spent', spent: month })
 }
+/** The events of a task's log just before its `end`th, as many as a page holds, read line by line so a long log is
+ * never in memory whole; undefined if the log ends before that. */
+async function readPage(id: string, end: number, limit: number) {
+  const input = createReadStream(path.join(TASKS, id, 'events.jsonl'))
+  const page: string[] = []
+  let bytes = 0
+  let n = 0
+  try {
+    for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+      // Skipped as when the hub loads the log, so lines count as events do.
+      if (!line) continue
+      if (n++ === end) break
+      page.push(line)
+      bytes += line.length
+      // Dropped at once: a few screenshots are megabytes.
+      while (page.length > limit || bytes - page[0].length >= PAGE_BYTES) bytes -= page.shift()?.length ?? 0
+    }
+  } finally {
+    input.destroy()
+  }
+  if (n < end) return
+  // A line that isn't an event keeps its place, so the events after it keep their numbers, and shows as nothing.
+  return page.map((l): TaskEvent => {
+    try {
+      const event = JSON.parse(l)
+      if (typeof event?.type === 'string') return event
+    } catch {}
+    return { type: 'unreadable' }
+  })
+}
 /** A peer's message, or undefined if it isn't JSON: one bad message mustn't stop the hub. */
 function parse(data: unknown) {
   try {
@@ -302,9 +353,12 @@ function parse(data: unknown) {
 }
 // The reply each run is writing, until the complete message arrives: a run ending first keeps it as far as it got.
 const partials = new Map<string, string>()
+// Whether a running chat's partials last told every sidebar it was writing (or thinking), until its next event.
+const briefed = new Map<string, boolean>()
 function runEnded(task: TaskState, ok: boolean) {
   const text = partials.get(task.id)
   partials.delete(task.id)
+  briefed.delete(task.id)
   if (text) {
     const message = { role: 'assistant', content: [{ type: 'text', text }] }
     addEvent(task, { type: 'assistant', message, interrupted: true, uuid: crypto.randomUUID() })
@@ -452,6 +506,7 @@ function forget(list: TaskState[], discarded?: TaskState) {
   for (const task of list) {
     cleanUp(task, task === discarded || undefined)
     tasks.delete(task.id)
+    for (const ws of clients.clients) opened.get(ws)?.delete(task.id)
     tokens.delete(tokenOf(task.id) ?? '')
     persist(() => rm(path.join(TASKS, task.id), { recursive: true, force: true }))
   }
@@ -713,8 +768,12 @@ agents.on('connection', ws => {
     // arriving after its run ended would linger, so it's dropped.
     if (msg.t === 'task.event' && msg.event.type === 'partial') {
       if (task.status !== 'running') return
-      if (msg.event.text) partials.set(task.id, String(msg.event.text))
-      return broadcast({ t: 'task.event', id: task.id, event: msg.event })
+      // A sidebar only shows whether the reply is thinking or writing, so only a change of that goes to all.
+      const writing = !!msg.event.text
+      const changed = briefed.get(task.id) !== writing
+      briefed.set(task.id, writing)
+      if (writing) partials.set(task.id, String(msg.event.text))
+      return sendEvent(task.id, msg.event, undefined, changed ? msg.event : undefined)
     }
     // Already stored: resent because the agent hadn't heard so. An older agent numbers nothing, so its reports
     // are taken as they come.
@@ -1096,7 +1155,7 @@ clients.on('connection', ws => {
       const agent = agentSockets.get(msg.machineId)
       if (agent) json(agent, { t: 'term.kill', key: msg.key })
     } else if (msg.t === 'settings') {
-      const { retentionDays, claudeCleanup, network, folders, resumeClaude, model, budgets, added, access } =
+      const { retentionDays, claudeCleanup, network, folders, resumeClaude, model, budgets, added, access, history } =
         msg.settings
       const days =
         typeof retentionDays === 'number' &&
@@ -1142,6 +1201,7 @@ clients.on('connection', ws => {
             : undefined,
         // Changed only by `folded`.
         folded: settings.folded,
+        history: typeof history === 'number' && CHAT_HISTORY.includes(history) ? history : undefined,
       }
       if (settings.network !== wasNetwork) {
         listen()
@@ -1230,14 +1290,58 @@ clients.on('connection', ws => {
     else if (msg.t === 'task.events') {
       const task = tasks.get(msg.id)
       if (!task) return
+      opened.set(ws, (opened.get(ws) ?? new Set()).add(task.id))
       const count = task.count ?? task.events.length
-      const oldest = count - task.events.length
-      const end = Math.max(oldest, Math.min(Number.isSafeInteger(msg.before) ? Number(msg.before) : count, count))
-      let from = end
-      for (let bytes = 0; from > oldest && end - from < PAGE && bytes < PAGE_BYTES; )
-        bytes += JSON.stringify(task.events[--from - oldest]).length
-      const events = task.events.slice(from - oldest, end - oldest)
-      json(ws, { t: 'task.events', id: task.id, from, events, more: from > oldest })
+      const end = Math.max(0, Math.min(Number.isSafeInteger(msg.before) ? Number(msg.before) : count, count))
+      const limit = settings.history === 0 ? Infinity : (settings.history ?? PAGE)
+      const reply = (from: number, events: TaskEvent[], more = from > 0) =>
+        json(ws, { t: 'task.events', id: task.id, from, events, more })
+      // How many of the newest of `list` a page holds, and whether that fills it.
+      const fit = (list: TaskEvent[]) => {
+        let n = 0
+        let bytes = 0
+        while (n < list.length && n < limit && bytes < PAGE_BYTES)
+          bytes += JSON.stringify(list[list.length - ++n]).length
+        return { n, full: n === limit || bytes >= PAGE_BYTES }
+      }
+      // The page ending at `last` out of the events the hub keeps.
+      const kept = (last: number) => {
+        const oldest = (task.count ?? task.events.length) - task.events.length
+        const list = task.events.slice(0, Math.max(0, last - oldest))
+        const { n, full } = fit(list)
+        return { from: last - n, events: list.slice(list.length - n), full: full || last === n }
+      }
+      const page = kept(end)
+      if (page.full) return reply(page.from, page.events)
+      // Older than the hub keeps: from its log, once what's queued for it is there. One read at a time and one per
+      // chat for each connection, so asking again and again can't start scan after scan of a large log.
+      const queue = reading.get(ws) ?? { done: Promise.resolve(), ids: new Set<string>() }
+      reading.set(ws, queue)
+      if (queue.ids.has(task.id)) return
+      queue.ids.add(task.id)
+      queue.done = queue.done
+        .then(() => disk)
+        .then(async () => {
+          if (ws.readyState !== WebSocket.OPEN) return
+          const events = await readPage(task.id, end, limit).catch(e => {
+            console.error(`hub: couldn't read the history of task ${task.id}:`, e)
+          })
+          const latest = task.count ?? task.events.length
+          if (events && end < count) return reply(end - events.length, events)
+          // An opening chat drops the events that came while this read, so they come with its page, which then
+          // sheds its oldest to stay a page.
+          const oldest = latest - task.events.length
+          if (events && end >= oldest) {
+            const page = [...events, ...task.events.slice(end - oldest)]
+            const { n } = fit(page)
+            return reply(latest - n, page.slice(page.length - n))
+          }
+          // More came than the hub keeps, or the log is missing or shorter than the chat: what the hub keeps, the
+          // latest page for an opening chat, and without a log nothing older.
+          const page = kept(end === count ? latest : end)
+          reply(page.from, page.events, events ? undefined : false)
+        })
+        .finally(() => queue.ids.delete(task.id))
     } else if (msg.t === 'plugins.directory') {
       if (directory) return json(ws, { t: 'plugins.directory', plugins: directory })
       directoryRequests.add(ws)
