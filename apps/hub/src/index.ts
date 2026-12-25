@@ -361,7 +361,8 @@ function parse(data: unknown) {
 const partials = new Map<string, string>()
 // Whether a running chat's partials last told every sidebar it was writing (or thinking), until its next event.
 const briefed = new Map<string, boolean>()
-function runEnded(task: TaskState, ok: boolean) {
+/** `held`: not yet sending its queue, as its agent's hello is still telling which runs it has. */
+function runEnded(task: TaskState, ok: boolean, held?: true) {
   const text = partials.get(task.id)
   partials.delete(task.id)
   briefed.delete(task.id)
@@ -370,7 +371,27 @@ function runEnded(task: TaskState, ok: boolean) {
     addEvent(task, { type: 'assistant', message, interrupted: true, uuid: crypto.randomUUID() })
   }
   task.status = ok ? 'done' : 'failed'
-  taskChanged(task)
+  // What the user sent meanwhile goes next, however the run ended: stopping it is how they send it now.
+  if (held || !sendQueued(task)) taskChanged(task)
+}
+// Enough to line up the next steps, few and small enough that saving and broadcasting the task stays cheap.
+const MAX_QUEUED = 20
+const MAX_QUEUE_TEXT = 1e6
+/** Sends a finished chat's next queued message; one its provider's budget won't pay for waits, with a note, as does
+ * one for a machine that's away, until it says hello or the user queues another. */
+function sendQueued(task: TaskState) {
+  const [next, ...rest] = task.queue ?? []
+  const machine = machines.get(task.machineId)
+  if (!next || !machine || task.status === 'running') return false
+  const over = overBudget(hub, findModel(task.model) ?? CATALOG.find(m => m.cli === (task.cli ?? 'claude')), machine)
+  if (over) {
+    addEvent(task, { type: 'note', text: `Queued messages wait: ${over}`, uuid: crypto.randomUUID() })
+    return false
+  }
+  task.queue = rest
+  if (sendPrompt(task, next.prompt)) return true
+  task.queue = [next, ...rest]
+  return false
 }
 // The agent's stream has only Claude's side of the conversation.
 const addPrompt = (task: TaskState, text: string, images?: { name: string; file?: string }[]) =>
@@ -452,7 +473,7 @@ function startTask({ role, ...fields }: StartFields) {
 /** Resumes a finished run with a follow-up; false while it runs or when its machine is offline. */
 function sendPrompt(task: TaskState, prompt: string, images: Image[] = []) {
   const agent = agentSockets.get(task.machineId)
-  if (!agent || task.status === 'running') return false
+  if (agent?.readyState !== WebSocket.OPEN || task.status === 'running') return false
   task.status = 'running'
   taskChanged(task)
   // Images are kept in the task's folder, so its chat can show them after a reload and they go with the task; other
@@ -645,6 +666,8 @@ const READ_ONLY = new Set(['image', 'session.watch', 'session.unwatch', 'search'
 const CHAT = new Set([
   'task.start',
   'task.send',
+  'task.queue',
+  'task.unqueue',
   'task.stop',
   'task.model',
   'task.pr',
@@ -789,7 +812,7 @@ agents.on('connection', ws => {
   // Once what came before is on disk, so a hub crash can't lose what the agent then drops.
   const ack = (seqs: Record<string, number>, all?: true) =>
     persist(async () => json(ws, { t: 'task.acked', seqs, all }))
-  function onReport(msg: TaskReport) {
+  function onReport(msg: TaskReport, held?: true) {
     const task = tasks.get(msg.id)
     if (!task || task.machineId !== machine?.id) return
     // The reply so far, which the complete message supersedes: relayed, and kept only if the run ends first. One
@@ -807,7 +830,7 @@ agents.on('connection', ws => {
     // are taken as they come.
     if (msg.seq && msg.seq <= (task.seq ?? 0)) return
     if (msg.seq) task.seq = msg.seq
-    if (msg.t === 'task.exit') runEnded(task, msg.ok)
+    if (msg.t === 'task.exit') runEnded(task, msg.ok, held)
     else {
       if (msg.event.type === 'assistant') partials.delete(task.id)
       addEvent(task, msg.seq ? { ...msg.event, seq: msg.seq } : msg.event)
@@ -861,10 +884,13 @@ agents.on('connection', ws => {
       // They'd change the paired computer's own Claude Code setup.
       if (!key) json(ws, { t: 'settings', settings })
       // What happened while it was away first: a run that ended meanwhile ends as it did.
-      for (const report of msg.outbox ?? []) onReport(report)
+      for (const report of msg.outbox ?? []) onReport(report, true)
       // Runs the agent no longer has (it restarted) will never finish, so stop showing them as running.
       const own = [...tasks.values()].filter(t => t.machineId === machine?.id)
-      for (const task of own) if (task.status === 'running' && !msg.running.includes(task.id)) runEnded(task, false)
+      for (const task of own)
+        if (task.status === 'running' && !msg.running.includes(task.id)) runEnded(task, false, true)
+      // Only then their queues, whose new runs the agent couldn't have named as running.
+      for (const task of own) if (!task.closed) sendQueued(task)
       ack(Object.fromEntries(own.map(t => [t.id, t.seq ?? 0])), true)
       sweeping()
     } else if (msg.t === 'task.event' || msg.t === 'task.exit') return onReport(msg)
@@ -1209,6 +1235,22 @@ clients.on('connection', ws => {
         if (peer !== undefined) task.relayed = true
         sendPrompt(task, msg.prompt, images(msg.images))
       } else if (task.status !== 'running') json(agent, { t: 'task.pr', task: taskFor(taskOnly(task)) })
+    } else if (msg.t === 'task.queue' || msg.t === 'task.unqueue') {
+      const task = tasks.get(msg.id)
+      if (!task || task.closed) return
+      if (msg.t === 'task.unqueue') task.queue = task.queue?.filter(q => q.id !== msg.item)
+      else if (typeof msg.prompt !== 'string' || !msg.prompt.trim()) return
+      else {
+        const queue = task.queue ?? []
+        const size = queue.reduce((n, q) => n + q.prompt.length, msg.prompt.length)
+        if (queue.length >= MAX_QUEUED || size > MAX_QUEUE_TEXT)
+          return json(ws, { t: 'notice', text: 'The queue is full; wait for it to go out or remove some' })
+        if (peer !== undefined) task.relayed = true
+        task.queue = [...queue, { id: crypto.randomUUID().slice(0, 8), prompt: msg.prompt }]
+        // Its run may have ended as this was sent, or its queue be waiting for its machine or budget.
+        if (sendQueued(task)) return
+      }
+      taskChanged(task)
     } else if (msg.t === 'term.open') {
       const agent = agentSockets.get(msg.machineId)
       // Stream 0 is the one a terminal waits on, so it retries once the machine is back.

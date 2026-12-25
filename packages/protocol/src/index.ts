@@ -219,6 +219,8 @@ export type Task = {
   /** Whether a paired computer's view started or prompted it: its agents ask before acting on a third computer's
    * machine, and its tools work over the DHT only while that computer is trusted. */
   relayed?: true
+  /** Messages sent while it ran, which the hub sends one by one as each run ends. */
+  queue?: { id: string; prompt: string }[]
 }
 /** `last`: what its CLI reported its session had used by its last run, which a resumed run carries on from. */
 export type Spend = {
@@ -521,6 +523,9 @@ export type ClientRequest =
   | { t: 'task.diff'; id: string }
   | { t: 'task.pr'; id: string }
   | { t: 'task.send'; id: string; prompt: string; images?: Image[] }
+  /** A message for the chat's next run, or now if it has finished; `task.unqueue` takes one back, by its id. */
+  | { t: 'task.queue'; id: string; prompt: string }
+  | { t: 'task.unqueue'; id: string; item: string }
   | { t: 'task.stop'; id: string }
   /** Closes a finished task and the agents it started, once none of them runs. */
   | { t: 'task.close'; id: string }
