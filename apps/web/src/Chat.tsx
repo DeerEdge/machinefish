@@ -4,6 +4,8 @@ import {
   findModel,
   type Image,
   type MachineState,
+  QUEUE_FULL,
+  queueFits,
   type TaskEvent,
   type TaskState,
   unavailable,
@@ -776,6 +778,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
     // Behind any still waiting, so they go in order. They wait on the hub as text, so files go once they're out.
     const queueing = running || queue.length > 0
     if (queueing && sent.length) return setNote('Attach files once the queue is out')
+    if (queueing && !queueFits(queue, prompt)) return setNote(QUEUE_FULL)
     const ok = onSend
       ? onSend(prompt, sent)
       : hub.send(
