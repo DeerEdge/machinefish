@@ -1,4 +1,4 @@
-import { cloneTarget, DEFAULT_FOLDER, type MachineState, type Settings } from '@machinefish/protocol'
+import { cloneParent, cloneTarget, type MachineState, type Settings } from '@machinefish/protocol'
 import { FolderDown, FolderOpen, FolderPlus } from 'lucide-react'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -17,10 +17,8 @@ function FolderForm({ machines, settings, clone, onDone }: Props & { onDone: () 
   const machine = online.find(m => m.id === picked)?.id ?? online[0]?.id ?? ''
   const [url, setUrl] = useState('')
   const target = cloneTarget(url)
-  // A clone goes beside the machine's default folder, which is a repository of its own.
   const [typed, setTyped] = useState<string>()
-  const folder =
-    typed ?? (clone ? (settings.folders?.[machine] ?? DEFAULT_FOLDER).replace(/\/[^/]*\/?$/, '') || '/' : '')
+  const folder = typed ?? (clone ? cloneParent(settings.folders?.[machine]) : '')
   const [browsing, setBrowsing] = useState<string>()
   const checked = useFolders()(machine, folder)
   const [cloning, setCloning] = useState<{ url: string; progress?: string; error?: string }>()
