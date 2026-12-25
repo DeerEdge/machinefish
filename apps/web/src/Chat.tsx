@@ -766,7 +766,8 @@ function Composer({ task, focus, onSend }: ComposerProps) {
   const queue = onSend ? [] : (task.queue ?? [])
   // A running Claude reads a message between its steps, unless others wait to go first; Codex's runs take none.
   const steers = running && task.cli !== 'codex' && !queue.length && !!machine?.steers
-  const send = (typed = text, later = false) => {
+  // `now`: into a running Claude's turn rather than the queue, which shows what waits.
+  const send = (typed = text, now = false) => {
     const [, name = '', arg = ''] = /^\/(\w+)\s*(.*)$/s.exec(typed.trim()) ?? []
     const said = onSend ? undefined : perform(name, arg.trim())
     if (said !== undefined) {
@@ -786,7 +787,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
       ? onSend(prompt, sent)
       : hub.send(
           queueing
-            ? { t: steers && !later && !name ? 'task.steer' : 'task.queue', id: task.id, prompt }
+            ? { t: steers && now && !name ? 'task.steer' : 'task.queue', id: task.id, prompt }
             : { t: 'task.send', id: task.id, prompt, images: sent },
         )
     if (!ok) return
@@ -826,7 +827,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
       {queue.length > 0 && (
         <div className={s.queue}>
           <p>
-            Queued for when it finishes
+            {queue.length} queued · sent in order when it finishes
             {running && (
               <button
                 type="button"
@@ -838,8 +839,9 @@ function Composer({ task, focus, onSend }: ComposerProps) {
               </button>
             )}
           </p>
-          {queue.map(q => (
+          {queue.map((q, i) => (
             <div key={q.id} className={s.queued}>
+              <b>{i + 1}</b>
               <span title={q.prompt}>{q.prompt}</span>
               <button
                 type="button"
@@ -911,7 +913,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
           mic.listening
             ? 'Listening…'
             : steers
-              ? `Working… Enter sends now, ${MAC ? '⌥' : 'Alt+'}Enter queues for when it finishes`
+              ? `Working… Enter queues for when it finishes, ${MAC ? '⌥' : 'Alt+'}Enter sends now`
               : running
                 ? 'Working… Enter queues the next message'
                 : `Ask for changes${onSend ? '' : ', @ to mention, / for commands'}`
@@ -975,8 +977,8 @@ function Composer({ task, focus, onSend }: ComposerProps) {
             type="button"
             className={s.mic}
             aria-label="Queue"
-            title={`Queue for when it finishes (${MAC ? '⌥' : 'Alt+'}Enter)`}
-            onClick={() => send(text, true)}
+            title="Queue for when it finishes (Enter)"
+            onClick={() => send(text)}
           >
             <ListPlus />
           </button>

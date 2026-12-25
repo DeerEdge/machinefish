@@ -24,16 +24,20 @@ const QUIET = new Set(['aborted', 'no-speech'])
 const BLOCKED = 'Microphone blocked'
 
 let worker: Worker | undefined
-function transcribe(audio: Float32Array, onDownload: () => void) {
+function transcribe(audio: Float32Array, final: boolean, onDownload: () => void) {
   worker ??= new Worker(new URL('./speech.worker.ts', import.meta.url), { type: 'module' })
   const w = worker
+  // Whisper makes up words, "you" mostly, for silence.
+  let energy = 0
+  for (const x of audio) energy += x * x
+  if (energy / audio.length < 1e-6) return Promise.resolve('')
   return new Promise<string>((resolve, reject) => {
     w.onmessage = ({ data }: MessageEvent<{ download?: true; text?: string; error?: string }>) => {
       if (data.download) onDownload()
       else if (data.error !== undefined) reject(new Error(data.error))
       else resolve(data.text ?? '')
     }
-    w.postMessage(audio, [audio.buffer])
+    w.postMessage({ audio, final }, [audio.buffer])
   })
 }
 
@@ -88,7 +92,10 @@ async function record(
   source.connect(node)
   node.connect(context.destination)
   const downloading = () => onStatus('Downloading speech model…')
-  const heard = (audio: Float32Array) => transcribe(audio, downloading).finally(() => onStatus(''))
+  const heard = (audio: Float32Array, final = false) =>
+    transcribe(audio, final, downloading).finally(() => onStatus(''))
+  // Nothing after an abort: a message just sent mustn't come back with these words.
+  const tell = (text: string) => state !== 'abort' && onText(text)
   let said = ''
   ;(async () => {
     try {
@@ -96,11 +103,11 @@ async function record(
         const audio = concat(chunks)
         if (audio.length > SEGMENT) {
           const cut = quietest(audio)
-          said = join(said, await heard(audio.slice(0, cut)))
+          said = join(said, await heard(audio.slice(0, cut), true))
           // What came in meanwhile stays.
           chunks = [concat(chunks).slice(cut)]
-          onText(said)
-        } else if (audio.length > RATE / 2) onText(join(said, await heard(audio)))
+          tell(said)
+        } else if (audio.length > RATE / 2) tell(join(said, await heard(audio)))
         await new Promise(r => setTimeout(r, 150))
       }
       for (const track of stream.getTracks()) track.stop()
@@ -108,7 +115,7 @@ async function record(
       void context.close()
       if (state === 'abort') return onEnd()
       const rest = concat(chunks)
-      onText(rest.length > RATE / 10 ? join(said, await heard(rest)) : said)
+      tell(rest.length > RATE / 10 ? join(said, await heard(rest, true)) : said)
       onEnd()
     } catch (e) {
       for (const track of stream.getTracks()) track.stop()
