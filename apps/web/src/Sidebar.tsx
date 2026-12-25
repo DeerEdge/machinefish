@@ -1,5 +1,17 @@
 import type { MachineState, Settings, Task, TaskState, TerminalSession } from '@machinefish/protocol'
-import { FolderGit2, Gauge, Link2, ListChecks, Monitor, Search, SquareTerminal, X } from 'lucide-react'
+import {
+  ChevronDown,
+  ChevronRight,
+  FolderGit2,
+  Gauge,
+  Link2,
+  ListChecks,
+  Monitor,
+  Search,
+  SquareTerminal,
+  X,
+} from 'lucide-react'
+import { useState } from 'react'
 import { AddFolder } from './AddFolder'
 import { AddMachine, viewOf } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
@@ -226,6 +238,19 @@ function folderKey(repo: string, home?: string) {
   return home && (p === home || p.startsWith(`${home}/`)) ? `~${p.slice(home.length)}` : p
 }
 
+// The machines and folders folded away, by `machine` or `machine:folder`, kept across reloads and restarts.
+function useFolded() {
+  const [folded, setFolded] = useState(() => new Set<string>(JSON.parse(localStorage.getItem('folded') ?? '[]')))
+  const toggle = (key: string) => {
+    const next = new Set(folded)
+    if (!next.delete(key)) next.add(key)
+    localStorage.setItem('folded', JSON.stringify([...next]))
+    setFolded(next)
+  }
+  return { folded, toggle }
+}
+const Chevron = ({ open }: { open: boolean }) => (open ? <ChevronDown /> : <ChevronRight />)
+
 /** A machine as a hub sees it: `n`, the joined hub, unless it's this one. */
 type Copy = { m: MachineState; n?: Network }
 // A joined hub's machines and sessions open in its read-only view.
@@ -243,8 +268,11 @@ function MachineTree({
   onOpenMachine,
   onOpenSession,
   sessionKeys,
+  folded,
+  toggle,
 }: Props &
-  Pick<RowProps, 'all' | 'theirs'> & {
+  Pick<RowProps, 'all' | 'theirs'> &
+  ReturnType<typeof useFolded> & {
     copies: Copy[]
     start: StartProps
     sessionKeys: Set<string>
@@ -267,9 +295,20 @@ function MachineTree({
   // Folders cloned or opened here show before any chat runs in them; another hub's settings aren't this one's.
   for (const folder of n ? [] : (start.settings.added?.[m.id] ?? []))
     if (!repos.has(folderKey(folder, m.home))) repos.set(folderKey(folder, m.home), [])
+  const open = !folded.has(m.id)
+  const shut = (repo: string) => folded.has(`${m.id}:${repo}`)
   return (
     <Hub value={n?.hub ?? hub}>
       <div className={s.machineRow}>
+        <button
+          type="button"
+          className={s.fold}
+          aria-expanded={open}
+          aria-label={`${open ? 'Collapse' : 'Expand'} ${m.id}`}
+          onClick={() => toggle(m.id)}
+        >
+          <Chevron open={open} />
+        </button>
         <button
           type="button"
           className={cx(s.row, s.machine, !m.online && s.offline)}
@@ -283,44 +322,54 @@ function MachineTree({
         </button>
         {m.online && starts && <NewTask className={s.add} machine={m.id} {...starts} />}
       </div>
-      {copies.map(c =>
-        c.m.online
-          ? c.m.sessions?.map(t => (
-              <SessionRow
-                key={`${c.n?.key}/${t.sessionId}`}
-                session={t}
-                machineId={m.id}
-                local={!c.n}
-                all={all}
-                theirs={theirs}
-                selected={selected}
-                onOpen={c.n ? viewNetwork(c.n) : worker => onOpenSession(m.id, t.key, worker)}
-                onSelect={onSelect}
-              />
-            ))
-          : [],
-      )}
-      {[...repos].map(([repo, list]) => (
-        <div key={repo}>
-          <div className={s.tasks}>
-            <div className={cx(s.row, s.project)} title={repo}>
-              <FolderGit2 /> {repo.split('/').pop()}
+      {open &&
+        copies.map(c =>
+          c.m.online
+            ? c.m.sessions?.map(t => (
+                <SessionRow
+                  key={`${c.n?.key}/${t.sessionId}`}
+                  session={t}
+                  machineId={m.id}
+                  local={!c.n}
+                  all={all}
+                  theirs={theirs}
+                  selected={selected}
+                  onOpen={c.n ? viewNetwork(c.n) : worker => onOpenSession(m.id, t.key, worker)}
+                  onSelect={onSelect}
+                />
+              ))
+            : [],
+        )}
+      {open &&
+        [...repos].map(([repo, list]) => (
+          <div key={repo}>
+            <div className={s.tasks}>
+              <button
+                type="button"
+                className={cx(s.row, s.project)}
+                title={repo}
+                aria-expanded={!shut(repo)}
+                onClick={() => toggle(`${m.id}:${repo}`)}
+              >
+                <Chevron open={!shut(repo)} /> <FolderGit2 /> {repo.split('/').pop()}
+                {shut(repo) && <span className={s.meta}>{list.length}</span>}
+              </button>
+              {m.online && starts && <NewTask className={s.add} machine={m.id} folder={repo} {...starts} />}
             </div>
-            {m.online && starts && <NewTask className={s.add} machine={m.id} folder={repo} {...starts} />}
+            {!shut(repo) &&
+              list.map(t => (
+                <AgentRow
+                  key={t.id}
+                  task={t}
+                  all={all}
+                  theirs={theirs}
+                  online={m.online && !n}
+                  selected={selected}
+                  onSelect={onSelect}
+                />
+              ))}
           </div>
-          {list.map(t => (
-            <AgentRow
-              key={t.id}
-              task={t}
-              all={all}
-              theirs={theirs}
-              online={m.online && !n}
-              selected={selected}
-              onSelect={onSelect}
-            />
-          ))}
-        </div>
-      ))}
+        ))}
     </Hub>
   )
 }
@@ -354,6 +403,7 @@ export function Sidebar({
     [...machines.map((m): Copy => ({ m })), ...networks.flatMap(n => n.machines.map((m): Copy => ({ m, n })))],
     c => c.m.id,
   )
+  const fold = useFolded()
   const sessionKeys = new Set(
     [...copies.values()].flat().flatMap(({ m }) => (m.online && m.sessions?.map(t => t.key)) || []),
   )
@@ -390,6 +440,7 @@ export function Sidebar({
           theirs={theirs}
           start={{ machines, tasks, settings, onStart: onStartTask }}
           sessionKeys={sessionKeys}
+          {...fold}
           {...props}
         />
       ))}
