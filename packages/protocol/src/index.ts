@@ -18,6 +18,8 @@ export type MachineInfo = {
   memTotal: number
   /** The agent's home folder, which task folders may name as `~`. */
   home?: string
+  /** Its agent hands a running Claude the messages sent meanwhile (`task.steer`); an older one only queues them. */
+  steers?: true
 }
 
 /** A process on the machine. `cpu` is percent of one core (can exceed 100); `mem` is resident bytes. */
@@ -411,10 +413,22 @@ export type TaskReport =
 /** How a chat's move went, or `moving` while it still is (see the move_to_repo tool). */
 export type Moved = { id: string; repo?: string; error?: string; moving?: true }
 
+/** A `task.steer` its run could no longer take, as it was ending or gone, for the hub to queue instead; `key` names it
+ * until the hub acknowledges it (`task.unsteered`), however often it's resent. */
+export type Bounced = { key: string; id: string; prompt: string }
+
 export type AgentMessage =
   /** `outbox`: the reports the hub hasn't acknowledged, which it handles first; `running`: ids of the tasks this agent
-   * is still running, so the hub can fail the ones that then still run there, which the agent lost. */
-  | { t: 'hello'; machine: MachineInfo; running: string[]; outbox: TaskReport[]; moves?: Moved[] }
+   * is still running, so the hub can fail the ones that then still run there, which the agent lost; `bounced`: the
+   * `task.steer`s it sent back that the hub hasn't acknowledged. */
+  | {
+      t: 'hello'
+      machine: MachineInfo
+      running: string[]
+      outbox: TaskReport[]
+      moves?: Moved[]
+      bounced?: Bounced[]
+    }
   | ({ t: 'stats' } & Stats)
   | { t: 'term.exit'; stream: number }
   | TaskReport
@@ -422,6 +436,7 @@ export type AgentMessage =
   | { t: 'task.closed'; id: string; kept: boolean; error?: string }
   /** How `task.move` went: the repository the chat's worktree is in now (home as `~`), moved or not, and any error. */
   | { t: 'task.moved'; id: string; repo?: string; error?: string }
+  | ({ t: 'task.steer' } & Bounced)
   /** The machine's task branches, on connecting and after anything that may change them. */
   | { t: 'branches'; branches: Branch[] }
   /** How merging or deleting a branch went, for the user. */
@@ -473,6 +488,10 @@ export type HubMessage =
   | { t: 'task.diff'; id: string }
   | { t: 'task.pr'; task: Task }
   | { t: 'task.send'; task: Task; prompt: string; token?: string; images?: Image[] }
+  /** A message for a running Claude run to read now; `text`: as the user typed it, for the chat, whose `prompt` event
+   * carries `key`, as a `task.steer` back does when the run can't take it. */
+  | { t: 'task.steer'; key: string; id: string; prompt: string; text: string }
+  | { t: 'task.unsteered'; key: string }
   | { t: 'task.stop'; id: string }
   /** Per task, the number of the last report the hub stored: the agent drops its reports up to it. `all`: the answer
    * to its hello, listing every task of the machine the hub has, so the agent drops the reports of any other. */
@@ -544,6 +563,8 @@ export type ClientRequest =
   | { t: 'task.send'; id: string; prompt: string; images?: Image[] }
   /** A message for the chat's next run, or now if it has finished; `task.unqueue` takes one back, by its id. */
   | { t: 'task.queue'; id: string; prompt: string }
+  /** A message for a running Claude chat to read between its steps, or else as `task.queue`. */
+  | { t: 'task.steer'; id: string; prompt: string }
   | { t: 'task.unqueue'; id: string; item: string }
   | { t: 'task.stop'; id: string }
   /** Closes a finished task and the agents it started, once none of them runs. */

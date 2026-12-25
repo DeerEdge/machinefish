@@ -9,6 +9,7 @@ import { format } from 'node:util'
 import {
   type AgentMessage,
   type Answer,
+  type Bounced,
   CATALOG,
   CHAT_ACCESS,
   CHAT_HISTORY,
@@ -383,10 +384,10 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
   if (held || !sendQueued(task)) taskChanged(task)
 }
 /** Adds a message to a chat's queue; false if that's full. */
-function enqueue(task: TaskState, prompt: string) {
+function enqueue(task: TaskState, prompt: string, id = crypto.randomUUID().slice(0, 8)) {
   const queue = task.queue ?? []
   if (!queueFits(queue, prompt)) return false
-  task.queue = [...queue, { id: crypto.randomUUID().slice(0, 8), prompt }]
+  task.queue = [...queue, { id, prompt }]
   return true
 }
 /** Sends a finished chat's next queued message; one its provider's budget won't pay for waits, with a note, as does
@@ -510,6 +511,28 @@ function sendPrompt(task: TaskState, prompt: string, images: Image[] = []) {
     images,
     token: tokenFor(task),
   })
+  return true
+}
+
+// Steers sent to agents, until the chat shows them or they come back; ones an agent's hello finds left were lost on
+// the way, so they're queued.
+const steering = new Map<string, Bounced>()
+/** Hands a running Claude run a message to read between its steps; false if it can't take one (Codex's can't), or
+ * messages already wait in the queue, which go first. A slash command waits for the next run, where the agent acts
+ * on its own (/clear) and Claude runs it as a command rather than reading it mid-turn. */
+function steer(task: TaskState, prompt: string) {
+  const agent = agentSockets.get(task.machineId)
+  const ready =
+    !prompt.trimStart().startsWith('/') &&
+    task.status === 'running' &&
+    task.cli !== 'codex' &&
+    !task.queue?.length &&
+    !moving.has(task.id) &&
+    machines.get(task.machineId)?.steers
+  if (agent?.readyState !== WebSocket.OPEN || !ready) return false
+  const key = crypto.randomUUID().slice(0, 8)
+  steering.set(key, { key, id: task.id, prompt })
+  json(agent, { t: 'task.steer', key, id: task.id, prompt: withChats(prompt), text: prompt })
   return true
 }
 
@@ -771,6 +794,7 @@ const CHAT = new Set([
   'task.start',
   'task.send',
   'task.queue',
+  'task.steer',
   'task.unqueue',
   'task.stop',
   'task.model',
@@ -913,11 +937,24 @@ function endStreams(match: (s: { client: WebSocket; agent: WebSocket }) => boole
   }
 }
 
+// The steers agents sent back that are queued already, by key, as an agent resends one the hub didn't acknowledge.
+const requeued = new Set<string>()
 agents.on('connection', ws => {
   let machine: MachineState | undefined
   // Once what came before is on disk, so a hub crash can't lose what the agent then drops.
   const ack = (seqs: Record<string, number>, all?: true) =>
     persist(async () => json(ws, { t: 'task.acked', seqs, all }))
+  /** Queues a steer its run couldn't take, once however often the agent sends it, and acknowledges it once saved. */
+  function requeue(b: Bounced) {
+    steering.delete(b.key)
+    const task = tasks.get(b.id)
+    if (task && task.machineId === machine?.id && !task.closed && !requeued.has(b.key)) {
+      requeued.add(b.key)
+      if (!enqueue(task, b.prompt, b.key)) addEvent(task, { type: 'note', text: QUEUE_FULL, uuid: crypto.randomUUID() })
+      else if (!sendQueued(task)) taskChanged(task)
+    }
+    persist(async () => json(ws, { t: 'task.unsteered', key: b.key }))
+  }
   function onReport(msg: TaskReport, held?: true) {
     const task = tasks.get(msg.id)
     if (!task || task.machineId !== machine?.id) return
@@ -939,6 +976,16 @@ agents.on('connection', ws => {
     if (msg.t === 'task.exit') runEnded(task, msg.ok, held)
     else {
       if (msg.event.type === 'assistant') partials.delete(task.id)
+      // Claude read it, so a copy a reconnect queued meanwhile mustn't go out again.
+      if (msg.event.type === 'prompt' && msg.event.key) {
+        const key = String(msg.event.key)
+        steering.delete(key)
+        const queue = task.queue?.filter(q => q.id !== key)
+        if (queue?.length !== task.queue?.length) {
+          task.queue = queue
+          taskChanged(task)
+        }
+      }
       addEvent(task, msg.seq ? { ...msg.event, seq: msg.seq } : msg.event)
     }
     // A long run's reports are acknowledged now and then, so the agent's outbox stays small.
@@ -1011,6 +1058,8 @@ agents.on('connection', ws => {
       }
       // Once applied, or for a chat that's gone, so the agent stops telling them.
       for (const m of moves.values()) if (!m.moving) json(ws, { t: 'task.moved', id: m.id })
+      for (const b of msg.bounced ?? []) requeue(b)
+      for (const b of steering.values()) if (tasks.get(b.id)?.machineId === machine.id) requeue(b)
       // Only then their queues, whose new runs the agent couldn't have named as running.
       for (const task of own) if (!task.closed) sendQueued(task)
       ack(Object.fromEntries(own.map(t => [t.id, t.seq ?? 0])), true)
@@ -1021,7 +1070,8 @@ agents.on('connection', ws => {
       diffRequests.delete(msg.id)
       if (client && tasks.get(msg.id)?.machineId === machine?.id) json(client, msg)
       return
-    } else if (msg.t === 'task.closed') {
+    } else if (msg.t === 'task.steer') requeue(msg)
+    else if (msg.t === 'task.closed') {
       const task = closing.get(msg.id)
       if (!task || task.machineId !== machine?.id) return
       closing.delete(msg.id)
@@ -1376,14 +1426,15 @@ clients.on('connection', ws => {
           else if (!enqueue(task, msg.prompt)) json(ws, { t: 'notice', text: QUEUE_FULL })
           else taskChanged(task)
       } else if (task.status !== 'running') json(agent, { t: 'task.pr', task: taskFor(taskOnly(task)) })
-    } else if (msg.t === 'task.queue' || msg.t === 'task.unqueue') {
+    } else if (msg.t === 'task.queue' || msg.t === 'task.unqueue' || msg.t === 'task.steer') {
       const task = tasks.get(msg.id)
       if (!task || task.closed) return
       if (msg.t === 'task.unqueue') task.queue = task.queue?.filter(q => q.id !== msg.item)
       else if (typeof msg.prompt !== 'string' || !msg.prompt.trim()) return
       else {
-        if (!enqueue(task, msg.prompt)) return json(ws, { t: 'notice', text: QUEUE_FULL })
         if (peer !== undefined) task.relayed = true
+        if (msg.t === 'task.steer' && steer(task, msg.prompt)) return
+        if (!enqueue(task, msg.prompt)) return json(ws, { t: 'notice', text: QUEUE_FULL })
         // Its run may have ended as this was sent, or its queue be waiting for its machine or budget.
         if (sendQueued(task)) return
       }

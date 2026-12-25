@@ -56,6 +56,7 @@ import { DictationOff } from './DictationOff'
 import { useDictation } from './dictation'
 import { Hub } from './hub'
 import { ModelOptions } from './ModelOptions'
+import { MAC } from './Search'
 import { STARTS, Subagent, Workspace } from './Subagent'
 import { GoalList, progress } from './Tasks'
 
@@ -764,7 +765,9 @@ function Composer({ task, focus, onSend }: ComposerProps) {
     }
   }
   const queue = onSend ? [] : (task.queue ?? [])
-  const send = (typed = text) => {
+  // A running Claude reads a message between its steps, unless others wait to go first; Codex's runs take none.
+  const steers = running && task.cli !== 'codex' && !queue.length && !!machine?.steers
+  const send = (typed = text, later = false) => {
     const [, name = '', arg = ''] = /^\/(\w+)\s*(.*)$/s.exec(typed.trim()) ?? []
     const said = onSend ? undefined : perform(name, arg.trim())
     if (said !== undefined) {
@@ -779,10 +782,13 @@ function Composer({ task, focus, onSend }: ComposerProps) {
     const queueing = running || queue.length > 0
     if (queueing && sent.length) return setNote('Attach files once the queue is out')
     if (queueing && !queueFits(queue, prompt)) return setNote(QUEUE_FULL)
+    // A slash command waits for the next run, judged as typed: /verify expands into text the hub can't tell apart.
     const ok = onSend
       ? onSend(prompt, sent)
       : hub.send(
-          queueing ? { t: 'task.queue', id: task.id, prompt } : { t: 'task.send', id: task.id, prompt, images: sent },
+          queueing
+            ? { t: steers && !later && !name ? 'task.steer' : 'task.queue', id: task.id, prompt }
+            : { t: 'task.send', id: task.id, prompt, images: sent },
         )
     if (!ok) return
     mic.cancel()
@@ -905,9 +911,11 @@ function Composer({ task, focus, onSend }: ComposerProps) {
         placeholder={
           mic.listening
             ? 'Listening…'
-            : running
-              ? 'Working… Enter queues the next message'
-              : `Ask for changes${onSend ? '' : ', @ to mention, / for commands'}`
+            : steers
+              ? `Working… Enter sends now, ${MAC ? '⌥' : 'Alt+'}Enter queues for when it finishes`
+              : running
+                ? 'Working… Enter queues the next message'
+                : `Ask for changes${onSend ? '' : ', @ to mention, / for commands'}`
         }
         onChange={e => {
           setText(e.target.value)
@@ -933,7 +941,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
           }
           if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return
           e.preventDefault()
-          send()
+          send(text, e.altKey)
         }}
       />
       <div className={s.bar}>
