@@ -54,6 +54,7 @@ type Orchestrator = {
   chat: boolean
   /** A task chat removed from the sidebar. */
   hidden?: boolean
+  loop?: Task['loop']
 }
 
 type Props = {
@@ -156,6 +157,7 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession, onStart, chats }
         tree: rollup(t.id, tasks),
         chat: isChat(t.repo, machines.find(m => m.id === t.machineId)?.home),
         hidden: t.hidden,
+        loop: t.loop,
       })),
   ]
     .filter(o => (!only || o.machine === only) && (!onlyChats || o.chat))
@@ -197,6 +199,7 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession, onStart, chats }
             {o.tree && <span className={s.meta}>{[o.tree.running, o.tree.cost].filter(Boolean).join(' · ')}</span>}
             <span className={s.meta}>{o.machine}</span>
             <span className={s.meta}>{o.goals.length ? progress(o.goals) : 'no goal list'}</span>
+            {o.loop && <span className={s.meta}>{`loop ${o.loop.runs}/${o.loop.max}`}</span>}
           </button>
           {o.hidden && (
             <div className={s.branch}>

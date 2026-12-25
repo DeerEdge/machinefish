@@ -19,6 +19,7 @@ import {
   MessageSquare,
   MessageSquarePlus,
   Monitor,
+  Repeat,
   Search,
   SquareTerminal,
   X,
@@ -27,7 +28,7 @@ import { type MouseEvent, useEffect, useState } from 'react'
 import { AddFolder } from './AddFolder'
 import { AddMachine } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
-import { now, rollup, titleOf } from './activity'
+import { loopLine, loopNext, now, rollup, titleOf } from './activity'
 import { Hub, hub } from './hub'
 import { Menu, type Option } from './Menu'
 import { NewTask, type Props as StartProps } from './NewTask'
@@ -148,13 +149,17 @@ function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, 
             onClick={() => onSelect(t.id, from?.key)}
             onContextMenu={openMenu}
           >
-            <Dot status={t.status} at={t.last ?? 0} />
+            {/* A looping chat is waiting for its next run, not asleep. */}
+            <Dot status={t.status} at={t.loop ? undefined : (t.last ?? 0)} />
             <AgentLogo agent={t.cli ?? 'claude'} />
             <span className={s.text}>
               <span className={s.title}>{titleOf(t)}</span>
-              {(t.status === 'running' || tree?.running) && (
-                <span className={s.now}>
-                  {[tree?.running, t.status === 'running' && now(t, all)].filter(Boolean).join(' · ')}
+              {(t.status === 'running' || tree?.running || t.loop) && (
+                <span className={s.now} title={t.loop && loopLine(t.loop, t.status === 'running')}>
+                  {t.loop && <Repeat aria-label="Looping" />}
+                  {[tree?.running, t.status === 'running' ? now(t, all) : t.loop && loopNext(t.loop, false, true)]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </span>
               )}
             </span>

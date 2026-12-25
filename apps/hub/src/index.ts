@@ -52,7 +52,7 @@ import {
   unframe,
 } from '@machinefish/protocol'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
-import { type Hub, output, runRefused, type StartFields, serveMcp } from './mcp.ts'
+import { type Hub, limitsReset, output, report, root, runRefused, type StartFields, serveMcp } from './mcp.ts'
 import {
   answer,
   claim,
@@ -295,6 +295,7 @@ function addEvent(task: TaskState, received: TaskEvent) {
   task.goals = goals
   taskChanged(task)
 }
+const note = (task: TaskState, text: string) => addEvent(task, { type: 'note', text, uuid: crypto.randomUUID() })
 /** Adds a run's tokens to its task's spend, and its cost when an API key pays for it: Claude's as it reports it,
  * Codex's as its tokens at the catalog price, cached input in full, so a budget errs on the safe side. */
 function addSpend(task: TaskState, e: TaskEvent) {
@@ -382,9 +383,85 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
     addEvent(task, { type: 'assistant', message, interrupted: true, uuid: crypto.randomUUID() })
   }
   task.status = ok ? 'done' : 'failed'
-  stopping.delete(task.id)
+  const stopped = stopping.delete(task.id)
+  const { loop } = task
+  // A self-paced loop's run that asked for no other was its last; a failed run gets one more go, in a minute.
+  if (loop && !loop.paused && ok && !loop.every && !loop.next) endLoop(task, 'its run asked for no other')
+  else if (loop && !loop.paused && !ok && loop.failed) endLoop(task, 'two runs failed in a row', true)
+  else if (loop && !loop.paused)
+    task.loop = { ...loop, failed: ok ? undefined : true, next: loop.next ?? Date.now() + LOOP_MIN }
   // What the user sent meanwhile goes next, however the run ended: stopping it is how they send it now.
   if (held || !sendQueued(task)) taskChanged(task)
+  if (held) return
+  // A stopped agent's end is no news to wake its orchestrator with.
+  if (!stopped) wakeParent(task)
+  tick()
+}
+
+// A loop's limits: so many runs, a week, and no more often than every minute.
+const LOOP_RUNS = 25
+const LOOP_AGE = 7 * 86_400_000
+const LOOP_MIN = 60_000
+const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+/** Ends a chat's loop, or with `pause` holds it until it's resumed, and says so in the chat. */
+function endLoop(task: TaskState, why = '', pause?: true) {
+  if (!task.loop || (pause && task.loop.paused)) return
+  const said = `${pause ? 'paused' : 'ended'}${why && `: ${why}`}`
+  task.loop = pause ? { ...task.loop, paused: said } : undefined
+  note(task, `Loop ${said}`)
+  taskChanged(task)
+}
+/** Sends each loop's prompt once it's due, resuming its chat's session: once however long ago that was, so a stretch
+ * asleep or offline is one run, not one per interval missed, and not while the chat, an agent it started or a message
+ * queued for it is still at it. Run every 15 s, and as runs end and machines connect. */
+function tick() {
+  const now = Date.now()
+  for (const task of tasks.values()) {
+    const { loop } = task
+    if (!loop || loop.paused || task.status === 'running') continue
+    if (loop.runs >= loop.max || now - loop.since > LOOP_AGE) {
+      endLoop(task, loop.runs >= loop.max ? `it ran ${loop.max} times` : 'it began a week ago')
+      wakeParent(task)
+      continue
+    }
+    if (!loop.next || loop.next > now || task.queue?.length || family(task).some(t => t.status === 'running')) continue
+    if (agentSockets.get(task.machineId)?.readyState !== WebSocket.OPEN || moving.has(task.id)) continue
+    const over = runRefused(hub, task)
+    const reset = limitsReset(hub, task)
+    if (over) endLoop(task, over, true)
+    else if (reset) {
+      task.loop = { ...loop, next: reset }
+      note(task, `Loop waits until ${clock(reset)}: its plan's limit is 90% used or more`)
+      taskChanged(task)
+    } else {
+      // On its times, so the ticks' seconds don't add up; from now after a stretch missed.
+      const next = loop.every && (loop.next + loop.every > now ? loop.next : now) + loop.every
+      task.loop = { ...loop, runs: loop.runs + 1, next }
+      sendPrompt(task, loop.prompt, [], undefined, `Loop run ${loop.runs + 1}`)
+    }
+  }
+}
+
+// When each chat's agents last woke an orchestrator among them, so their ends can't keep one another running. Kept in
+// memory only: a restarted hub counts from none again.
+const wakes = new Map<string, number[]>()
+/** Tells `agent`'s idle orchestrator how its agents did once the last of them ends, as its wait would have had it not
+ * ended its turn first, and closes them likewise; at most 10 times an hour for all under one chat. */
+function wakeParent(agent: Task) {
+  const parent = tasks.get(agent.parentId ?? '')
+  const agents = [...tasks.values()].filter(t => t.parentId === agent.parentId && !t.closed)
+  if (!parent || parent.closed || parent.status === 'running' || !agents.length) return
+  // One still looping has more to do; one whose loop is paused waits for the user, not to be waited for.
+  if (agents.some(t => t.status === 'running' || (t.loop && !t.loop.paused))) return
+  const chat = root(hub, parent.id)
+  const recent = (wakes.get(chat) ?? []).filter(at => at > Date.now() - 3_600_000)
+  const why = recent.length >= 10 ? 'they woke this chat 10 times in an hour' : runRefused(hub, parent)
+  if (why) return note(parent, `Its agents finished, but it isn't told: ${why}`)
+  wakes.set(chat, [...recent, Date.now()])
+  const text = `Your agents have all finished, and are closed as after wait: their worktrees are gone, their branches yours to merge or verify. Their reports:\n\n${JSON.stringify(agents.map(report), null, 2)}`
+  // With its machine away, it waits in the chat's queue.
+  if (!sendPrompt(parent, text, [], undefined, 'Agents finished') && enqueue(parent, text)) taskChanged(parent)
+  for (const t of agents) closeTask(t, true)
 }
 /** Adds a message to a chat's queue; false if that's full. */
 function enqueue(task: TaskState, prompt: string, id = crypto.randomUUID().slice(0, 8)) {
@@ -410,8 +487,13 @@ function sendQueued(task: TaskState) {
   return false
 }
 // The agent's stream has only Claude's side of the conversation.
-const addPrompt = (task: TaskState, text: string, images?: { name: string; file?: string }[], key?: string) =>
-  addEvent(task, { type: 'prompt', text, images, key, uuid: crypto.randomUUID() })
+const addPrompt = (
+  task: TaskState,
+  text: string,
+  images?: { name: string; file?: string }[],
+  key?: string,
+  label?: string,
+) => addEvent(task, { type: 'prompt', text, images, key, label, uuid: crypto.randomUUID() })
 // The images the hub keeps from prompts, by names of its own making, so a chat can ask for nothing else.
 const KEPT_IMAGE = /^[\w-]+\.(png|jpe?g|gif|webp)$/
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i
@@ -447,8 +529,10 @@ const images = (list: unknown): Image[] =>
 // An orchestrator's key to the hub's MCP tools: its id, signed by this hub, so a run keeps its tools when the hub
 // restarts under it; it goes only to its agent, never to browsers.
 const tokenOf = (id: string) => `${id}.${createHmac('sha256', mcpKey).update(id).digest('base64url')}`
-// A paired computer's chat runs as a plain chat: its tools could reach machines that computer may not.
-const tokenFor = ({ id, role, peer }: Task) => (role === 'orchestrator' && !peer ? tokenOf(id) : undefined)
+// A paired computer's chat runs as a plain chat: its tools could reach machines that computer may not. Any chat gets
+// its key while it loops, which then opens the wake tool alone (see mcp.ts's offered).
+const tokenFor = ({ id, role, peer, loop }: Task) =>
+  (role === 'orchestrator' && !peer) || loop ? tokenOf(id) : undefined
 // Terminals' keys to the same tools, by key: a stand-in caller named by the terminal, so the agents it starts are its
 // children. Only agents on this computer may register them, as shells open and close and on reconnecting; they go when
 // their shell does or its agent disconnects.
@@ -481,8 +565,8 @@ function startTask({ role, ...fields }: StartFields) {
 }
 
 /** Resumes a finished run with a follow-up; false while it runs or when its machine is offline. `key`: the queued
- * message it is. */
-function sendPrompt(task: TaskState, prompt: string, images: Image[] = [], key?: string) {
+ * message it is; `label`: what the chat calls one the hub sends by itself. */
+function sendPrompt(task: TaskState, prompt: string, images: Image[] = [], key?: string, label?: string) {
   const agent = agentSockets.get(task.machineId)
   if (agent?.readyState !== WebSocket.OPEN || task.status === 'running' || moving.has(task.id)) return false
   task.status = 'running'
@@ -500,7 +584,7 @@ function sendPrompt(task: TaskState, prompt: string, images: Image[] = [], key?:
       for (const [i, { file }] of kept.entries())
         if (file) await writeFile(path.join(dir, file), Buffer.from(images[i].data, 'base64'))
     })
-  addPrompt(task, prompt, kept.length ? kept : undefined, key)
+  addPrompt(task, prompt, kept.length ? kept : undefined, key, label)
   json(agent, {
     t: 'task.send',
     task: taskFor(taskOnly(task)),
@@ -545,11 +629,13 @@ const bump = (id: string) => epochs.set(id, (epochs.get(id) ?? 0) + 1)
 function stopTask(task: TaskState, peer?: string) {
   const under = (t: Task): TaskState[] =>
     [...tasks.values()].filter(c => c.parentId === t.id).flatMap(c => [c, ...under(c)])
-  const agents = under(task).filter(
-    t => t.status === 'running' && (peer === undefined || viewMay(peer, { t: 'task.stop', id: t.id })),
-  )
+  const all = under(task).filter(t => peer === undefined || viewMay(peer, { t: 'task.stop', id: t.id }))
+  const agents = all.filter(t => t.status === 'running')
   let sent = 0
-  for (const t of [task, ...agents].filter(t => t.status === 'running')) {
+  const running = [task, ...agents].filter(t => t.status === 'running')
+  // A loop would send its next run, undoing the stop, so each waits to be resumed: between runs too.
+  for (const t of [task, ...all]) endLoop(t, 'it was stopped', true)
+  for (const t of running) {
     const agent = agentSockets.get(t.machineId)
     // Kept until the run ends, as a connection can drop with the stop unsent: its agent's hello gets it again.
     stopping.add(t.id)
@@ -649,6 +735,7 @@ function closeTask(task: TaskState, keep = false, discard = false) {
   for (const t of open) {
     cleanUp(t)
     t.closed = true
+    t.loop = undefined
     taskChanged(t)
   }
 }
@@ -797,6 +884,7 @@ const CHAT = new Set([
   'task.queue',
   'task.steer',
   'task.unqueue',
+  'task.loop',
   'task.stop',
   'task.model',
   'task.pr',
@@ -821,7 +909,8 @@ function viewMay(key: string, msg?: ClientRequest) {
     return !!request && ours(request.from) && ours(request.to)
   }
   // A computer picks its own permission as it pairs, so this hub's choice to share there counts too.
-  if (!CHAT.has(msg.t) || !mutual(key)) return false
+  // A loop keeps prompting by itself, so only a trusted computer's view may start or change one.
+  if (!CHAT.has(msg.t) || !mutual(key) || (msg.t === 'task.loop' && !trust)) return false
   // Chats of its own, not agents of this hub's orchestrators; trusted, agents of any chat on those machines.
   if (msg.t === 'task.start' && msg.parentId !== undefined && !(trust && ours(tasks.get(msg.parentId)?.machineId)))
     return false
@@ -895,6 +984,21 @@ const hub: Hub = {
   budget: (p: Provider) => {
     const limit = settings.budgets?.[p]
     return limit === undefined ? undefined : { cap: limit, spent: thisMonth()[p] ?? 0 }
+  },
+  wake: (task, seconds, reason) => {
+    const { loop } = task
+    if (!loop) throw new Error('This chat is not in a loop.')
+    const why = reason.trim().slice(0, 200)
+    if (seconds === undefined) {
+      endLoop(task, why || 'its agent ended it')
+      return 'The loop is over.'
+    }
+    if (loop.every) throw new Error('This loop runs on a fixed interval; only stop: true changes it.')
+    const next = Date.now() + Math.min(3600, Math.max(60, seconds || 0)) * 1000
+    task.loop = { ...loop, next }
+    note(task, `Next loop run at ${clock(next)}${why && `: ${why}`}`)
+    taskChanged(task)
+    return `You get the loop's prompt again at ${clock(next)}. End your turn now.`
   },
 }
 
@@ -1039,6 +1143,7 @@ agents.on('connection', ws => {
       saveSeen()
       // They'd change the paired computer's own Claude Code setup.
       if (!key) json(ws, { t: 'settings', settings })
+      const ran = [...tasks.values()].filter(t => t.machineId === id && t.status === 'running' && !stopping.has(t.id))
       // What happened while it was away first: a run that ended meanwhile ends as it did.
       for (const report of msg.outbox ?? []) onReport(report, true)
       // Runs the agent no longer has (it restarted) will never finish, so stop showing them as running.
@@ -1072,6 +1177,9 @@ agents.on('connection', ws => {
       for (const b of steering.values()) if (tasks.get(b.id)?.machineId === machine.id) requeue(b)
       // Only then their queues, whose new runs the agent couldn't have named as running.
       for (const task of own) if (!task.closed) sendQueued(task)
+      // Those that ended while it was away tell their orchestrators only now, as a held end doesn't.
+      for (const task of ran) wakeParent(task)
+      tick()
       ack(Object.fromEntries(own.map(t => [t.id, t.seq ?? 0])), true)
       sweeping()
     } else if (msg.t === 'task.event' || msg.t === 'task.exit') return onReport(msg)
@@ -1449,6 +1557,21 @@ clients.on('connection', ws => {
         if (sendQueued(task)) return
       }
       taskChanged(task)
+    } else if (msg.t === 'task.loop') {
+      const task = tasks.get(msg.id)
+      if (!task || task.closed) return
+      const { loop, paused } = msg
+      if (loop) {
+        const every = typeof loop.every === 'number' && loop.every > 0 ? Math.max(LOOP_MIN, loop.every) : undefined
+        if (!fits(loop.prompt, 1e5) || !loop.prompt.trim()) return
+        if (peer !== undefined) task.relayed = true
+        task.loop = { prompt: loop.prompt, every, next: Date.now(), runs: 0, max: LOOP_RUNS, since: Date.now() }
+      } else if (paused !== false) return endLoop(task, '', paused)
+      // Resumed, it keeps to its times; a self-paced one stopped mid-run has none, so it goes now.
+      else if (task.loop)
+        task.loop = { ...task.loop, paused: undefined, failed: undefined, next: task.loop.next ?? Date.now() }
+      taskChanged(task)
+      tick()
     } else if (msg.t === 'term.open') {
       const agent = agentSockets.get(msg.machineId)
       // Stream 0 is the one a terminal waits on, so it retries once the machine is back.
@@ -1759,3 +1882,4 @@ await openP2p(DATA, server, notice => {
     }
 })
 listen()
+setInterval(tick, 15_000)

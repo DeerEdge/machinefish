@@ -890,11 +890,12 @@ async function codex(task: Task, prompt: string, token?: string, session?: strin
   // Events in order, though translating one may wait for an image.
   let translated = Promise.resolve()
   let orchestrator: CodexOrchestrator | undefined
-  if (task.role === 'orchestrator' && token)
+  if (task.role === 'orchestrator' && !task.peer && token)
     orchestrator = { mcpUrl: MCP_URL, gitDir: await run('git', ['rev-parse', '--absolute-git-dir'], dir) }
+  else if (token) orchestrator = { mcpUrl: MCP_URL }
   // The repository's git dir, which an orchestrator's commits write and a sandboxed run may read only some of.
   const commonDir =
-    orchestrator || task.role === 'verifier' || access(task) === 'sandboxed'
+    orchestrator?.gitDir || task.role === 'verifier' || access(task) === 'sandboxed'
       ? await run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], dir)
       : ''
   spawnRun(
@@ -921,7 +922,13 @@ async function codex(task: Task, prompt: string, token?: string, session?: strin
 async function claudeArgs(task: Task, token?: string) {
   const dir = path.join(WORKTREES, task.id)
   const gitDir = await run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], dir)
-  return [...modelArgs(task), ...(await roleArgs(task, MCP_URL, gitDir, token, access(task)))]
+  return [
+    ...modelArgs(task),
+    ...(await roleArgs(task, MCP_URL, gitDir, token, access(task))),
+    // Claude Code's own schedules end with the run; /loop is what lasts.
+    '--disallowedTools',
+    ...['CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup', 'RemoteTrigger'],
+  ]
 }
 
 /** The branch a repository has checked out, or its commit if HEAD is detached; fails if it has no commit. */

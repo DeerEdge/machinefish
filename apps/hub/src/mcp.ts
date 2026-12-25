@@ -33,6 +33,9 @@ export type Hub = {
   epoch: (id: string) => number
   /** A provider's monthly budget and what API keys paid it this month, when it has one. */
   budget: (provider: Provider) => { cap: number; spent: number } | undefined
+  /** Sends a self-paced loop's chat its prompt again in so many seconds, or with none ends its loop; resolves to what
+   * to tell its agent. */
+  wake: (task: TaskState, seconds: number | undefined, reason: string) => string
 }
 type Args = Record<string, unknown>
 export type StartFields = Omit<Task, 'id' | 'status' | 'role'> & {
@@ -61,12 +64,16 @@ export function output(t: TaskState) {
   return ''
 }
 
-/** A run's status and answer; a verifier's answer ends in a verdict line, pulled out here. */
-function report(t: TaskState) {
+/** A run's status and answer, and for a failed one its last error; a verifier's answer ends in a verdict line,
+ * pulled out here. */
+export function report(t: TaskState) {
   if (t.status === 'running') return summary(t)
   const text = output(t)
   const verdict = t.role === 'verifier' ? text.match(/VERDICT: (PASS|FAIL)/)?.[1] : undefined
-  return { ...summary(t), verdict, output: text }
+  // Of this run only: an earlier one's isn't why this one failed.
+  const run = t.events.slice(t.events.findLastIndex(e => e.type === 'prompt') + 1)
+  const error = t.status === 'failed' ? run.findLast(e => e.type === 'error')?.message : undefined
+  return { ...summary(t), verdict, output: text, error }
 }
 
 const str = { type: 'string' } as const
@@ -131,7 +138,24 @@ const tools = {
     },
     ['repo'],
   ),
+  wake: tool(
+    "Only while this chat is in a loop. In a self-paced one, call it once, last, in every run: machinefish sends the loop's prompt again after delay_seconds, picked from what you're waiting for, not from habit (a build that takes 8 minutes: one check after about 480, not eight after 60; nothing specific to watch: 1200 to 1800). A run that ends without it ends the loop. With stop: true it ends the loop now, self-paced or not, once its work is done.",
+    {
+      delay_seconds: { type: 'number', description: '60 to 3600; anything else is clamped.' },
+      reason: {
+        ...str,
+        description: "One short sentence on what you're waiting for or why it's over; the user sees it.",
+      },
+      stop: { type: 'boolean' },
+    },
+  ),
 }
+/** The tools `caller` has: an orchestrator all of them, wake only while it loops; any other chat, whose key the hub
+ * gives its runs only while it loops, wake alone. */
+const offered = (caller: TaskState) =>
+  Object.entries(tools).filter(([name]) =>
+    name === 'wake' ? caller.loop : caller.role === 'orchestrator' && !caller.peer,
+  )
 
 /** How much of a subscription's plan limits are used, as the machine last read them; a window since reset counts as
  * unused. */
@@ -162,7 +186,7 @@ function overBudget(hub: Pick<Hub, 'budget'>, m: Model = CATALOG[0], machine: Ma
 }
 
 /** The chat (or terminal) the agent `id` was started under, however deep. */
-function root(hub: Pick<Hub, 'tasks'>, id: string): string {
+export function root(hub: Pick<Hub, 'tasks'>, id: string): string {
   const parent = hub.tasks.get(id)?.parentId
   return parent ? root(hub, parent) : id
 }
@@ -184,6 +208,15 @@ export function runRefused(
   const machine = hub.machines.get(task.machineId)
   const m = findModel(task.model) ?? CATALOG.find(m => m.cli === (task.cli ?? 'claude'))
   return machine && overBudget(hub, m, machine)
+}
+
+/** When `task`'s subscription has room again, if a window of its plan's limits is 90% used or more (in an hour, where
+ * the machine doesn't know): a loop waits for that rather than use up what's left. */
+export function limitsReset(hub: Pick<Hub, 'machines'>, task: Pick<Task, 'machineId' | 'model' | 'cli'>) {
+  const machine = hub.machines.get(task.machineId)
+  const m = findModel(task.model) ?? CATALOG.find(m => m.cli === (task.cli ?? 'claude'))
+  const full = (machine && m && planLimits(m, machine))?.filter(l => l.usedPercent >= 90) ?? []
+  if (full.length) return Math.max(...full.map(l => Date.parse(l.resetsAt || '') || Date.now() + 3_600_000))
 }
 
 /** A model of the other family than `author`'s (Claude or OpenAI) that `machine` runs, on a subscription with room
@@ -334,6 +367,8 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
     return summary(t)
   }
   if (name === 'move_to_repo') return hub.move(caller, String(args.repo ?? ''))
+  if (name === 'wake')
+    return hub.wake(caller, args.stop === true ? undefined : Number(args.delay_seconds), String(args.reason ?? ''))
   if (name === 'stop') {
     hub.stop(child(args.id))
     return 'Stopping.'
@@ -351,9 +386,10 @@ async function respond(hub: Hub, caller: TaskState, { method, params = {} }: Req
       serverInfo: { name: 'machinefish', version: '0.1.0' },
     }
   if (method === 'ping') return {}
-  if (method === 'tools/list') return { tools: Object.entries(tools).map(([name, t]) => ({ name, ...t })) }
+  if (method === 'tools/list') return { tools: offered(caller).map(([name, t]) => ({ name, ...t })) }
   if (method === 'tools/call')
     try {
+      if (!offered(caller).some(([name]) => name === params.name)) throw new Error(`No tool ${params.name} here.`)
       const result = await call(hub, caller, String(params.name), (params.arguments ?? {}) as Args)
       return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
     } catch (e) {
@@ -361,7 +397,7 @@ async function respond(hub: Hub, caller: TaskState, { method, params = {} }: Req
     }
 }
 
-/** MCP over plain HTTP (JSON responses, no sessions or streaming), for orchestrators only. */
+/** MCP over plain HTTP (JSON responses, no sessions or streaming), for orchestrators and looping chats (see offered). */
 export async function serveMcp(hub: Hub, caller: TaskState, req: IncomingMessage, res: ServerResponse) {
   let body = ''
   for await (const chunk of req) body += chunk
