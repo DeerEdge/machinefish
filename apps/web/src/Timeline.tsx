@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { COMPUTER, type Content, contentOf, describe, firstLine, textOf } from './activity'
+import { hub } from './hub'
 import s from './Timeline.module.css'
 
 const KINDS = {
@@ -34,6 +35,8 @@ const KINDS = {
 type Item = { key: string; kind: keyof typeof KINDS; detail: string; at: number; task: TaskState; url?: string }
 
 const MAX_ITEMS = 200
+// The tasks whose latest events it loads: each is up to a page of them, megabytes with screenshots.
+const RECENT = 10
 // git commit prints `[branch sha] subject` for each commit it makes; with -q, nothing, so `-m`'s first line stands in.
 const COMMITTED = /^\[\S+(?: \(root-commit\))? ([0-9a-f]{7,})\] (.*)$/gm
 const MESSAGE = /-m\s+(["'])([^$].*?)\1/
@@ -56,7 +59,8 @@ const mergedRef = (command: string) =>
 function milestones(task: TaskState) {
   const items: Item[] = []
   const calls = new Map<string, Content>()
-  let prompts = 0
+  // A page that doesn't start at its first event doesn't start with its first prompt.
+  let prompts = task.from ? 1 : 0
   let screen = false
   for (const e of task.events) {
     const add = (kind: Item['kind'], detail: string, key = '', url?: string) =>
@@ -116,6 +120,18 @@ export function Timeline({ tasks, onOpen, onClose }: Props) {
     const timer = setInterval(() => setTick(n => n + 1), 30_000)
     return () => clearInterval(timer)
   }, [])
+  // Milestones are in tasks' events, which load as their chats show: here the latest page of the most recently active
+  // tasks, one at a time, asked again after a reconnect.
+  const unloaded = tasks
+    .toSorted((a, b) => (b.last ?? 0) - (a.last ?? 0))
+    .slice(0, RECENT)
+    .find(t => t.from === undefined)?.id
+  useEffect(() => {
+    if (!unloaded) return
+    const ask = () => hub.send({ t: 'task.events', id: unloaded })
+    ask()
+    return hub.on(msg => msg.t === 'snapshot' && ask())
+  }, [unloaded])
   const items = tasks
     .flatMap(milestonesOf)
     .filter(i => !Number.isNaN(i.at))

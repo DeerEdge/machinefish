@@ -8,7 +8,16 @@ import {
   unavailable,
 } from '@machinefish/protocol'
 import { ArrowUp, GitFork, Mic, Pencil, Square, X } from 'lucide-react'
-import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import Markdown, { type Components, type Options } from 'react-markdown'
 import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
@@ -56,6 +65,8 @@ const WEB = new Set(['WebSearch', 'WebFetch'])
 // The goal list above the composer shows what these calls amount to.
 const TODOS = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'])
 const OUTPUT_LINES = 20
+// How near its top a chat loads the page before.
+const TOP = 200
 
 // Agent output is untrusted: react-markdown never renders raw HTML and links open outside the app. Images on the web
 // load without saying where from (agents can fetch any URL anyway), other URLs stay links, and an image's path is
@@ -436,25 +447,20 @@ const tokensOf = (u: Usage = {}) =>
 const compact = new Intl.NumberFormat('en', { notation: 'compact' }).format
 
 /** How full the model's context window is, as of its latest request: a Claude reply's input, or Codex's last request,
- * which the agent adds to its result. Hidden where the model's context size isn't known. Its tooltip adds up the
- * chat's tokens and cost: each Claude run reports its own, Codex the whole thread's so far and no cost. */
+ * which the agent adds to its result. Hidden where the model's context size isn't known. Its tooltip has the chat's
+ * tokens and, for Claude, cost, as the hub adds them up: a long chat's older events may not be loaded. */
 function ContextMeter({ task }: { task: TaskState }) {
   const size = findModel(modelOf(task))?.context
   let used: number | undefined
-  let tokens = 0
-  let cost = 0
   for (const e of task.events) {
     const usage = (e.message as { usage?: Usage } | undefined)?.usage
     if (e.type === 'assistant' && usage && !e.parent_tool_use_id) used = tokensOf(usage)
-    if (e.type !== 'result') continue
-    if (typeof e.context === 'number') used = e.context
-    const run = tokensOf(e.usage as Usage) + ((e.usage as Usage)?.output_tokens ?? 0)
-    tokens = task.cli === 'codex' ? run : tokens + run
-    if (typeof e.total_cost_usd === 'number') cost += e.total_cost_usd
+    if (e.type === 'result' && typeof e.context === 'number') used = e.context
   }
   if (!size || used === undefined) return null
   const percent = Math.round((used / size) * 100)
-  const spent = task.cli === 'codex' ? '' : ` · $${cost.toFixed(2)}`
+  const { tokens = 0, cost } = task.spend ?? {}
+  const spent = task.cli === 'codex' || cost === undefined ? '' : ` · $${cost.toFixed(2)}`
   return (
     <span
       className={s.context}
@@ -794,28 +800,50 @@ function Composer({ task, focus, onSend }: ComposerProps) {
   )
 }
 
+type First = { row: Element | null; y: number }
+/** Notes where a chat's first row is, and asks for older events near its top. */
+function seen(list: HTMLElement, first: RefObject<First>, onTop?: () => void) {
+  const row = list.firstElementChild
+  first.current = { row, y: row?.getBoundingClientRect().top ?? 0 }
+  if (list.scrollTop < TOP) onTop?.()
+}
+
 /** A task's Claude Code stream-json events as a terminal-style transcript: prose, and one row per tool call.
- * `readOnly`: no composer, as for a terminal session's subagent. */
-export function Chat({ readOnly, ...props }: ComposerProps & { readOnly?: boolean }) {
+ * `readOnly`: no composer, as for a terminal session's subagent. `onTop`: the reader reached the top, where older
+ * events would be. */
+export function Chat({ readOnly, onTop, ...props }: ComposerProps & { readOnly?: boolean; onTop?: () => void }) {
   const { task } = props
   const end = useRef<HTMLDivElement>(null)
+  const list = useRef<HTMLDivElement>(null)
   const { events } = task
   const rows = useMemo(() => transcript(events), [events])
   const live = events.findLast(e => e.type === 'partial')
 
-  // Opens at the end and follows new output, a partial reply growing included, unless the reader scrolled up.
+  // Opens at the end and follows new output, a partial reply growing included, unless the reader scrolled up. Rows
+  // loaded above leave the first one shown where it was (not every browser anchors scrolling itself), and a chat at
+  // or not yet filled to its top asks for more.
   const follow = useRef(true)
-  useEffect(() => {
+  const first = useRef<First>({ row: null, y: 0 })
+  const top = useRef(onTop)
+  top.current = onTop
+  useLayoutEffect(() => {
+    const el = list.current
+    if (!el) return
+    const { row, y } = first.current
+    if (row?.isConnected && row !== el.firstElementChild) el.scrollTop += row.getBoundingClientRect().top - y
     if (events.length && follow.current) end.current?.scrollIntoView()
+    seen(el, first, top.current)
   }, [events])
 
   return (
     <div className={s.chat}>
       <div
+        ref={list}
         className={s.messages}
         onScroll={e => {
           const list = e.currentTarget
           follow.current = list.scrollHeight - list.scrollTop - list.clientHeight < 120
+          seen(list, first, onTop)
         }}
       >
         <ChatTask value={task.id}>

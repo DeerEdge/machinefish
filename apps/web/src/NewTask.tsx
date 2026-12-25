@@ -28,13 +28,13 @@ type Choice = { model?: string; effort?: string }
 /** Where a machine's "Open folder…" begins: that machine, and the folder its system picker gave, if it has one. */
 type Start = { machine: string; folder?: string }
 
-const lastActive = (t: TaskState) => t.events.at(-1)?.at ?? 0
+const lastActive = (t: TaskState) => t.last ?? 0
 /** The folders a machine's agents worked in, most recent first; a task that failed before its agent started (a
  * mistyped folder, say) doesn't count. */
 const recentFolders = (tasks: TaskState[], machine: string) => [
   ...new Set(
     tasks
-      .filter(t => t.machineId === machine && t.events.some(e => e.type === 'system'))
+      .filter(t => t.machineId === machine && t.ran !== undefined)
       .toSorted((a, b) => lastActive(b) - lastActive(a))
       .map(t => t.repo),
   ),

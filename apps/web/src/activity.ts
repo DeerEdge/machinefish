@@ -25,10 +25,7 @@ export const firstLine = (v: unknown) => String(v ?? '').split('\n')[0]
 export const titleOf = (t: Task) => (t.title ? `${t.title} · ${t.prompt}` : t.prompt)
 /** The model its last run used, as the run's init event names it (an alias or the default leaves it unsaid), else the
  * one picked for it. */
-export function modelOf(task: TaskState) {
-  const used = task.events.findLast(e => e.type === 'system' && e.subtype === 'init')?.model
-  return typeof used === 'string' ? used : task.model
-}
+export const modelOf = (task: TaskState) => task.ran ?? task.model
 export const textOf = (c: Content['content']) =>
   typeof c === 'string' ? c : (c ?? []).map(p => p.text ?? '').join('\n')
 
@@ -98,9 +95,9 @@ export function describe({ name = '', input = {} }: Content): { name: string; ar
   return { name: tool, arg: parts.filter(Boolean).join(' · ') }
 }
 
-/** What a running agent is doing now, from its latest event: the tool it runs, or thinking or writing. */
+/** What a running agent is doing now, from its latest step: the tool it runs, or thinking or writing. */
 export function now(task: TaskState, all: TaskState[]) {
-  const e = task.events.findLast(e => ['assistant', 'user', 'prompt', 'partial'].includes(e.type))
+  const e = task.step
   if (e?.type === 'partial') return e.text ? 'writing' : 'thinking'
   const block = e?.type === 'assistant' ? contentOf(e).at(-1) : undefined
   if (block?.type === 'text') return 'writing'

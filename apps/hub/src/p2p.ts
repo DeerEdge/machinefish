@@ -217,7 +217,10 @@ function accept(stream: Socket) {
         )
         .finally(() => requesting.delete(key))
     }
-    if (!peers.has(key)) return stream.destroy()
+    if (!peers.has(key)) {
+      console.error("p2p: refused a connection from a computer that isn't paired here (any more)")
+      return stream.destroy()
+    }
     const [socket, end] = duplexPair()
     peerOf.set(socket, key)
     const close = () => {
@@ -579,8 +582,12 @@ export async function view(ws: WebSocket, key: string) {
   const hub = new WebSocket(`ws://127.0.0.1:${port}/client`)
   hub.on('message', (data, binary) => ws.send(data, { binary }))
   ws.on('message', (data, binary) => hub.readyState === WebSocket.OPEN && hub.send(data, { binary }))
-  hub.on('error', () => {}) // it closes either way
-  hub.on('close', () => ws.close())
+  const name = networks.get(key)?.name
+  hub.on('error', e => console.error(`p2p: view of ${name}: ${e.message}`)) // it closes either way
+  hub.on('close', (code, reason) => {
+    if (ws.readyState === WebSocket.OPEN) console.error(`p2p: view of ${name} closed: ${code} ${reason}`.trim())
+    ws.close()
+  })
   ws.on('close', () => hub.close())
 }
 function report(key: string, error?: string) {

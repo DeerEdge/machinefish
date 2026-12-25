@@ -1,13 +1,15 @@
-import type {
-  ClientMessage,
-  Handshake,
-  MachineState,
-  Pairing,
-  Peer,
-  Settings,
-  Spent,
-  TaskEvent,
-  TaskState,
+import {
+  type ClientMessage,
+  type Handshake,
+  type MachineState,
+  type Pairing,
+  type Peer,
+  type Settings,
+  type Spent,
+  STEPS,
+  summary,
+  type TaskEvent,
+  type TaskState,
 } from '@machinefish/protocol'
 import { useEffect, useReducer, useState } from 'react'
 import { type Connection, connect, hub } from './hub'
@@ -40,7 +42,10 @@ function reduce(s: State, msg: ClientMessage): State {
     return {
       ...s,
       machines: msg.machines,
-      tasks: Object.fromEntries(msg.tasks.map(t => [t.id, t])),
+      // An older hub sends every event (and no count), which then all count as loaded.
+      tasks: Object.fromEntries(
+        msg.tasks.map(t => [t.id, t.count === undefined ? { ...summary(t), events: t.events, from: 0 } : t]),
+      ),
       requests: msg.requests,
       // The hub sends what's asking to pair right after.
       pairing: [],
@@ -57,17 +62,42 @@ function reduce(s: State, msg: ClientMessage): State {
   if (msg.t === 'machine.removed') return { ...s, machines: s.machines.filter(m => m.id !== msg.id) }
   if (msg.t === 'machine') return { ...s, machines: [...s.machines.filter(m => m.id !== msg.machine.id), msg.machine] }
   if (msg.t === 'task') {
+    const old = s.tasks[msg.task.id] ?? { events: [] }
     // A run that stopped mid-reply never sends the message its partial stood for.
-    const events = (s.tasks[msg.task.id]?.events ?? []).filter(e => msg.task.status === 'running' || !isPartial(e))
-    return { ...s, tasks: { ...s.tasks, [msg.task.id]: { ...msg.task, events } } }
+    const events = old.events.filter(e => msg.task.status === 'running' || !isPartial(e))
+    const step = msg.task.status === 'running' ? old.step : undefined
+    return { ...s, tasks: { ...s.tasks, [msg.task.id]: { ...old, ...msg.task, events, step } } }
   }
   if (msg.t === 'task.event') {
-    const task = s.tasks[msg.id]
-    if (!task) return s
+    const old = s.tasks[msg.id]
+    if (!old) return s
+    const { event: e, n } = msg
+    const task = {
+      ...old,
+      first: old.first ?? e.at,
+      last: e.at ?? old.last,
+      ran: e.type === 'system' && e.subtype === 'init' && typeof e.model === 'string' ? e.model : old.ran,
+      step: STEPS.includes(e.type) ? e : old.step,
+    }
+    // Its chat isn't loaded: the page it loads will have this.
+    if (old.from === undefined) return { ...s, tasks: { ...s.tasks, [msg.id]: task } }
+    const next = old.from + old.events.filter(e => !isPartial(e)).length
+    // Already in a page that loaded since; after a gap (missed events), the chat loads its latest page again.
+    if (n !== undefined && n < next) return s
+    if (n !== undefined && n > next)
+      return { ...s, tasks: { ...s.tasks, [msg.id]: { ...task, events: [], from: undefined } } }
     // Each partial holds the whole text so far, and the complete message replaces it.
-    const replaces = isPartial(msg.event) || msg.event.type === 'assistant'
-    const events = replaces ? task.events.filter(e => !isPartial(e)) : task.events
-    return { ...s, tasks: { ...s.tasks, [msg.id]: { ...task, events: [...events, msg.event] } } }
+    const replaces = isPartial(e) || e.type === 'assistant'
+    const events = replaces ? old.events.filter(e => !isPartial(e)) : old.events
+    return { ...s, tasks: { ...s.tasks, [msg.id]: { ...task, events: [...events, e] } } }
+  }
+  if (msg.t === 'task.events') {
+    const task = s.tasks[msg.id]
+    const end = msg.from + msg.events.length
+    // Pages load older than what's loaded, the first the latest; any newer events came live after it.
+    if (!task || (task.from !== undefined && (msg.from >= task.from || end < task.from))) return s
+    const events = [...msg.events.slice(0, (task.from ?? end) - msg.from), ...task.events]
+    return { ...s, tasks: { ...s.tasks, [msg.id]: { ...task, events, from: msg.from, more: msg.more } } }
   }
   return s
 }

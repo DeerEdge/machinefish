@@ -207,7 +207,13 @@ export type Task = {
   relayed?: true
 }
 /** `last`: what its CLI reported its session had used by its last run, which a resumed run carries on from. */
-export type Spend = { usd: number; tokens: number; last?: { cost?: number; usage?: Record<string, number> } }
+export type Spend = {
+  usd: number
+  tokens: number
+  /** What its runs cost at API prices, whether an API key paid or not; absent from spends counted before. */
+  cost?: number
+  last?: { cost?: number; usage?: Record<string, number> }
+}
 /** One line of Claude Code's `--output-format stream-json`, passed through untouched but for `at` (Codex's events
  * are translated into the same shape), or the hub's `{ type: 'prompt', text, images? }` for each message the user sent
  * (`images`: each attached file's `name`, and the `file` the hub keeps it in if it's an image), or the
@@ -221,7 +227,38 @@ export type TaskEvent = {
   seq?: number
   [key: string]: unknown
 }
-export type TaskState = Task & { events: TaskEvent[] }
+/** A task with its events: on the hub, the latest it keeps, and `count`, how many it has had (the index the next one
+ * gets); in a browser, the ones it loaded, a page at a time (`task.events`), from the `from`th on, `more` saying whether
+ * the hub has older ones. The hub sends browsers none at first, but what they show of a task without them (summary). */
+export type TaskState = Task & {
+  events: TaskEvent[]
+  count?: number
+  from?: number
+  more?: boolean
+  /** When its first and latest events came. */
+  first?: number
+  last?: number
+  /** The model its last run's init event names. */
+  ran?: string
+  /** While it runs, its latest step, for what it's doing. */
+  step?: TaskEvent
+}
+/** The events that say what a running agent is doing. */
+export const STEPS = ['assistant', 'user', 'prompt', 'partial']
+/** A task without its events, but for what browsers show of it without them. */
+export function summary({ events, ...task }: TaskState): TaskState {
+  const step = task.status === 'running' ? events.findLast(e => STEPS.includes(e.type)) : undefined
+  const ran = events.findLast(e => e.type === 'system' && e.subtype === 'init')?.model
+  return {
+    ...task,
+    events: [],
+    first: events[0]?.at,
+    last: events.at(-1)?.at,
+    ran: typeof ran === 'string' ? ran : undefined,
+    // A tool's result (a screenshot, say) can be large, and only means the agent is thinking again.
+    step: step?.type === 'assistant' || step?.type === 'partial' ? step : step && { type: step.type },
+  }
+}
 
 /** An orchestrator asking to act on another machine; the user allows it once, always (for that pair), or not. */
 export type Handshake = { id: string; from: string; to: string; taskId: string; action: string }
@@ -494,6 +531,9 @@ export type ClientRequest =
   | { t: 'session.watch'; ref: string; machineId: string; key: string; worker?: string }
   | { t: 'session.unwatch'; ref: string }
   | { t: 'session.send'; machineId: string; key: string; text: string }
+  /** A page of a task's events: its latest, or those just before the `before`th; answered with `task.events` to this
+   * browser only. */
+  | { t: 'task.events'; id: string; before?: number }
   /** Looks for `q` in what was said in the task chats the hub has; answered with `search` to this browser only. */
   | { t: 'search'; q: string }
   /** Every online machine's past CLI sessions, answered per machine with `sessions.list` to this browser only. */
@@ -528,7 +568,10 @@ export type ClientMessage =
   /** `lost`: the machine went away, but the shell may still be there to reattach to. */
   | { t: 'term.exit'; stream: number; lost?: boolean }
   | { t: 'task'; task: Task }
-  | { t: 'task.event'; id: string; event: TaskEvent }
+  /** `n`: its index among the task's events; none for a partial reply, which the hub doesn't keep. */
+  | { t: 'task.event'; id: string; event: TaskEvent; n?: number }
+  /** A page of a task's events, the first of them its `from`th; `more`: the hub has older ones. */
+  | { t: 'task.events'; id: string; from: number; events: TaskEvent[]; more: boolean }
   | { t: 'task.diff'; id: string; diff: string; error?: string }
   /** One machine finished (or couldn't start) an install. */
   | ({ t: 'plugin.result'; machineId: string } & PluginInstall & { error?: string })

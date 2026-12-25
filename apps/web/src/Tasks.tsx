@@ -99,8 +99,8 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession }: Props) {
       cli: workers[0].cli ?? 'claude',
       machine: workers[0].machineId,
       goals: [],
-      at: Math.max(...workers.map(w => w.events[0]?.at ?? 0)),
-      last: Math.max(...workers.map(w => w.events.at(-1)?.at ?? 0)),
+      at: Math.max(...workers.map(w => w.first ?? 0)),
+      last: Math.max(...workers.map(w => w.last ?? 0)),
       open: () => onOpen(workers[0].id),
       workers,
     })),
@@ -113,8 +113,8 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession }: Props) {
         cli: t.cli ?? 'claude',
         machine: t.machineId,
         goals: t.goals ?? [],
-        at: t.events[0]?.at ?? 0, // its first prompt's
-        last: t.events.at(-1)?.at ?? 0,
+        at: t.first ?? 0, // its first prompt's
+        last: t.last ?? 0,
         open: () => onOpen(t.id),
         workers: tasks.filter(w => w.parentId === t.id),
       })),
@@ -157,7 +157,7 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession }: Props) {
           {o.goals.length > 0 && <GoalList goals={o.goals} />}
           {o.workers.map(w => (
             <button type="button" key={w.id} className={`${s.row} ${s.worker}`} onClick={() => onOpen(w.id)}>
-              <Dot status={w.status} at={w.events.at(-1)?.at} />
+              <Dot status={w.status} at={w.last} />
               <AgentLogo agent={w.cli ?? 'claude'} />
               <span className={s.title}>{firstLine(w.prompt)}</span>
               <span className={`${s.meta} ${s.clip}`}>{w.status === 'running' ? now(w, tasks) : w.role}</span>
