@@ -1,4 +1,4 @@
-import { Download, X } from 'lucide-react'
+import { Check, CircleAlert, Copy, Download, X } from 'lucide-react'
 import { createContext, type ReactNode, type SyntheticEvent, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import s from './ChatImage.module.css'
@@ -80,11 +80,43 @@ function useUrl({ name, data, path, sent }: Picture) {
   return url
 }
 
-const Save = ({ name, url }: { name: string; url: string }) => (
-  <a className={s.save} href={url} download={name} aria-label={`Download ${name}`} title={`Download ${name}`}>
-    <Download />
-  </a>
-)
+/** The image as PNG, the one type every clipboard takes. */
+async function png(url: string) {
+  const image = await createImageBitmap(await (await fetch(url)).blob())
+  const canvas = new OffscreenCanvas(image.width, image.height)
+  canvas.getContext('2d')?.drawImage(image, 0, 0)
+  return canvas.convertToBlob()
+}
+
+// Only in a secure context: not on a hub opened over plain http from another computer.
+const canCopy = typeof ClipboardItem !== 'undefined' && !!navigator.clipboard?.write
+
+/** Copy and Download buttons. */
+function Save({ name, url }: { name: string; url: string }) {
+  const [copied, setCopied] = useState<boolean>()
+  const show = (ok: boolean) => {
+    setCopied(ok)
+    setTimeout(() => setCopied(undefined), 1500)
+  }
+  const copy = () =>
+    navigator.clipboard.write([new ClipboardItem({ 'image/png': png(url) })]).then(
+      () => show(true),
+      () => show(false),
+    )
+  const label = copied ? 'Copied' : copied === false ? "Couldn't copy" : `Copy ${name}`
+  return (
+    <span className={s.actions}>
+      {canCopy && (
+        <button type="button" className={s.save} aria-label={label} title={label} onClick={copy}>
+          {copied ? <Check /> : copied === false ? <CircleAlert /> : <Copy />}
+        </button>
+      )}
+      <a className={s.save} href={url} download={name} aria-label={`Download ${name}`} title={`Download ${name}`}>
+        <Download />
+      </a>
+    </span>
+  )
+}
 
 function Viewer({ name, url, onClose }: { name: string; url: string; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
