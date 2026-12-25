@@ -390,9 +390,10 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
   const { loop } = task
   // A self-paced loop's run that asked for no other was its last; a failed run gets one more go, in a minute.
   if (loop && !loop.paused && ok && !loop.every && !loop.next) endLoop(task, 'its run asked for no other')
-  else if (loop && !loop.paused && !ok && loop.failed) endLoop(task, 'two runs failed in a row', true)
+  // One the user stopped didn't fail.
+  else if (loop && !loop.paused && !ok && !stopped && loop.failed) endLoop(task, 'two runs failed in a row', true)
   else if (loop && !loop.paused)
-    task.loop = { ...loop, failed: ok ? undefined : true, next: loop.next ?? Date.now() + LOOP_MIN }
+    task.loop = { ...loop, failed: ok || stopped ? undefined : true, next: loop.next ?? Date.now() + LOOP_MIN }
   // What the user sent meanwhile goes next, however the run ended: stopping it is how they send it now.
   if (held || !sendQueued(task)) taskChanged(task)
   if (held) return
