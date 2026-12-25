@@ -7,7 +7,7 @@ import { type Connection, Hub } from './hub'
 /** An image a chat shows: base64 `data` it already has, or a `path` it asks the hub for (see the `image` request). */
 export type Picture = { name: string; data?: string; path?: string; sent?: boolean }
 
-const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i
+export const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i
 const typeOf = (name: string) => `image/${(IMAGE_FILE.exec(name)?.[1] ?? 'png').toLowerCase().replace('jpg', 'jpeg')}`
 const baseName = (file: string) => file.split('/').at(-1) ?? file
 

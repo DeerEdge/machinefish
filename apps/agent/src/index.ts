@@ -41,6 +41,7 @@ import {
   PLUGIN_ID,
   PROVIDERS,
   type Proc,
+  questionKeys,
   type Runtimes,
   type Settings,
   type Task,
@@ -57,6 +58,7 @@ import {
   pastEvents,
   pastSessions,
   pastTranscript,
+  pendingQuestion,
   projectOf,
   sessionFile,
   terminalSessions,
@@ -1412,8 +1414,63 @@ function follows() {
     w.stop = follow(found, events => watches.get(id) === w && send({ t: 'session.events', id, events }))
   }
 }
-// Enter goes a moment after the text, as a keypress of its own, so it is not taken as part of a paste.
-const ENTER_MS = 100
+// Each key or paste goes a moment after the one before, so Claude Code takes none as part of another (an Enter as part
+// of a paste would be a newline).
+const KEY_MS = 100
+/** A terminal's pty while it runs a Claude session (that one, given `sessionId`), as the user could type there; one
+ * whose Claude has just exited, back at its shell, would run what's typed as a command. */
+function claudeIn(key: string, sessionId?: string) {
+  const session = sessions.find(t => t.key === key && (!sessionId || t.sessionId === sessionId))
+  const pty = session && shells.get(key)?.pty
+  return session && pty && pty.process !== path.basename(SHELL) ? { session, pty } : undefined
+}
+/** Types `keys` into the terminal one by one, checking before each that it still runs the session. */
+function typeInto(key: string, sessionId: string, [next, ...rest]: string[]) {
+  const pty = next !== undefined && claudeIn(key, sessionId)?.pty
+  if (!pty) return
+  pty.write(next)
+  setTimeout(() => typeInto(key, sessionId, rest), KEY_MS)
+}
+// Images sent to a terminal's Claude session, which Claude Code attaches when their paths are pasted; private to this
+// user, and removed after a day, as Claude Code has read them by then.
+const SESSION_IMAGES = path.join(DATA, 'session-images')
+const DAY = 24 * 60 * 60_000
+/** Writes a message's images under random names, checking the hub's limits again (5 images, by extension, of up to
+ * 10 MB), so a message can write no other file nor a huge one; returns their paths. */
+async function saveSessionImages(images: unknown) {
+  const list: (Partial<Image> | null)[] = Array.isArray(images) ? images.slice(0, 5) : []
+  if (!list.length) return []
+  await mkdir(SESSION_IMAGES, { recursive: true, mode: 0o700 })
+  for (const name of await readdir(SESSION_IMAGES)) {
+    const file = path.join(SESSION_IMAGES, name)
+    const at = (await stat(file).catch(() => undefined))?.mtimeMs ?? Date.now()
+    if (Date.now() - at > DAY) await rm(file, { force: true })
+  }
+  return Promise.all(
+    list.flatMap(i => {
+      const ext = typeof i?.name === 'string' && IMAGE_FILE.exec(i.name)?.[0].toLowerCase()
+      const bytes = typeof i?.data === 'string' && i.data.length < 14e6 && Buffer.from(i.data, 'base64')
+      if (!ext || !bytes || bytes.length > MAX_IMAGE) return []
+      const file = path.join(SESSION_IMAGES, `${randomBytes(16).toString('hex')}${ext}`)
+      return [writeFile(file, bytes, { mode: 0o600, flag: 'wx' }).then(() => file)]
+    }),
+  )
+}
+/** Types the answers to the question the session waits on, only while its prompt shows that question: the session
+ * waiting on the user, with that call as the only one in its transcript without a result, so the keys can neither go
+ * as a message of their own nor answer a permission prompt; and once until the next poll reads its status again. */
+async function answer(key: string, id: unknown, answers: unknown) {
+  const found = claudeIn(key)?.session
+  const file = found?.status === 'waiting' && sessionFile(found)?.file
+  const call = file && (await pendingQuestion(file).catch(() => undefined))
+  const keys = call && call.id === id && questionKeys(answers, call.input?.questions)
+  // Again, as another answer may have gone while the transcript was read.
+  const session = found && claudeIn(key, found.sessionId)?.session
+  if (!keys || session?.status !== 'waiting')
+    return send({ t: 'notice', text: "Couldn't answer that question from the chat; answer it in the terminal" })
+  session.status = 'busy'
+  typeInto(key, session.sessionId, keys)
+}
 async function pollSessions() {
   const next = await terminalSessions(new Map([...shells].map(([key, s]) => [key, s.pty.pid]))).catch(() => [])
   if (JSON.stringify(next) !== JSON.stringify(sessions)) send({ t: 'terminal.sessions', sessions: next })
@@ -1612,13 +1669,14 @@ function connect(attempt = 0) {
       watches.get(msg.id)?.stop?.()
       watches.delete(msg.id)
     } else if (msg.t === 'session.send') {
-      // Only into a terminal running a Claude session, as the user could type it there; one whose Claude has just
-      // exited, back at its shell, would run the text as a command.
-      const pty = sessions.some(t => t.key === msg.key) && shells.get(msg.key)?.pty
-      if (!pty || pty.process === path.basename(SHELL) || typeof msg.text !== 'string') return
-      pty.write(msg.text)
-      setTimeout(() => pty.write('\r'), ENTER_MS)
-    } else if (msg.t === 'term.resize') streamShells.get(msg.stream)?.pty.resize(msg.cols, msg.rows)
+      const { session } = claudeIn(msg.key) ?? {}
+      if (session && typeof msg.text === 'string')
+        saveSessionImages(msg.images).then(
+          files => typeInto(msg.key, session.sessionId, [...files.map(f => `\x1b[200~${f}\x1b[201~`), msg.text, '\r']),
+          e => send({ t: 'notice', text: `Couldn't send the images, so nothing was typed: ${errorText(e)}` }),
+        )
+    } else if (msg.t === 'session.answer') answer(msg.key, msg.id, msg.answers)
+    else if (msg.t === 'term.resize') streamShells.get(msg.stream)?.pty.resize(msg.cols, msg.rows)
     else if (msg.t === 'term.kill') {
       // Closing the block forgets the shell, saved state included.
       shells.get(msg.key)?.pty.kill()

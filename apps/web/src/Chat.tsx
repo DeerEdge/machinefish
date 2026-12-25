@@ -1,4 +1,5 @@
 import {
+  type Answers,
   CATALOG,
   findModel,
   type Image,
@@ -9,6 +10,7 @@ import {
 } from '@machinefish/protocol'
 import { ArrowUp, GitFork, Mic, Pencil, Square, X } from 'lucide-react'
 import {
+  createContext,
   type ReactNode,
   type RefObject,
   useContext,
@@ -36,7 +38,18 @@ import {
   titleOf,
 } from './activity'
 import s from './Chat.module.css'
-import { atPath, ChatTask, fit, Gallery, mentioned, type Picture, Pictures, picturesOf, Thumb } from './ChatImage'
+import {
+  atPath,
+  ChatTask,
+  fit,
+  Gallery,
+  IMAGE_FILE,
+  mentioned,
+  type Picture,
+  Pictures,
+  picturesOf,
+  Thumb,
+} from './ChatImage'
 import { DictationOff } from './DictationOff'
 import { useDictation } from './dictation'
 import { Hub } from './hub'
@@ -305,8 +318,98 @@ function Step(props: StepProps) {
   )
 }
 
+type Question = { question?: unknown; header?: unknown; multiSelect?: unknown; options?: unknown }
+/** Answers the AskUserQuestion call `id` that a terminal session's Claude waits on. */
+type Answer = (id: string, answers: Answers) => boolean
+const Answering = createContext<Answer | undefined>(undefined)
+
+/** Each question's answer, from the call's result, which Claude Code words as `…: "question"="answer", "question"=
+ * "answer". …`; the next question, else the last quote, ends an answer, which may hold quotes of its own. */
+function answersOf(text: string, questions: string[]) {
+  return questions.map((q, i) => {
+    const start = text.indexOf(`"${q}"="`)
+    if (start < 0) return undefined
+    const from = start + q.length + 4
+    const next = i + 1 < questions.length ? text.indexOf(`", "${questions[i + 1]}"="`, from) : -1
+    return text.slice(from, next >= 0 ? next : text.lastIndexOf('"'))
+  })
+}
+
+/** An AskUserQuestion call as its questions and options, with what was picked once answered; until then a terminal
+ * session's chat may answer it, as picking in the terminal would. */
+function Questions({ tool: { block, result } }: { tool: Tool }) {
+  const questions = ((block.input?.questions ?? []) as Question[]).filter(q => q && typeof q === 'object')
+  const answer = useContext(Answering)
+  const [picks, setPicks] = useState<number[][]>(() => questions.map(() => []))
+  const [sent, setSent] = useState(false)
+  const given =
+    result && !result.error
+      ? answersOf(
+          result.text,
+          questions.map(q => String(q.question)),
+        )
+      : []
+  // Once: the agent says so if it couldn't.
+  const open = !result && !sent && answer
+  const pick = (i: number, n: number, multi: boolean) =>
+    setPicks(p => p.with(i, !multi ? [n] : p[i].includes(n) ? p[i].filter(m => m !== n) : [...p[i], n]))
+  return (
+    <div className={s.questions}>
+      {questions.map((q, i) => {
+        const options: { label?: unknown; description?: unknown }[] = Array.isArray(q.options) ? q.options : []
+        const labels = options.map(o => String(o?.label))
+        const chosen = given[i]?.split(', ') ?? []
+        return (
+          <div key={String(q.question)} className={s.question}>
+            <p>
+              {!!q.header && <span className={s.chip}>{String(q.header)}</span>} {String(q.question)}
+            </p>
+            {options.map((o, n) => (
+              <button
+                key={labels[n]}
+                type="button"
+                className={s.option}
+                disabled={!open}
+                aria-pressed={picks[i].includes(n + 1) || chosen.includes(labels[n])}
+                onClick={() => pick(i, n + 1, !!q.multiSelect)}
+              >
+                <b>{labels[n]}</b>
+                {!!o?.description && <span>{String(o.description)}</span>}
+              </button>
+            ))}
+            {/* Typed rather than picked. */}
+            {given[i] && !chosen.every(c => labels.includes(c)) && <p className={s.answer}>{given[i]}</p>}
+          </div>
+        )
+      })}
+      {result?.error && <p className={s.failed}>{firstLine(result.text)}</p>}
+      {!result && answer && (
+        <p className={s.answer}>
+          <button
+            type="button"
+            className={s.submit}
+            disabled={!open || picks.some(p => !p.length)}
+            onClick={() =>
+              setSent(
+                answer(
+                  String(block.id),
+                  picks.map((p, i) => (questions[i].multiSelect ? p : p[0])),
+                ),
+              )
+            }
+          >
+            Answer
+          </button>
+          {sent && 'Sending…'}
+        </p>
+      )}
+    </div>
+  )
+}
+
 function ToolStep({ tool, running }: { tool: Tool; running: boolean }) {
   const { block, result, steps } = tool
+  if (block.name === 'AskUserQuestion' && Array.isArray(block.input?.questions)) return <Questions tool={tool} />
   if (STARTS.includes(block.name ?? '') && !result?.error)
     return <Subagent block={block} id={result && workers(result.text)} />
   return (
@@ -560,7 +663,7 @@ function reveal(el: HTMLElement | null) {
     )
 }
 
-type ComposerProps = { task: TaskState; focus: boolean; onSend?: (text: string) => boolean }
+type ComposerProps = { task: TaskState; focus: boolean; onSend?: (text: string, images: Image[]) => boolean }
 
 /** `onSend`: where a terminal session's chat sends its messages, rather than the task's run. */
 function Composer({ task, focus, onSend }: ComposerProps) {
@@ -627,9 +730,13 @@ function Composer({ task, focus, onSend }: ComposerProps) {
     }
   }
   const attach = (picked: FileList) => {
-    if (onSend) return setNote('Paste images into the terminal')
     setNote('')
     for (const file of picked) {
+      // A terminal's Claude takes images only, by their paths.
+      if (onSend && !IMAGE_FILE.test(file.name)) {
+        setNote(`${file.name} is not an image`)
+        continue
+      }
       if (file.size > MAX_BYTES) {
         setNote(`${file.name} is over 10 MB`)
         continue
@@ -655,7 +762,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
     const prompt = name === 'verify' && orchestrator ? VERIFY : typed
     const sent = images.map(({ name, data }) => ({ name, data }))
     if (running || (!prompt.trim() && !sent.length)) return
-    if (!(onSend ? onSend(prompt) : hub.send({ t: 'task.send', id: task.id, prompt, images: sent }))) return
+    if (!(onSend ? onSend(prompt, sent) : hub.send({ t: 'task.send', id: task.id, prompt, images: sent }))) return
     mic.cancel()
     setText('')
     setImages([])
@@ -810,12 +917,14 @@ function seen(list: HTMLElement, first: RefObject<First>, onTop?: () => void) {
 
 /** A task's Claude Code stream-json events as a terminal-style transcript: prose, and one row per tool call.
  * `readOnly`: no composer, as for a terminal session's subagent, or, as another hub's chat, why not in its place.
- * `onTop`: the reader reached the top, where older events would be. */
+ * `onTop`: the reader reached the top, where older events would be. `onAnswer`: where a terminal session's chat
+ * answers the question its Claude waits on. */
 export function Chat({
   readOnly,
   onTop,
+  onAnswer,
   ...props
-}: ComposerProps & { readOnly?: boolean | string; onTop?: () => void }) {
+}: ComposerProps & { readOnly?: boolean | string; onTop?: () => void; onAnswer?: Answer }) {
   const { task } = props
   const end = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
@@ -851,11 +960,13 @@ export function Chat({
         }}
       >
         <ChatTask value={task.id}>
-          <Rows
-            rows={rows}
-            running={task.status === 'running'}
-            task={readOnly || props.onSend || task.closed ? undefined : task}
-          />
+          <Answering value={readOnly ? undefined : onAnswer}>
+            <Rows
+              rows={rows}
+              running={task.status === 'running'}
+              task={readOnly || props.onSend || task.closed ? undefined : task}
+            />
+          </Answering>
         </ChatTask>
         {task.status === 'running' && !live?.text && (
           <p className={s.working} aria-live="polite">

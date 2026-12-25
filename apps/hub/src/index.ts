@@ -28,6 +28,7 @@ import {
   PLUGIN_ID,
   PROVIDERS,
   type Provider,
+  questionKeys,
   type Settings,
   type Spent,
   summary,
@@ -1155,11 +1156,19 @@ clients.on('connection', ws => {
       const { machineId, ...change } = msg
       const agent = agentSockets.get(machineId)
       if (agent) json(agent, change)
-    } else if (msg.t === 'session.watch' || msg.t === 'session.send') {
+    } else if (msg.t === 'session.watch' || msg.t === 'session.send' || msg.t === 'session.answer') {
       const agent = agentSockets.get(msg.machineId)
       // A computer shared its machine with this hub, not with the computers that view it.
       if (!agent || typeof msg.key !== 'string' || (via.has(ws) && named(msg.machineId))) return
-      if (msg.t === 'session.send') return json(agent, { t: 'session.send', key: msg.key, text: String(msg.text) })
+      // A terminal takes images only by path, and only as images.
+      if (msg.t === 'session.send') {
+        const sent = images(msg.images).filter(i => IMAGE_EXT.test(i.name))
+        return json(agent, { t: 'session.send', key: msg.key, text: String(msg.text), images: sent })
+      }
+      if (msg.t === 'session.answer') {
+        const { key, id, answers } = msg
+        return typeof id === 'string' && questionKeys(answers) && json(agent, { t: 'session.answer', key, id, answers })
+      }
       const { ref, key, worker } = msg
       unwatch(w => w.client === ws && w.ref === ref)
       const id = nextWatch++
