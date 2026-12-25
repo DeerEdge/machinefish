@@ -749,7 +749,7 @@ function spawnRun(
 
 type StreamEvent = { type: string; content_block?: { type: string }; delta?: { type: string; text?: string } }
 
-function claude(id: string, args: string[]) {
+function claude(id: string, args: string[], fast?: boolean) {
   // The block being written, sent at most every 100 ms as the whole text so far rather than each delta: a browser
   // that connects mid-reply still sees all of it, and the hub relays it without keeping it.
   let partial: { text: string; thinking: boolean } | undefined
@@ -783,6 +783,12 @@ function claude(id: string, args: string[]) {
       if (!event.sandbox_enabled && !args.includes('bypassPermissions'))
         report(id, { type: 'error', message: UNSANDBOXED })
     }
+    // Fast mode falls back to standard speed (e.g. no usage credits), which the result says.
+    if (fast && event.type === 'result' && event.fast_mode_state === 'off' && event.fast_mode_disabled_reason)
+      report(id, {
+        type: 'note',
+        text: `Fast mode unavailable: ${String(event.fast_mode_disabled_reason).replaceAll('_', ' ')}; ran at standard speed`,
+      })
     if (event.type === 'rate_limit_event') {
       claudeRateLimit(event)
       reportUsage()
@@ -889,7 +895,7 @@ async function runTask(task: Task, token?: string) {
       return deliver({ t: 'task.exit', id: task.id, ok: true })
     }
     if (task.cli === 'codex') await codex(task, task.prompt, token)
-    else claude(task.id, ['-p', task.prompt, ...(await claudeArgs(task, token))])
+    else claude(task.id, ['-p', task.prompt, ...(await claudeArgs(task, token))], task.fast)
   } catch (e) {
     fail(task.id, errorText(e))
   }
@@ -928,7 +934,7 @@ async function continueTask(task: Task, prompt: string, token?: string, attached
     // Claude reads them with its Read tool, which needs their folder added.
     const dirs = files.length ? ['--add-dir', path.join(IMAGES, task.id)] : []
     const resume = session ? ['--resume', session] : []
-    claude(task.id, ['-p', withFiles(prompt, files), ...resume, ...dirs, ...(await claudeArgs(task, token))])
+    claude(task.id, ['-p', withFiles(prompt, files), ...resume, ...dirs, ...(await claudeArgs(task, token))], task.fast)
   } catch (e) {
     fail(task.id, errorText(e))
   }

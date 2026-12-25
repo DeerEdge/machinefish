@@ -459,6 +459,7 @@ function Prompt({ task, text }: { task: TaskState; text: string }) {
       prompt: `${text}\n\n(Forked from @chat:${task.id}; this worktree starts from its branch.)`,
       model: task.model,
       effort: task.effort,
+      fast: task.fast,
       ref: `machinefish/${task.id}`,
     }) && onStart?.()
   if (!editing)
@@ -720,7 +721,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
       const m = findModel(arg)
       if (m?.cli !== (task.cli ?? 'claude'))
         return `Not a ${task.cli === 'codex' ? 'Codex' : 'Claude Code'} model: ${arg}`
-      hub.send({ t: 'task.model', id: task.id, model: m.id, effort: task.effort })
+      hub.send({ t: 'task.model', id: task.id, model: m.id, effort: task.effort, fast: task.fast })
       return `From the next message: ${m.label}`
     }
     if (name === 'merge') {
@@ -875,7 +876,8 @@ function Composer({ task, focus, onSend }: ComposerProps) {
             machine={machine}
             model={task.model}
             effort={task.effort}
-            onChange={(model, effort) => hub.send({ t: 'task.model', id: task.id, model, effort })}
+            fast={task.fast}
+            onChange={(model, effort, fast) => hub.send({ t: 'task.model', id: task.id, model, effort, fast })}
           />
         )}
         {!onSend && <ContextMeter task={task} />}

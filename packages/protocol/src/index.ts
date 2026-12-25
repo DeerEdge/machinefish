@@ -192,6 +192,8 @@ export type Task = {
   model?: string
   /** Its next run's reasoning effort (one its model takes); the CLI's default when unset. */
   effort?: string
+  /** Its next run is served faster for more, where its model takes that. */
+  fast?: boolean
   /** Shown before its prompt: the model, for one of two chats comparing models. */
   title?: string
   /** What the user renamed it to, shown instead of its prompt unless empty. */
@@ -510,6 +512,7 @@ export type ClientRequest =
       parentId?: string
       model?: string
       effort?: string
+      fast?: boolean
       title?: string
       /** What its worktree starts from: a fork starts from its chat's branch. */
       ref?: string
@@ -530,8 +533,8 @@ export type ClientRequest =
   | { t: 'branch.delete'; machineId: string; repo: string; id: string }
   /** Removes an offline machine and its tasks from the hub. */
   | { t: 'machine.forget'; id: string }
-  /** Picks the model (one on the task's CLI) and effort for its next run; unset goes back to the default. */
-  | { t: 'task.model'; id: string; model?: string; effort?: string }
+  /** Picks the model (one on the task's CLI), effort and speed for its next run; unset goes back to the default. */
+  | { t: 'task.model'; id: string; model?: string; effort?: string; fast?: boolean }
   /** On `machineId`, or on every online machine when unset; `repo` needs a machine. */
   | ({ t: 'plugin.install'; machineId?: string } & PluginInstall)
   /** Every plugin in the marketplaces, for search; fetched from one machine once, then cached by the hub. */

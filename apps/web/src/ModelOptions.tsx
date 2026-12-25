@@ -9,6 +9,7 @@ import {
   unavailable,
 } from '@machinefish/protocol'
 import { Menu, type Option } from './Menu'
+import menu from './Menu.module.css'
 
 const capital = (word: string) => word[0].toUpperCase() + word.slice(1)
 const ACCESS: Record<Access, string> = { subscription: 'subscription', api: 'API key', local: 'local' }
@@ -40,11 +41,13 @@ type Props = {
   machine?: MachineState
   model?: string
   effort?: string
-  onChange: (model?: string, effort?: string) => void
+  fast?: boolean
+  onChange: (model?: string, effort?: string, fast?: boolean) => void
 }
 
-/** The model and effort pickers: the default (the empty value), then the catalog, and the efforts the model takes. */
-export function ModelOptions({ cli, machine, model = '', effort = '', onChange }: Props) {
+/** The model and effort pickers: the default (the empty value), then the catalog, and the efforts the model takes,
+ * then, for a model that has one, the fast switch. */
+export function ModelOptions({ cli, machine, model = '', effort = '', fast = false, onChange }: Props) {
   const effortsOf = (id: string) => findModel(id)?.efforts ?? EFFORTS
   return (
     <>
@@ -52,7 +55,9 @@ export function ModelOptions({ cli, machine, model = '', effort = '', onChange }
         label="Model"
         value={findModel(model)?.id ?? ''}
         options={modelOptions(machine, cli)}
-        onChange={m => onChange(m || undefined, effortsOf(m).includes(effort) ? effort : undefined)}
+        onChange={m =>
+          onChange(m || undefined, effortsOf(m).includes(effort) ? effort : undefined, fast && !!findModel(m)?.fast)
+        }
       />
       <Menu
         label="Effort"
@@ -61,8 +66,19 @@ export function ModelOptions({ cli, machine, model = '', effort = '', onChange }
           ['', 'Default effort'],
           ...effortsOf(model).map((e): Option => [e, `${e === 'xhigh' ? 'Extra high' : capital(e)} effort`]),
         ]}
-        onChange={e => onChange(model || undefined, e || undefined)}
+        onChange={e => onChange(model || undefined, e || undefined, fast)}
       />
+      {findModel(model)?.fast && (
+        <button
+          type="button"
+          className={menu.button}
+          aria-pressed={fast}
+          title="Faster output, costs more (Claude: billed from usage credits)"
+          onClick={() => onChange(model, effort || undefined, !fast)}
+        >
+          Fast
+        </button>
+      )}
     </>
   )
 }
