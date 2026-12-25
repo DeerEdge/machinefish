@@ -55,6 +55,12 @@ a.row:hover,
   font: var(--text-xs) var(--font-mono);
 }
 
+/* A tree's spend sits under its label, which already has the room. */
+.cost {
+  display: block;
+  text-align: right;
+}
+
 /* Its add button lines up with the ones on the Tasks and machine rows. */
 .section {
   display: flex;

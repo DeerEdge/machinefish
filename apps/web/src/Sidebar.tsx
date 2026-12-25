@@ -27,7 +27,7 @@ import { type MouseEvent, useEffect, useState } from 'react'
 import { AddFolder } from './AddFolder'
 import { AddMachine } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
-import { now, titleOf } from './activity'
+import { now, rollup, titleOf } from './activity'
 import { Hub, hub } from './hub'
 import { Menu, type Option } from './Menu'
 import { NewTask, type Props as StartProps } from './NewTask'
@@ -113,6 +113,7 @@ type RowProps = {
 /** An agent and, indented under it, the agents it started, wherever they run. */
 function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, onSelect }: RowProps) {
   const children = all.filter(c => c.parentId === t.id && recent(c))
+  const tree = rollup(t.id, all)
   const from = theirs.get(t)
   const to = from?.hub ?? hub
   const [naming, setNaming] = useState(false)
@@ -151,12 +152,17 @@ function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, 
             <AgentLogo agent={t.cli ?? 'claude'} />
             <span className={s.text}>
               <span className={s.title}>{titleOf(t)}</span>
-              {t.status === 'running' && <span className={s.now}>{now(t, all)}</span>}
+              {(t.status === 'running' || tree?.running) && (
+                <span className={s.now}>
+                  {[tree?.running, t.status === 'running' && now(t, all)].filter(Boolean).join(' · ')}
+                </span>
+              )}
             </span>
             {from && <From n={from} />}
             {/* One short label so the title keeps its room: where it runs if not with its parent, else what it is. */}
             <span className={s.meta}>
               {t.machineId !== host ? `@${t.machineId}` : t.role === 'orchestrator' ? t.id : t.role}
+              {tree && <span className={s.cost}>{tree.cost}</span>}
             </span>
           </button>
         )}
