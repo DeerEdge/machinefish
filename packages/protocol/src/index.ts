@@ -46,6 +46,9 @@ export type MachineState = MachineInfo & {
   accounts?: Accounts
   runtimes?: Runtimes
   sessions?: TerminalSession[]
+  /** The Claude sessions its terminals ran lately, live ones too, newest first, kept by the hub so they stay listed
+   * once they end; not for a paired computer's view. */
+  history?: PastSession[]
   mcp?: McpServer[]
   branches?: Branch[]
   /** How its agent reaches the hub, set by the hub: `remote`, from another computer with the hub's token; `peer`, the
@@ -274,7 +277,8 @@ export type Config = { plugins: string[]; marketplaces: Record<string, string>; 
  * folder the start form begins with there; `resumeClaude` (on unless false): a terminal restored after a restart
  * resumes the Claude session it had; `budgets`: a monthly USD cap per provider on what API keys pay for; `added`:
  * machine id → the folders cloned or opened there, which the sidebar lists before any chat runs in them; `access`:
- * machine id → what its chats may do (sandboxed unless set). */
+ * machine id → what its chats may do (sandboxed unless set); `folded`: the sidebar's folded machines (`machine`) and
+ * groups (`machine:folder`, `machine:chats`). */
 export type Settings = {
   retentionDays?: number
   claudeCleanup?: boolean
@@ -285,6 +289,7 @@ export type Settings = {
   model?: string
   budgets?: Spent
   access?: Record<string, ChatAccess>
+  folded?: string[]
 }
 
 /** What a machine's chats may do, each level with its name and what it means. A chat a paired computer starts here
@@ -307,6 +312,9 @@ export type Spent = Partial<Record<Provider, number>>
 
 /** Where the start form begins on a machine with no default folder set; its agent creates it on first use. */
 export const DEFAULT_FOLDER = '~/machinefish'
+/** Where chats outside any project run on a machine: machinefish's own folder, which its agent creates and makes a
+ * repository of on first use. */
+export const CHATS_FOLDER = '~/.machinefish/chats'
 
 /** A folder on a machine as its agent found it: the resolved path (home as `~`), the names of the folders in it (not
  * hidden ones, capped) and whether it is inside a git work tree; `empty`: that repository has no commit yet (a task
@@ -505,6 +513,9 @@ export type ClientRequest =
   /** Every machine lists its MCP servers again. */
   | { t: 'mcp.list' }
   | { t: 'settings'; settings: Settings }
+  /** Folds or unfolds one sidebar key in `folded`: the one setting a fully trusted computer's view may change, to keep
+   * its sidebar's in step. */
+  | { t: 'folded'; key: string; folded: boolean }
   | { t: 'join' }
   /** The computers paired with this hub and the hubs it joined; answered with `peers`. */
   | { t: 'peers' }

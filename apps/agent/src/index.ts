@@ -11,7 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { copyFile, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -22,6 +22,7 @@ import {
   type Accounts,
   type AgentMessage,
   type Branch,
+  CHATS_FOLDER,
   type ChatAccess,
   type Cli,
   type Config,
@@ -815,7 +816,14 @@ async function runTask(task: Task, token?: string) {
     if (task.session && !transcript) throw new Error(`There's no session ${task.session} on this machine`)
     if (transcript) for (const event of await pastEvents(task.cli ?? 'claude', transcript)) report(task.id, event)
     const repo = expandHome(task.repo)
-    if (task.repo === DEFAULT_FOLDER) await mkdir(repo, { recursive: true })
+    if (task.repo === DEFAULT_FOLDER || task.repo === CHATS_FOLDER) await mkdir(repo, { recursive: true })
+    // machinefish's own folder, so unlike the user's it's made a repository unasked, of its own even inside another;
+    // never through a link, which could lead git init anywhere.
+    if (task.repo === CHATS_FOLDER) {
+      const st = await lstat(repo)
+      if (!st.isDirectory()) throw new Error(`${CHATS_FOLDER} must be a folder of its own, not a link`)
+      if (!existsSync(path.join(repo, '.git'))) await gitWrite(['init'], repo)
+    }
     // Otherwise git fails to start in it and reports "spawn git ENOENT", which reads as if git were missing.
     if (!existsSync(repo)) throw new Error(`There's no folder ${task.repo} on this machine`)
     // Any folder can take a task: one that isn't a repository yet becomes one, and a worktree needs a commit to
@@ -823,7 +831,8 @@ async function runTask(task: Task, token?: string) {
     // worktree then has too (by machinefish if no one is configured).
     if (!task.ref && !(await run('git', ['rev-parse', '--verify', '-q', 'HEAD'], repo).catch(() => ''))) {
       // An imported session's folder is the user's own, which isn't made a repository or committed to unasked.
-      if (task.session) throw new Error(`${task.repo} has no git commits, so this session can't go on in a worktree`)
+      if (task.session && task.repo !== CHATS_FOLDER)
+        throw new Error(`${task.repo} has no git commits, so this session can't go on in a worktree`)
       const repository = await run('git', ['rev-parse', '--git-dir'], repo).then(
         () => true,
         // Any other failure (such as a repository owned by someone else) is git's to report below.
@@ -831,7 +840,7 @@ async function runTask(task: Task, token?: string) {
       )
       if (!repository) {
         // Every folder under a home that's a repository would seem to be in it.
-        if (path.resolve(repo) === os.homedir())
+        if ((await realpath(repo)) === (await realpath(os.homedir())))
           throw new Error("Pick a folder in your home folder; machinefish won't make it a git repository")
         await gitWrite(['init'], repo)
       }

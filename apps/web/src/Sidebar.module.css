@@ -225,3 +225,22 @@ a.row:hover,
   flex: none;
   color: var(--muted);
 }
+
+.ended {
+  color: var(--muted);
+}
+
+/* On the right of a group's title, like its count. */
+.all {
+  flex: none;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--muted);
+  font: var(--text-xs) var(--font-mono);
+}
+
+.all:hover {
+  background: var(--hover);
+  color: var(--text);
+}

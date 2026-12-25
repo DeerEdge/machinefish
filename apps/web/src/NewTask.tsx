@@ -1,4 +1,5 @@
 import {
+  CHATS_FOLDER,
   DEFAULT_FOLDER,
   type Folder,
   findModel,
@@ -15,6 +16,7 @@ import { Hub } from './hub'
 import type { Run } from './Machines'
 import { ModelOptions } from './ModelOptions'
 import f from './NewTask.module.css'
+import { MAC } from './Search'
 import { Setup } from './Setup'
 
 /** `onStart`: how many chats were started. */
@@ -131,6 +133,11 @@ function TaskForm({
   const hub = useContext(Hub)
   const closeBrowser = () => setBrowsing(undefined)
   const ids = useId()
+  const form = useRef<HTMLFormElement>(null)
+  // A folder picked already, what's left is the prompt.
+  useEffect(() => {
+    if (start?.folder) form.current?.querySelector('textarea')?.focus()
+  }, [start])
 
   // Asked once typing pauses; Start waits for the answer, but an agent from before folder checks never answers.
   const [late, setLate] = useState<string>()
@@ -153,8 +160,8 @@ function TaskForm({
     else if (native.path) setTyped(native.path)
   }
 
-  // The agent creates the default folder on first use; any other must be there.
-  const creates = checked === null && repo === DEFAULT_FOLDER
+  // The agent creates the default folder and the one for chats on first use; any other must be there.
+  const creates = checked === null && (repo === DEFAULT_FOLDER || repo === CHATS_FOLDER)
   const problem =
     checked === null && !creates
       ? `No folder ${repo} on ${machine}`
@@ -188,7 +195,7 @@ function TaskForm({
   }
 
   return (
-    <form action={submit} className={s.form}>
+    <form ref={form} action={submit} className={s.form}>
       <label>
         Machine
         <select
@@ -296,14 +303,23 @@ function TaskForm({
 
 /** A compact button for beside a heading; its dialog lives under the body so the surroundings don't style it. With
  * `machine`, a fresh form on that machine and `folder`, or a folder there it opens first. `children`: a visible
- * label, beside the icon. */
+ * label, beside the icon; `shortcut`: a key that opens it with Cmd (Ctrl elsewhere). */
 export function NewTask({
   className,
   machine,
   folder,
+  icon,
+  shortcut,
   children,
   ...props
-}: Props & { className?: string; machine?: string; folder?: string; children?: ReactNode }) {
+}: Props & {
+  className?: string
+  machine?: string
+  folder?: string
+  icon?: ReactNode
+  shortcut?: string
+  children?: ReactNode
+}) {
   const dialog = useRef<HTMLDialogElement>(null)
   const close = () => dialog.current?.close()
   const [start, setStart] = useState<Start & { opened: number }>()
@@ -315,6 +331,18 @@ export function NewTask({
     }
     dialog.current?.showModal()
   }
+  // Caught before a terminal can take it as its own key, as Search's is.
+  useEffect(() => {
+    if (!shortcut) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== shortcut || !(MAC ? e.metaKey : e.ctrlKey) || e.shiftKey || e.altKey) return
+      e.preventDefault()
+      e.stopPropagation()
+      open()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  })
   const label = folder ? `New chat in ${folder}` : machine ? `Open a folder on ${machine}…` : 'New task'
   return (
     <>
@@ -326,7 +354,7 @@ export function NewTask({
         title={label}
         onClick={open}
       >
-        {machine && !folder ? <FolderOpen /> : <Plus />}
+        {icon ?? (machine && !folder ? <FolderOpen /> : <Plus />)}
         {children}
       </button>
       {createPortal(
