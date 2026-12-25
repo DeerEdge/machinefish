@@ -8,6 +8,7 @@ import { Machines } from './Machines'
 import { NeedsYou } from './NeedsYou'
 import { StartTask } from './NewTask'
 import { Plugins } from './Plugins'
+import { Ports } from './Ports'
 import { Search } from './Search'
 import { notifying, Settings } from './Settings'
 import { Sidebar } from './Sidebar'
@@ -19,7 +20,7 @@ import { Usage } from './Usage'
 import { sessionBlock, useLayout } from './useLayout'
 import { useMachinefish, useNetworks } from './useMachinefish'
 
-const views = ['Workspace', 'Machines', 'Plugins', 'Settings'] as const
+const views = ['Workspace', 'Machines', 'Plugins', 'Settings', 'Ports'] as const
 type Theme = 'light' | 'dark'
 
 function initialTheme(): Theme {
@@ -262,6 +263,24 @@ export function App() {
           <Plugins machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
         ) : view === 'Settings' ? (
           <Settings settings={settings} machines={machines} />
+        ) : view === 'Ports' ? (
+          <Ports
+            machines={machines}
+            networks={networks}
+            tasks={tasks}
+            onOpenTask={(id, network) => {
+              layout.open('task', id, { network })
+              setView('Workspace')
+            }}
+            onOpenTerminal={(machineId, key) => openTerminal(machineId, { id: key })}
+            onBrowse={
+              window.machinefish &&
+              (url => {
+                layout.open('browser', '', { url })
+                setView('Workspace')
+              })
+            }
+          />
         ) : view === 'Tasks' ? (
           <Tasks
             key={chatsOf}

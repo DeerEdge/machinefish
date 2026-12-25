@@ -15,6 +15,7 @@ import { copyFile, lstat, mkdir, open, readdir, readFile, realpath, rm, stat, wr
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import {
   type Account,
@@ -43,6 +44,7 @@ import {
   type Moved,
   type OS,
   PLUGIN_ID,
+  type Port,
   PROVIDERS,
   type Proc,
   questionKeys,
@@ -1803,6 +1805,136 @@ async function pollSessions() {
   setTimeout(pollSessions, 3000)
 }
 
+// The app's, the dev hub's and the dev UI's ports: machinefish's when the dev scripts beside this agent run them.
+const DEV_PORTS = [7070, 7071, 5173]
+const STOP_MS = 3000
+const SCAN_MS = 5000
+// Lists asked for within so long of a scan (by several browsers, or polled) share it.
+const PORTS_MS = 2000
+let scan: { at: number; ports: Promise<Port[]> } | undefined
+function ports() {
+  if (!scan || Date.now() - scan.at > PORTS_MS) scan = { at: Date.now(), ports: listPorts() }
+  return scan.ports
+}
+/** The TCP ports listening here (the user's own processes', as only those show): who started each, a chat (its run or
+ * worktree) or a terminal, and which are machinefish's own. */
+async function listPorts(): Promise<Port[]> {
+  const found = new Map<string, { pid: number; port: number; addresses: string[] }>()
+  const add = (pid: number, host: string, port: number) => {
+    const key = `${pid}:${port}`
+    const p = found.get(key) ?? { pid, port, addresses: [] }
+    found.set(key, p)
+    const address = ['0.0.0.0', '::'].includes(host) ? '*' : host
+    if (!p.addresses.includes(address)) p.addresses.push(address)
+  }
+  // An address as "127.0.0.1:80", "[::1]:80", "*:80", or "[fe80::1%en0]:80" with its interface.
+  const ADDRESS = /^\[?(.*?)(?:%[^\]]*)?\]?:(\d+)$/
+  if (process.platform === 'darwin') {
+    // Each `p` line names a pid, and the `n` lines after it what it listens at; lsof exits 1 when nothing does.
+    let pid = 0
+    for (const line of (
+      await run('lsof', ['-bwnP', '-iTCP', '-sTCP:LISTEN', '-Fpn'], undefined, SCAN_MS).catch(() => '')
+    ).split('\n')) {
+      const m = ADDRESS.exec(line.slice(1))
+      if (line[0] === 'p') pid = Number(line.slice(1))
+      else if (line[0] === 'n' && m) add(pid, m[1], Number(m[2]))
+    }
+  } else if (process.platform === 'linux')
+    // "LISTEN 0 4096 127.0.0.1:7288 0.0.0.0:* users:(("python3",pid=123,fd=3))"
+    for (const line of (await run('ss', ['-Hltnp'], undefined, SCAN_MS)).split('\n')) {
+      const [, , , local = '', , users = ''] = line.trim().split(/\s+/)
+      const m = ADDRESS.exec(local)
+      if (m) for (const [, pid] of users.matchAll(/pid=(\d+)/g)) add(Number(pid), m[1], Number(m[2]))
+    }
+  else return []
+  const listening = [...found.values()]
+  if (!listening.length) return []
+  const procs = new Map<number, { ppid: number; up: number; name: string }>()
+  for (const l of (await run('ps', ['-eo', 'pid=,ppid=,etime=,comm='], undefined, SCAN_MS)).split('\n')) {
+    const [pid, ppid, etime, ...comm] = l.trim().split(/\s+/)
+    // [[dd-]hh:]mm:ss
+    const [days, time] = etime.includes('-') ? etime.split('-') : ['0', etime]
+    const up = Number(days) * 86400 + time.split(':').reduce((sum, part) => sum * 60 + Number(part), 0)
+    procs.set(Number(pid), { ppid: Number(ppid), up, name: path.basename(comm.join(' ')) })
+  }
+  const cwds = new Map<number, string>()
+  const pids = [...new Set(listening.map(p => p.pid))]
+  if (process.platform === 'linux')
+    for (const pid of pids)
+      await realpath(`/proc/${pid}/cwd`).then(
+        cwd => cwds.set(pid, cwd),
+        () => {},
+      )
+  else {
+    let pid = 0
+    const out = await run('lsof', ['-bwa', '-d', 'cwd', '-Fpn', '-p', pids.join(',')], undefined, SCAN_MS).catch(e =>
+      String(e.stdout ?? ''),
+    )
+    for (const line of out.split('\n'))
+      if (line[0] === 'p') pid = Number(line.slice(1))
+      else if (line[0] === 'n') cwds.set(pid, line.slice(1))
+  }
+  const ancestry = (pid: number) => {
+    const up: number[] = []
+    for (; pid > 1 && up.length < 64; pid = procs.get(pid)?.ppid ?? 0) up.push(pid)
+    return up
+  }
+  // This agent and what it runs under (the app, or the dev hub's tsx and pnpm, perhaps another hub's agent), the
+  // process on this hub's port, and the app itself, as another copy of it runs.
+  const above = new Set(ancestry(process.pid))
+  const own = new Set(listening.filter(p => p.port === HUB_PORT).map(p => p.pid))
+  for (const [pid, proc] of procs) if (above.has(pid) || proc.name === 'machinefish') own.add(pid)
+  const runs = new Map([...children].map(([id, child]) => [child.pid, id]))
+  const terminals = new Map([...shells].map(([key, s]) => [s.pty.pid, key]))
+  return listening.map(p => {
+    const ancestors = ancestry(p.pid)
+    // Started beside this agent, not by it: what chats and terminals run comes through the agent.
+    const beside = ancestors.find(pid => above.has(pid))
+    const dev = DEV_PORTS.includes(p.port) && beside !== undefined && beside !== process.pid
+    const [worktree] = path.relative(WORKTREES, cwds.get(p.pid) ?? '/').split(path.sep)
+    return {
+      ...p,
+      name: procs.get(p.pid)?.name ?? '',
+      up: procs.get(p.pid)?.up,
+      task: ancestors.map(pid => runs.get(pid)).find(Boolean) ?? (TASK_ID.test(worktree) ? worktree : undefined),
+      terminal: ancestors.map(pid => terminals.get(pid)).find(Boolean),
+      run: runs.has(p.pid) || undefined,
+      own: own.has(p.pid) || dev || undefined,
+    }
+  })
+}
+
+/** Stops the process listening on `port`, if it's still `pid` and not machinefish's own: asks it to end, and ends it
+ * if it hasn't after a few seconds. */
+async function stopPort(pid: number, port: number) {
+  const listed = (await listPorts()).find(p => p.pid === pid && p.port === port)
+  if (!listed) throw new Error(`Nothing listens on port ${port} as process ${pid} any more`)
+  if (listed.own) throw new Error(`${listed.name} on port ${port} is machinefish's own`)
+  process.kill(pid, 'SIGTERM')
+  for (let waited = 0; waited < STOP_MS; waited += 250) {
+    await sleep(250)
+    try {
+      process.kill(pid, 0)
+    } catch {
+      return
+    }
+  }
+  process.kill(pid, 'SIGKILL')
+}
+
+async function reportPorts(id: number, stop?: { pid: number; port: number }) {
+  let error: string | undefined
+  if (stop) {
+    await stopPort(Number(stop.pid), Number(stop.port)).catch(e => (error = e.message))
+    scan = undefined
+  }
+  const listed = await ports().catch(e => {
+    error ??= errorText(e)
+    return []
+  })
+  send({ t: 'ports', id, ports: listed, error })
+}
+
 function connect(attempt = 0) {
   // A hub on another computer lets the agent in only with its join token.
   const token = process.env.MACHINEFISH_TOKEN
@@ -2055,6 +2187,8 @@ function connect(attempt = 0) {
           e => send({ t: 'notice', text: `Couldn't send the images, so nothing was typed: ${errorText(e)}` }),
         )
     } else if (msg.t === 'session.answer') answer(msg.key, msg.id, msg.answers)
+    else if (msg.t === 'ports') reportPorts(msg.id)
+    else if (msg.t === 'port.stop') reportPorts(msg.id, msg)
     else if (msg.t === 'term.resize') streamShells.get(msg.stream)?.pty.resize(msg.cols, msg.rows)
     else if (msg.t === 'term.kill') {
       // Closing the block forgets the shell, saved state included.

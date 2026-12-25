@@ -84,6 +84,7 @@ export function useLayout(
       worker,
       title,
       network,
+      url,
       chat,
     }: Partial<Omit<Block, 'kind' | 'target'>> & { chat?: string } = {},
   ) {
@@ -98,7 +99,18 @@ export function useLayout(
             id ? b.id === id : kind === 'task' && b.kind === kind && b.target === target && b.network === network,
           )
         if (existing) return { ...view, focused: existing.id, maximized: '' }
-        const block = { id: id ?? crypto.randomUUID(), kind, target, network, command, cwd, session, worker, title }
+        const block = {
+          id: id ?? crypto.randomUUID(),
+          kind,
+          target,
+          network,
+          command,
+          cwd,
+          session,
+          worker,
+          title,
+          url,
+        }
         const cs = view.columns
         const shortest = cs.reduce((a, b) => (b.blocks.length < a.blocks.length ? b : a), cs[0])
         return {

@@ -97,6 +97,8 @@ const directoryRequests = new Set<WebSocket>()
 // for a list of sessions).
 const folderRequests = new Map<number, { client: WebSocket; machineId: string; path: string }>()
 let nextFolder = 1
+// How long a ports list or stop is waited for; a stop alone may take several seconds.
+const PORTS_WAIT = 30_000
 // Images and file lists a chat asked its task's machine for, by the hub's id likewise.
 const imageRequests = new Map<number, { client: WebSocket; id: string; path: string }>()
 let nextImage = 1
@@ -902,6 +904,8 @@ function viewMay(key: string, msg?: ClientRequest) {
     const request = pending.get(msg.id)
     return !!request && ours(request.from) && ours(request.to)
   }
+  // Its ports, as it sees those machines; stopping one, trusted only.
+  if (msg.t === 'ports' || msg.t === 'port.stop') return ours(msg.machineId) && (msg.t === 'ports' || !!trust)
   // A computer picks its own permission as it pairs, so this hub's choice to share there counts too.
   // A loop keeps prompting by itself, so only a trusted computer's view may start or change one.
   if (!CHAT.has(msg.t) || !mutual(key) || (msg.t === 'task.loop' && !trust)) return false
@@ -1038,8 +1042,15 @@ function endStreams(match: (s: { client: WebSocket; agent: WebSocket }) => boole
 
 // The steers agents sent back that are queued already, by key, as an agent resends one the hub didn't acknowledge.
 const requeued = new Set<string>()
-agents.on('connection', ws => {
+agents.on('connection', (ws, req: IncomingMessage) => {
   let machine: MachineState | undefined
+  // Where a browser on this computer reaches the machine's servers: here, or at the address it joined from; a paired
+  // computer's only through its tunnel.
+  const host = via.has(ws)
+    ? undefined
+    : remote.has(ws)
+      ? req.socket.remoteAddress?.replace(/^::ffff:/, '')
+      : 'localhost'
   // Once what came before is on disk, so a hub crash can't lose what the agent then drops.
   const ack = (seqs: Record<string, number>, all?: true) =>
     persist(async () => json(ws, { t: 'task.acked', seqs, all }))
@@ -1235,6 +1246,22 @@ agents.on('connection', ws => {
         .filter(s => ['claude', 'codex'].includes(s?.cli) && [s.id, s.title, s.cwd].every(v => typeof v === 'string'))
         .map(s => ({ ...s, at: past(s.at) }))
       return json(asked.client, { t: 'sessions.list', machineId: asked.machineId, sessions })
+    } else if (msg.t === 'ports') {
+      const asked = folderRequests.get(msg.id)
+      if (!asked || asked.machineId !== machine?.id) return
+      folderRequests.delete(msg.id)
+      const ports = (Array.isArray(msg.ports) ? msg.ports : []).filter(
+        p => Number.isInteger(p?.pid) && Number.isInteger(p.port) && Array.isArray(p.addresses),
+      )
+      const error = msg.error === undefined ? undefined : String(msg.error)
+      const local = !remote.has(asked.client) && !via.has(asked.client)
+      return json(asked.client, {
+        t: 'ports',
+        machineId: asked.machineId,
+        ports,
+        error,
+        host: local ? host : undefined,
+      })
     } else if (msg.t === 'repo.clone') {
       const asked = folderRequests.get(msg.id)
       if (!asked || asked.machineId !== machine?.id) return
@@ -1337,6 +1364,7 @@ agents.on('connection', ws => {
     for (const [id, w] of watches) if (w.agent === ws) watches.delete(id)
     if (!machine) return
     if (agentSockets.get(machine.id) === ws) {
+      for (const [id, r] of folderRequests) if (r.machineId === machine.id) folderRequests.delete(id)
       agentSockets.delete(machine.id)
       dropTerminals(machine.id)
       // Still moving: the agent tells how it went once it's back.
@@ -1431,6 +1459,15 @@ clients.on('connection', ws => {
       const id = nextFolder++
       folderRequests.set(id, { client: ws, machineId, path: url })
       json(agent, { t: 'repo.clone', id, url, parent })
+    } else if (msg.t === 'ports' || msg.t === 'port.stop') {
+      const { machineId } = msg
+      const agent = agentSockets.get(machineId)
+      if (!agent) return
+      const id = nextFolder++
+      folderRequests.set(id, { client: ws, machineId, path: '' })
+      // An agent from before ports never answers; a browser polling it would pile these up.
+      setTimeout(() => folderRequests.delete(id), PORTS_WAIT)
+      json(agent, msg.t === 'ports' ? { t: 'ports', id } : { t: 'port.stop', id, pid: msg.pid, port: msg.port })
     } else if (msg.t === 'folder.add') {
       if (agentSockets.has(msg.machineId) && typeof msg.path === 'string' && msg.path)
         addFolder(msg.machineId, msg.path)

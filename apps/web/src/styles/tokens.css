@@ -49,6 +49,8 @@
   --plugin-machines-width: 140px;
   --plugin-status-width: 200px;
   --plugin-action-width: 84px;
+  --ports-address-width: 140px;
+  --ports-actions-width: 200px; /* three icon buttons and Stop */
   --search-width: 600px;
   --search-height: 400px; /* its results, before they scroll */
   --search-top: 12vh;
