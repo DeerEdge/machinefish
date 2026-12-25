@@ -37,7 +37,9 @@ import {
   PLUGIN_ID,
   PROVIDERS,
   type Provider,
+  QUEUE_FULL,
   questionKeys,
+  queueFits,
   type Settings,
   type Spent,
   summary,
@@ -379,15 +381,10 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
   // What the user sent meanwhile goes next, however the run ended: stopping it is how they send it now.
   if (held || !sendQueued(task)) taskChanged(task)
 }
-// Enough to line up the next steps, few and small enough that saving and broadcasting the task stays cheap.
-const MAX_QUEUED = 20
-const MAX_QUEUE_TEXT = 1e6
-const QUEUE_FULL = 'The queue is full; wait for it to go out or remove some'
 /** Adds a message to a chat's queue; false if that's full. */
 function enqueue(task: TaskState, prompt: string) {
   const queue = task.queue ?? []
-  if (queue.length >= MAX_QUEUED || queue.reduce((n, q) => n + q.prompt.length, prompt.length) > MAX_QUEUE_TEXT)
-    return false
+  if (!queueFits(queue, prompt)) return false
   task.queue = [...queue, { id: crypto.randomUUID().slice(0, 8), prompt }]
   return true
 }
