@@ -216,7 +216,8 @@ export type Task = {
   spend?: Spend
   /** Whether a paired computer's view started it, set by the hub unless it fully trusts that computer: it runs
    * sandboxed, without the hub's tools. The hub keeps that computer's key, as only its view may act on the chat
-   * without trust (`true`, in a chat started before, is no computer's); others, agents included, get just `true`. */
+   * without trust (`true`, in a chat started before, is no computer's); its own view and agent get `true`, as do
+   * agents that aren't a paired computer's, and other computers' nothing. */
   peer?: true | string
   /** Whether a paired computer's view started or prompted it: its agents ask before acting on a third computer's
    * machine, and its tools work over the DHT only while that computer is trusted. */
@@ -425,13 +426,26 @@ export type TaskReport =
   | { t: 'task.event'; id: string; event: TaskEvent; seq?: number }
   | { t: 'task.exit'; id: string; ok: boolean; seq?: number }
 
+/** An agent sharing its computer with a joined hub → the hub that runs it, which shows the chats it runs while their
+ * own hub is away: whether that hub is connected (`machine`: this one, as it's known there), each chat's task as it
+ * changes (`peer` only on one without a key to its hub's tools), its events while that hub is away, and its closing. */
+export type SharedMessage =
+  | { t: 'hub'; machine?: MachineInfo }
+  | { t: 'task'; task: Task }
+  | { t: 'task.event'; id: string; event: TaskEvent }
+  | { t: 'task.closed'; id: string }
+/** What that hub's user asks of such a chat meanwhile, where its own hub would let their view; a message to queue
+ * goes as `task.send` too. */
+export type CarryOn = Extract<ClientRequest, { t: 'task.send' | 'task.unqueue' | 'task.stop' }>
+
 /** Agent → hub. */
 /** How a chat's move went, or `moving` while it still is (see the move_to_repo tool). */
 export type Moved = { id: string; repo?: string; error?: string; moving?: true }
 
 /** A `task.steer` its run could no longer take, as it was ending or gone, for the hub to queue instead; `key` names it
- * until the hub acknowledges it (`task.unsteered`), however often it's resent. */
-export type Bounced = { key: string; id: string; prompt: string }
+ * until the hub acknowledges it (`task.unsteered`), however often it's resent. `relayed`: a message its computer's
+ * user sent the chat there while the hub was away, which counts as one from that computer's view. */
+export type Bounced = { key: string; id: string; prompt: string; relayed?: true }
 
 export type AgentMessage =
   /** `outbox`: the reports the hub hasn't acknowledged, which it handles first; `running`: ids of the tasks this agent
@@ -556,6 +570,15 @@ export type HubMessage =
 /** Browser → hub. */
 /** A file pasted or dropped into a chat (an image or any other), base64-encoded. */
 export type Image = { name: string; data: string }
+/** A message's files as a hub takes them: as many as the chat attaches (5, of up to 10 MB each); anything else is
+ * left out. */
+export const images = (list: unknown): Image[] =>
+  Array.isArray(list)
+    ? list
+        .filter((i): i is Image => typeof i?.name === 'string' && typeof i?.data === 'string' && i.data.length < 14e6)
+        .slice(0, 5)
+        .map(({ name, data }) => ({ name: name.slice(0, 100), data }))
+    : []
 
 export type ClientRequest =
   /** `cwd` may be a task's worktree; the agent opens anything else in the home folder. */
