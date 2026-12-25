@@ -25,6 +25,21 @@ export type MachineInfo = {
 /** A process on the machine. `cpu` is percent of one core (can exceed 100); `mem` is resident bytes. */
 export type Proc = { pid: number; name: string; cpu: number; mem: number; threads: number }
 
+/** A TCP port a process listens on. `addresses`: the ones it listens at, `*` for all; `up`: the process's age in
+ * seconds; `task`: the chat whose run or worktree started it, `run`: the chat's own CLI process; `terminal`: the key of
+ * the terminal it runs under; `own`: machinefish's own (its hub, app or agent), which can't be stopped. */
+export type Port = {
+  port: number
+  addresses: string[]
+  pid: number
+  name: string
+  up?: number
+  task?: string
+  run?: true
+  terminal?: string
+  own?: true
+}
+
 /** One telemetry sample from an agent. Network rates are bytes per second since the previous sample. */
 export type Stats = {
   cpu: number
@@ -497,6 +512,8 @@ export type AgentMessage =
   | { t: 'sessions.list'; id: number; sessions: PastSession[] }
   /** How a clone goes: git's latest progress line, then the new folder (`path`, home as `~`) or why it failed. */
   | { t: 'repo.clone'; id: number; progress?: string; path?: string; error?: string }
+  /** The ports listening, answering `ports` or, after it, `port.stop`, with why that failed. */
+  | { t: 'ports'; id: number; ports: Port[]; error?: string }
 
 /** A plugin the machine's marketplaces offer: `name@marketplace`, a short description, installs where known, and
  * whether it provides MCP servers or skills, where known. */
@@ -566,6 +583,10 @@ export type HubMessage =
   | { t: 'sessions.list'; id: number }
   /** Clones `url` (as typed; see cloneTarget) into a new folder in `parent`; `id` is the hub's, as for `folder`. */
   | { t: 'repo.clone'; id: number; url: string; parent: string }
+  /** Lists the ports listening; `id` is the hub's, as for `folder`. */
+  | { t: 'ports'; id: number }
+  /** Stops the process listening on `port` (SIGTERM, then SIGKILL), unless it's machinefish's own. */
+  | { t: 'port.stop'; id: number; pid: number; port: number }
 
 /** Browser → hub. */
 /** A file pasted or dropped into a chat (an image or any other), base64-encoded. */
@@ -683,6 +704,9 @@ export type ClientRequest =
   | { t: 'folder.remove'; machineId: string; path: string }
   /** Removes an ended terminal session from the machine's `history`. */
   | { t: 'session.forget'; machineId: string; id: string }
+  /** Answered with `ports` to this browser only. */
+  | { t: 'ports'; machineId: string }
+  | { t: 'port.stop'; machineId: string; pid: number; port: number }
 
 /** Hub → browser. */
 export type ClientMessage =
@@ -727,6 +751,8 @@ export type ClientMessage =
   | { t: 'sessions.list'; machineId: string; sessions: PastSession[] }
   /** `url` as asked. */
   | { t: 'repo.clone'; machineId: string; url: string; progress?: string; path?: string; error?: string }
+  /** `host`: where this browser reaches the machine's servers, if it can (`localhost` for the hub's own computer). */
+  | { t: 'ports'; machineId: string; ports: Port[]; error?: string; host?: string }
 
 /** Per question of an AskUserQuestion call, the number of the option picked, or of each picked where it takes several. */
 export type Answers = (number | number[])[]
