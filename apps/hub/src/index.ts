@@ -20,6 +20,7 @@ import {
   type DirectoryEntry,
   EFFORTS,
   findModel,
+  folderKey,
   type Handshake,
   HUB_PORT,
   type HubMessage,
@@ -119,6 +120,10 @@ function sendEvent(id: string, event: TaskEvent, n?: number, brief?: TaskEvent) 
     if (opened.get(ws)?.has(id)) json(ws, { t: 'task.event', id, event, n })
     else if (brief) json(ws, { t: 'task.event', id, event: brief })
 }
+/** A task as an agent, or the view of paired computer `to`, may see it: not which computer's view started it, only
+ * that one did, or for a view, whether it did. */
+const taskFor = <T extends Task>(task: T, to?: string): T =>
+  task.peer ? { ...task, peer: to === undefined || task.peer === to || undefined } : task
 
 // Tasks live on disk so a hub restart keeps them: ~/.machinefish/tasks/<id>/ holds task.json and events.jsonl.
 // Writes go one at a time so events land in order. Tasks still running reconcile when their agent says hello.
@@ -159,6 +164,7 @@ for (const id of await readdir(TASKS).catch(() => [])) {
   const dir = path.join(TASKS, id)
   try {
     const task: Task = JSON.parse(await readFile(path.join(dir, 'task.json'), 'utf8'))
+    if (typeof task.repo !== 'string') throw new Error('no folder')
     const lines = (await readFile(path.join(dir, 'events.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean)
     const events: TaskEvent[] = lines.slice(-MAX_EVENTS).map(l => JSON.parse(l))
     // task.json is saved when the task changes, its events as they come, so either may have the latest report.
@@ -251,7 +257,7 @@ function taskChanged(task: Task) {
     await writeFile(path.join(dir, 'task.json.tmp'), JSON.stringify(saved))
     await rename(path.join(dir, 'task.json.tmp'), path.join(dir, 'task.json'))
   })
-  broadcast({ t: 'task', task: saved })
+  for (const ws of clients.clients) json(ws, { t: 'task', task: via.has(ws) ? taskFor(saved, via.get(ws)) : saved })
 }
 /** A time an agent reports, if it's one that has passed; else now, so no browser is handed a date it can't show. */
 const past = (at: unknown) => (typeof at === 'number' && at >= 0 && at <= Date.now() ? at : Date.now())
@@ -435,7 +441,7 @@ function startTask({ role, ...fields }: StartFields) {
   }
   const state = { ...task, events: [], count: 0 }
   tasks.set(task.id, state)
-  json(agent, { t: 'task.start', task: { ...task, prompt: withChats(task.prompt) }, token: tokenFor(task) })
+  json(agent, { t: 'task.start', task: { ...taskFor(task), prompt: withChats(task.prompt) }, token: tokenFor(task) })
   taskChanged(task)
   // An imported session's prompts come with its transcript.
   if (!task.session) addPrompt(state, task.prompt)
@@ -462,7 +468,13 @@ function sendPrompt(task: TaskState, prompt: string, images: Image[] = []) {
         if (file) await writeFile(path.join(dir, file), Buffer.from(images[i].data, 'base64'))
     })
   addPrompt(task, prompt, kept.length ? kept : undefined)
-  json(agent, { t: 'task.send', task: taskOnly(task), prompt: withChats(prompt), images, token: tokenFor(task) })
+  json(agent, {
+    t: 'task.send',
+    task: taskFor(taskOnly(task)),
+    prompt: withChats(prompt),
+    images,
+    token: tokenFor(task),
+  })
   return true
 }
 
@@ -478,7 +490,7 @@ function cleanUp(task: TaskState, discard?: true) {
   const agent = agentSockets.get(task.machineId)
   if (!agent || task.closed) return
   closing.set(task.id, { ...taskOnly(task), discard })
-  json(agent, { t: 'task.close', task: taskOnly(task), discard })
+  json(agent, { t: 'task.close', task: taskFor(taskOnly(task)), discard })
 }
 function saveSettings() {
   mkdir(path.dirname(SETTINGS), { recursive: true })
@@ -490,13 +502,26 @@ function saveSettings() {
 // Enough for any one machine's projects, few enough that settings stay small.
 const MAX_ADDED = 100
 const MAX_PATH = 1024
-// Every machine and folder of a large sidebar, each as `machine:folder`.
+// Every machine and folder of a large sidebar, each as `machine:folder`, `machine` being its computer's key and its id.
 const MAX_FOLDED = 500
-const MAX_KEY = 300
-/** Lists a folder under its machine, which otherwise shows only the folders its chats ran in. */
+const MAX_KEY = MAX_PATH + 200
+/** The tasks on a machine in a folder, however each names it. */
+function tasksIn(machineId: string, folder: string) {
+  const home = machines.get(machineId)?.home
+  return [...tasks.values()].filter(
+    t => t.machineId === machineId && typeof t.repo === 'string' && folderKey(t.repo, home) === folderKey(folder, home),
+  )
+}
+/** Lists a folder under its machine, which otherwise shows only the folders its chats ran in, with the chats removed
+ * from the sidebar there. */
 function addFolder(machineId: string, folder: string) {
+  if (folder.length > MAX_PATH) return
+  for (const task of tasksIn(machineId, folder).filter(t => t.hidden)) {
+    task.hidden = false
+    taskChanged(task)
+  }
   const list = settings.added?.[machineId] ?? []
-  if (list.includes(folder) || list.length >= MAX_ADDED || folder.length > MAX_PATH) return
+  if (list.includes(folder) || list.length >= MAX_ADDED) return
   settings = { ...settings, added: { ...settings.added, [machineId]: [...list, folder] } }
   saveSettings()
 }
@@ -613,15 +638,17 @@ const broadcastMachine = (machine: MachineState) => {
 }
 // What a paired computer's view may ask for: what it can see, never a change, a terminal, a sign-in or the token.
 const READ_ONLY = new Set(['image', 'session.watch', 'session.unwatch', 'search', 'task.events'])
-// What a view may also do once each computer shares with the other: start, follow up and stop chats, as the user here
-// would. Never settings, terminals, pairing or installs, nor approvals but between trusted computers (other chats of
-// its own get no tools to ask for them).
+// What a view may also do once each computer shares with the other: start, follow up, stop and rename chats, and remove
+// them from the sidebar, as the user here would. Never settings, terminals, pairing or installs, nor approvals but
+// between trusted computers (other chats of its own get no tools to ask for them).
 const CHAT = new Set([
   'task.start',
   'task.send',
   'task.stop',
   'task.model',
   'task.pr',
+  'task.rename',
+  'task.hide',
   'branch.merge',
   'branch.delete',
   'files',
@@ -649,7 +676,7 @@ function viewMay(key: string, msg?: ClientRequest) {
   // The rest act on a chat, by its id: only one a view started (never this hub's user's own, unless trusted), and its
   // merge and discard only in the repository its branch is in.
   const task = 'id' in msg ? tasks.get(String(msg.id)) : undefined
-  if (!task || !(trust || task.peer) || !ours(task.machineId)) return false
+  if (!task || !(trust || task.peer === key) || !ours(task.machineId)) return false
   return (
     !('repo' in msg) || !!machines.get(task.machineId)?.branches?.some(b => b.id === task.id && b.repo === msg.repo)
   )
@@ -1004,7 +1031,7 @@ clients.on('connection', ws => {
     json(ws, {
       t: 'snapshot',
       machines: [...machines.values()].map(m => shown(ws, m)),
-      tasks: [...tasks.values()].map(summary),
+      tasks: [...tasks.values()].map(t => (peer === undefined ? summary(t) : taskFor(summary(t), peer))),
       requests: requests(),
       settings: settingsFor(ws),
     })
@@ -1034,6 +1061,7 @@ clients.on('connection', ws => {
     if (!msg) return
     if (msg.t === 'task.start') {
       const { machineId, repo, prompt, parentId } = msg
+      if (!fits(repo, MAX_PATH)) return
       const title = typeof msg.title === 'string' ? msg.title.slice(0, 100) : undefined
       const ref = typeof msg.ref === 'string' && msg.ref ? msg.ref.slice(0, 200) : undefined
       const pick = picked(msg.model, msg.effort)
@@ -1041,7 +1069,7 @@ clients.on('connection', ws => {
       const over = machine && overBudget(hub, findModel(pick.model), machine)
       if (over) return json(ws, { t: 'notice', text: over })
       // A trusted computer's chats are the user here's own: they run at the machine's access, with its tools.
-      const sandboxed = peer && !trusted(peer) ? true : undefined
+      const sandboxed = peer && !trusted(peer) ? peer : undefined
       startTask({
         machineId,
         repo,
@@ -1118,6 +1146,44 @@ clients.on('connection', ws => {
     else if (msg.t === 'task.close') {
       const task = tasks.get(msg.id)
       if (task) closeTask(task)
+    } else if (msg.t === 'task.rename') {
+      const task = tasks.get(msg.id)
+      if (!task || !fits(msg.name, 200)) return
+      task.name = msg.name.trim()
+      taskChanged(task)
+    } else if (msg.t === 'task.hide') {
+      const task = tasks.get(msg.id)
+      if (!task || (msg.show !== undefined && msg.show !== true) || (!msg.show && task.status === 'running')) return
+      task.hidden = !msg.show
+      taskChanged(task)
+    } else if (msg.t === 'folder.remove') {
+      const { machineId, path: folder } = msg
+      if (typeof machineId !== 'string' || !fits(folder, MAX_PATH)) return
+      const home = machines.get(machineId)?.home
+      const list = settings.added?.[machineId]
+      if (Array.isArray(list)) {
+        settings = {
+          ...settings,
+          added: {
+            ...settings.added,
+            [machineId]: list.filter(f => typeof f === 'string' && folderKey(f, home) !== folderKey(folder, home)),
+          },
+        }
+        saveSettings()
+      }
+      for (const task of tasksIn(machineId, folder).filter(t => t.status !== 'running')) {
+        task.hidden = true
+        taskChanged(task)
+      }
+    } else if (msg.t === 'session.forget') {
+      const { machineId, id } = msg
+      if (!fits(machineId, 200) || !fits(id, 100) || !Array.isArray(history[machineId])) return
+      history[machineId] = history[machineId].filter(p => p.id !== id)
+      persist(() => writeFile(HISTORY_FILE, JSON.stringify(history)))
+      const machine = machines.get(machineId)
+      if (!machine) return
+      machine.history = history[machineId]
+      broadcastMachine(machine)
     } else if (msg.t === 'branch.merge' || msg.t === 'branch.delete') {
       const { machineId, repo, id } = msg
       const agent = agentSockets.get(machineId)
@@ -1141,7 +1207,7 @@ clients.on('connection', ws => {
       else if (msg.t === 'task.send') {
         if (peer !== undefined) task.relayed = true
         sendPrompt(task, msg.prompt, images(msg.images))
-      } else if (task.status !== 'running') json(agent, { t: 'task.pr', task: taskOnly(task) })
+      } else if (task.status !== 'running') json(agent, { t: 'task.pr', task: taskFor(taskOnly(task)) })
     } else if (msg.t === 'term.open') {
       const agent = agentSockets.get(msg.machineId)
       // Stream 0 is the one a terminal waits on, so it retries once the machine is back.

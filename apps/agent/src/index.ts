@@ -148,12 +148,15 @@ function flushOutput() {
 process.on('disconnect', () => process.exit())
 // Its chats are that hub's, which may not loosen what they can do here.
 const SHARED = !!process.env.MACHINEFISH_SHARED
+// Its machine's id, from the hub sharing it: the one that hub's own agent there has.
+const UID = process.env.MACHINEFISH_UID
 for (const name of [
   'ELECTRON_RUN_AS_NODE',
   'MACHINEFISH_HUB',
   'MACHINEFISH_DATA',
   'MACHINEFISH_MCP_TOKEN',
   'MACHINEFISH_SHARED',
+  'MACHINEFISH_UID',
 ])
   delete process.env[name]
 // `scrollback`: the output, as an older version saved it in place of a file.
@@ -299,8 +302,19 @@ const NAME_TAKEN = 4009
 let renamed = 0
 // Until the hub takes the new name, so its user hears why once.
 let tell = false
+// Kept in its data folder, which is also the hub's on this computer, so that hub gives the same id to agents it runs to
+// share this computer.
+function machineUid() {
+  const file = path.join(DATA, 'machine-id')
+  mkdirSync(DATA, { recursive: true, mode: 0o700 })
+  try {
+    writeFileSync(file, crypto.randomUUID(), { flag: 'wx' })
+  } catch {} // kept from before
+  return readFileSync(file, 'utf8')
+}
 const info: MachineInfo = {
   id: BASE_NAME,
+  uid: UID ?? machineUid(),
   os: platforms[process.platform] ?? 'Linux',
   osVersion: osVersion() ?? os.release(),
   arch: os.arch(),

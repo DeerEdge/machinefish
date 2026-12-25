@@ -190,19 +190,28 @@ a.row:hover,
 }
 
 /* Shown on hover or keyboard focus, over the row's label, like a tab's close button. */
-.close {
+.actions {
   position: absolute;
   top: 50%;
   right: var(--space-2);
   translate: 0 -50%;
+  display: flex;
+  gap: var(--space-1);
+  opacity: 0;
+}
+
+.more {
+  opacity: 0;
+}
+
+.close {
   padding: var(--space-1);
   border-radius: var(--radius-sm);
   background: var(--hover);
   color: var(--muted);
-  opacity: 0;
 }
 
-.close:is(:hover, :focus-visible) {
+.close:is(:hover, :focus-visible, [aria-expanded="true"]) {
   color: var(--text);
 }
 
@@ -210,8 +219,27 @@ a.row:hover,
   outline: var(--rule) solid var(--info);
 }
 
-.item:is(:hover, :focus-within) .close {
+.item:is(:hover, :focus-within) .actions,
+.tasks:is(:hover, :focus-within) .more {
   opacity: 1;
+}
+
+/* A chat's name being edited, in place of its row. */
+.naming {
+  width: 100%;
+  border: var(--rule) solid var(--info);
+  background: var(--bg);
+  color: inherit;
+  font-size: var(--text-sm);
+}
+
+/* The computer whose machine it is, when another's has the same name. */
+.tag {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  text-overflow: ellipsis;
 }
 
 .idle {
