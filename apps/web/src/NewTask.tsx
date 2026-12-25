@@ -26,7 +26,7 @@ export type Props = {
   settings: Settings
   onStart: (count?: number) => void
 }
-type Choice = { model?: string; effort?: string }
+type Choice = { model?: string; effort?: string; fast?: boolean }
 /** Where a machine's "Open folder…" begins: that machine, and the folder its system picker gave, if it has one. */
 type Start = { machine: string; folder?: string }
 
@@ -278,14 +278,24 @@ function TaskForm({
       )}
       {same && <p className={f.problem}>Pick a different model to compare with</p>}
       <span className={s.choices}>
-        <ModelOptions {...choice} machine={state} onChange={(model, effort) => setPicks({ model, effort })} />
+        <ModelOptions
+          {...choice}
+          machine={state}
+          onChange={(model, effort, fast) => setPicks({ model, effort, fast })}
+        />
       </span>
       <div className={f.compare}>
         <label className={s.check}>
           <input type="checkbox" checked={!!rival} onChange={e => setRival(e.target.checked ? {} : undefined)} />
           Compare with
         </label>
-        {rival && <ModelOptions {...rival} machine={state} onChange={(model, effort) => setRival({ model, effort })} />}
+        {rival && (
+          <ModelOptions
+            {...rival}
+            machine={state}
+            onChange={(model, effort, fast) => setRival({ model, effort, fast })}
+          />
+        )}
       </div>
       <footer>
         {onCancel && (

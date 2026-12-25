@@ -391,11 +391,12 @@ function withChats(prompt: string) {
 }
 // These reach the CLI's command line, so only known values pass; anything else means the default.
 const known = (list: string[], value?: string) => (value && list.includes(value) ? value : undefined)
-/** A catalog model (on `cli`, when given) by its id, and an effort it takes. */
-function picked(model?: string, effort?: string, cli?: Cli) {
+/** A catalog model (on `cli`, when given) by its id, an effort it takes and, if it can, fast. False, not unset, so
+ * browsers merging it drop an earlier true. */
+function picked(model?: string, effort?: string, cli?: Cli, fast?: boolean) {
   const m = findModel(model)
   const ok = m && (!cli || m.cli === cli) ? m : undefined
-  return { model: ok?.id, effort: known(ok?.efforts ?? EFFORTS, effort) }
+  return { model: ok?.id, effort: known(ok?.efforts ?? EFFORTS, effort), fast: !!ok?.fast && fast === true }
 }
 const cap = (v: unknown) => (typeof v === 'number' && v > 0 && v < 1e6 ? v : undefined)
 // As many files as the chat attaches (5, of up to 10 MB each); anything else is left out.
@@ -1064,7 +1065,7 @@ clients.on('connection', ws => {
       if (!fits(repo, MAX_PATH)) return
       const title = typeof msg.title === 'string' ? msg.title.slice(0, 100) : undefined
       const ref = typeof msg.ref === 'string' && msg.ref ? msg.ref.slice(0, 200) : undefined
-      const pick = picked(msg.model, msg.effort)
+      const pick = picked(msg.model, msg.effort, undefined, msg.fast)
       const machine = machines.get(machineId)
       const over = machine && overBudget(hub, findModel(pick.model), machine)
       if (over) return json(ws, { t: 'notice', text: over })
@@ -1138,7 +1139,7 @@ clients.on('connection', ws => {
       const task = tasks.get(msg.id)
       if (!task) return
       // Its session is its CLI's, so the next run stays on it.
-      Object.assign(task, picked(msg.model, msg.effort, task.cli ?? 'claude'))
+      Object.assign(task, picked(msg.model, msg.effort, task.cli ?? 'claude', msg.fast))
       taskChanged(task)
     } else if (msg.t === 'request.answer')
       // Always allowing stays the user here's choice, so a view's counts once.

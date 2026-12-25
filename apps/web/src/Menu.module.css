@@ -18,7 +18,7 @@
   white-space: nowrap;
 }
 
-.button:is(:hover, [aria-expanded="true"]) {
+.button:is(:hover, [aria-expanded="true"], [aria-pressed="true"]) {
   background: var(--hover);
   color: var(--text);
 }

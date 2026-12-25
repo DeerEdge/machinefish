@@ -155,16 +155,23 @@ function reads(access: ChatAccess, id: string, commonDir: string) {
  * this machine's own services (the hub's local UI hands out terminals). With the user's tools, their settings, plugins
  * and connectors load too, and commands may run local servers: on macOS that also opens every local port to them, the
  * hub's among them, as the sandbox can't allow binding without it. With full access, it's the user's own Claude
- * Code, with only the hooks given. */
-function settings(access: ChatAccess, read: ReturnType<typeof reads>, denyWrite: string[] = [], hooks?: object) {
+ * Code, with only the hooks given. `fast` is sent either way, as their own settings may have fast mode on. */
+function settings(
+  access: ChatAccess,
+  read: ReturnType<typeof reads>,
+  denyWrite: string[] = [],
+  hooks?: object,
+  fast?: boolean,
+) {
   const sources = ['--setting-sources', access === 'sandboxed' ? 'project,local' : 'user,project,local']
-  if (access === 'full') return [...sources, ...(hooks ? ['--settings', JSON.stringify({ hooks })] : [])]
+  if (access === 'full') return [...sources, '--settings', JSON.stringify({ hooks, fastMode: fast })]
   const tools = access === 'tools'
   return [
     ...sources,
     '--settings',
     JSON.stringify({
       disableClaudeAiConnectors: !tools || undefined,
+      fastMode: fast,
       hooks,
       sandbox: {
         enabled: true,
@@ -267,7 +274,7 @@ export async function roleArgs(
     return [
       '--permission-mode',
       'default',
-      ...settings('sandboxed', reads('sandboxed', task.id, gitDir), [gitDir]),
+      ...settings('sandboxed', reads('sandboxed', task.id, gitDir), [gitDir], undefined, !!task.fast),
       ...system(VERIFIER),
       '--allowedTools',
       ...WEB,
@@ -280,7 +287,13 @@ export async function roleArgs(
   const allowed = [
     '--permission-mode',
     access === 'full' ? 'bypassPermissions' : 'acceptEdits',
-    ...settings(access, reads(access, task.id, gitDir), [], hooks.length ? { PreToolUse: hooks } : undefined),
+    ...settings(
+      access,
+      reads(access, task.id, gitDir),
+      [],
+      hooks.length ? { PreToolUse: hooks } : undefined,
+      !!task.fast,
+    ),
     ...(access === 'sandboxed' ? [] : ['--chrome']),
     '--allowedTools',
     'Bash(git add:*)',
@@ -305,11 +318,13 @@ export async function roleArgs(
 }
 
 // The hub checks these too, but this is where they reach a command line. Codex has no effort flag, only its config key.
-export function modelArgs({ model, effort, cli = 'claude' }: Task) {
+export function modelArgs({ model, effort, fast, cli = 'claude' }: Task) {
   const m = findModel(model)
   const efforts = effort && (m?.efforts ?? EFFORTS).includes(effort) ? [effort] : []
   if (cli === 'claude') return [...(m?.cli === cli ? ['--model', m.id] : []), ...efforts.flatMap(e => ['--effort', e])]
   const config = efforts.map(e => `model_reasoning_effort="${e}"`)
+  // Explicit either way: the user's own config.toml may have the fast tier on.
+  if (m?.cli === cli && m.provider === 'openai') config.push(`service_tier="${fast ? 'fast' : 'default'}"`)
   if (m?.cli === cli && m.provider !== 'openai') {
     // Local servers are Codex's built-in providers; hosted ones are defined for the run, leaving the user's config be.
     const { label, key, url } = PROVIDERS[m.provider] as { label: string; key?: string; url?: string }

@@ -32,6 +32,8 @@ export type Model = {
   context: number | null
   price: { in: number; out: number } | null
   efforts: string[]
+  /** Its CLI can serve it faster for more (Claude: billed from usage credits, even on a subscription). */
+  fast?: true
   aliases?: string[]
   slug?: string
 }
@@ -67,6 +69,7 @@ const gpt = (id: string, bestFor: string, price: Model['price'], efforts = ULTRA
   context,
   price,
   efforts,
+  fast: true,
 })
 // gpt-oss is what Codex's --oss mode runs and what these hosts serve over the Responses API Codex needs.
 const oss = (provider: Provider, slug: string, label: string, access: Access, bestFor: string): Model => ({
@@ -86,20 +89,26 @@ const UNTESTED = 'Codex through its Responses API is untested there, so try it o
 
 /** Newest and most capable first within each provider. */
 export const CATALOG: Model[] = [
-  claude(
-    'claude-opus-5-5',
-    'opus',
-    'Claude Opus 5.5',
-    'Most coding work: multi-step features, refactors and long agentic sessions.',
-    { in: 4, out: 20 },
-  ),
-  claude(
-    'claude-fable-5-2',
-    'fable',
-    'Claude Fable 5.2',
-    'The hardest, longest work: root-cause hunts and architecture. Twice Opus’s price and slower.',
-    { in: 8, out: 40 },
-  ),
+  {
+    ...claude(
+      'claude-opus-5-5',
+      'opus',
+      'Claude Opus 5.5',
+      'Most coding work: multi-step features, refactors and long agentic sessions.',
+      { in: 4, out: 20 },
+    ),
+    fast: true,
+  },
+  {
+    ...claude(
+      'claude-fable-5-2',
+      'fable',
+      'Claude Fable 5.2',
+      'The hardest, longest work: root-cause hunts and architecture. Twice Opus’s price and slower.',
+      { in: 8, out: 40 },
+    ),
+    fast: true,
+  },
   claude(
     'claude-sonnet-5-5',
     'sonnet',
