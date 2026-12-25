@@ -30,7 +30,7 @@ function transcribe(audio: Float32Array, final: boolean, onDownload: () => void)
   // Whisper makes up words, "you" mostly, for silence.
   let energy = 0
   for (const x of audio) energy += x * x
-  if (energy / audio.length < 1e-6) return Promise.resolve('')
+  if (energy / audio.length < 1e-5) return Promise.resolve('')
   return new Promise<string>((resolve, reject) => {
     w.onmessage = ({ data }: MessageEvent<{ download?: true; text?: string; error?: string }>) => {
       if (data.download) onDownload()

@@ -17,10 +17,14 @@ self.onmessage = async ({ data }: MessageEvent<{ audio: Float32Array; final: boo
   const kind: Kind = data.final ? 'final' : 'live'
   try {
     if (!loaded[kind]) {
-      if (!(await caches.has(env.cacheKey))) postMessage({ download: true })
+      const cached = await (await caches.open(env.cacheKey)).keys()
+      if (!cached.some(r => r.url.includes(MODELS[kind]))) postMessage({ download: true })
       loaded[kind] = load(kind)
       // The other one too, so the last pass doesn't wait for its download.
-      if (kind === 'live') loaded.final ??= load('final')
+      if (kind === 'live' && !loaded.final) {
+        loaded.final = load('final')
+        loaded.final.catch(() => delete loaded.final)
+      }
     }
     const out = await (await (loaded[kind] as ReturnType<typeof load>))(data.audio)
     postMessage({ text: (Array.isArray(out) ? out[0] : out).text })
