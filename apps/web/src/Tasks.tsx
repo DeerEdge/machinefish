@@ -17,15 +17,18 @@ const MARKS = {
 export const progress = (goals: Goal[]) => `${goals.filter(g => g.status === 'completed').length}/${goals.length}`
 
 /** A goal list as a checklist: what's done, what's in progress, what's left. */
-export function GoalList({ goals }: { goals: Goal[] }) {
+export function GoalList({ goals, compact = false }: { goals: Goal[]; compact?: boolean }) {
   return (
-    <ul className={s.goals}>
-      {goals.map(g => {
+    <ul className={`${s.goals} ${compact ? s.compact : ''}`} tabIndex={compact && goals.length > 5 ? 0 : undefined}>
+      {(compact
+        ? [...goals.filter(g => g.status !== 'completed'), ...goals.filter(g => g.status === 'completed')]
+        : goals
+      ).map(g => {
         const [Icon, label] = MARKS[g.status]
         return (
           <li key={g.id} className={s[g.status]}>
             <Icon role="img" aria-label={label} />
-            {g.text}
+            <span title={compact ? g.text : undefined}>{g.text}</span>
           </li>
         )
       })}

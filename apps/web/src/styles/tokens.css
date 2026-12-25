@@ -34,7 +34,7 @@
   --chart-height-sm: 48px;
   --folder-list-height: 240px;
   --mentions-height: 240px; /* what an @ in a chat may name, before it scrolls */
-  --goals-height: 160px; /* the goal list pinned above a chat's composer */
+  --goal-row-height: 20px; /* a single goal in the chat checklist */
   --swatch: 8px;
   --thumb: 56px; /* an image attached to a chat message */
   --image-preview: 240px; /* an image shown in a chat, before it's opened */
