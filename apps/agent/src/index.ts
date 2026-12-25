@@ -23,6 +23,7 @@ import {
   type AgentMessage,
   type Bounced,
   type Branch,
+  type CarryOn,
   CHATS_FOLDER,
   type ChatAccess,
   type Cli,
@@ -47,6 +48,7 @@ import {
   questionKeys,
   type Runtimes,
   type Settings,
+  type SharedMessage,
   type Task,
   type TaskEvent,
   type TaskReport,
@@ -282,8 +284,15 @@ const WORKTREES = path.join(os.homedir(), '.machinefish', 'worktrees')
 const IMAGES = path.join(os.homedir(), '.machinefish', 'images')
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i
 let hub: WebSocket | undefined
+// The hub that runs this agent to share its computer follows the chats run here, which its user sees go on and may
+// carry on while their own hub is away: `away`, from when that's lost until it's back.
+const toHost = (msg: SharedMessage) => SHARED && process.send?.(msg)
+let away = false
 // Tasks outlive a hub connection, so they report through whichever socket is current.
-const send = (msg: AgentMessage) => hub?.readyState === WebSocket.OPEN && hub.send(JSON.stringify(msg))
+function send(msg: AgentMessage) {
+  if (msg.t === 'task.closed' || (away && msg.t === 'task.event')) toHost(msg)
+  return hub?.readyState === WebSocket.OPEN && hub.send(JSON.stringify(msg))
+}
 // Moves underway, then how each went until the hub acknowledges it: each hello tells them, so a hub that was away
 // doesn't lose track of a chat's worktree.
 const moves = new Map<string, Moved>()
@@ -577,7 +586,11 @@ function deliver(msg: { t: 'task.event'; id: string; event: TaskEvent } | { t: '
     console.error("couldn't keep a task's report:", e)
   }
   send(report)
-  if (msg.t === 'task.exit') sendQueued(msg.id)
+  if (msg.t !== 'task.exit') return
+  const chat = chats.get(msg.id)
+  if (chat) chat.task.status = msg.ok ? 'done' : 'failed'
+  tellHost(msg.id)
+  sendQueued(msg.id)
 }
 // The chats this agent ran, as the hub last told them, each with its key to the hub's tools.
 const chats = new Map<string, { task: Task; token?: string }>()
@@ -590,9 +603,50 @@ function sendQueued(id: string) {
   if (!chat || !next || children.has(id) || preparing.has(id) || moves.get(id)?.moving) return
   if (hub?.readyState === WebSocket.OPEN || readOutbox(id).at(-1)?.t !== 'task.exit') return
   chat.task.queue = rest
-  report(id, { type: 'prompt', text: next.prompt, key: next.id })
+  // One queued here by this computer's user (see below) goes as theirs, and not to the hub to queue again.
+  const relayed = bounced.get(next.id)?.relayed
+  bounced.delete(next.id)
+  report(id, { type: 'prompt', text: next.prompt, key: next.id, relayed })
   continueTask(chat.task, next.prompt, chat.token)
+  tellHost(id)
 }
+/** Tells the hub sharing this computer a chat as it is now. `peer` only on one without a key to its hub's tools: that
+ * is what lets that hub's user carry it on without its hub's trust. */
+function tellHost(id: string) {
+  const chat = chats.get(id)
+  if (!chat) return
+  const status = children.has(id) || preparing.has(id) ? 'running' : chat.task.status
+  toHost({ t: 'task', task: { ...chat.task, status, peer: chat.token ? undefined : chat.task.peer } })
+}
+// The user of the hub sharing this computer carries a chat on while its hub is away, where that would let their view:
+// their message goes to it now, told to its hub as a prompt of theirs, or behind its run and what waits; and to its
+// hub to queue, as a steer its run couldn't take goes, once that's back, or at once if it already is.
+if (SHARED)
+  process.on('message', (msg: CarryOn) => {
+    const chat = chats.get(msg.id)
+    if (!chat) return
+    if (msg.t === 'task.stop') {
+      if (!children.get(msg.id)?.kill()) stopped.add(msg.id)
+      return
+    }
+    // Only one queued here: its hub would still send one of its own.
+    if (msg.t === 'task.unqueue') {
+      if (bounced.delete(msg.item)) chat.task.queue = chat.task.queue?.filter(q => q.id !== msg.item)
+    } else if (away && !children.has(msg.id) && !preparing.has(msg.id) && !chat.task.queue?.length) {
+      report(msg.id, { type: 'prompt', text: msg.prompt, relayed: true })
+      continueTask(chat.task, msg.prompt, chat.token, msg.images)
+    } else if (msg.images?.length) {
+      // A queue keeps only text, so its files would be lost.
+      const text = "A message with files wasn't sent, as the chat was busy or its hub just came back: send it again"
+      report(msg.id, { type: 'note', text })
+    } else {
+      const b: Bounced = { key: crypto.randomUUID().slice(0, 8), id: msg.id, prompt: msg.prompt, relayed: true }
+      bounced.set(b.key, b)
+      if (away) chat.task.queue = [...(chat.task.queue ?? []), { id: b.key, prompt: b.prompt }]
+      else send({ t: 'task.steer', ...b })
+    }
+    tellHost(msg.id)
+  })
 /** Drops the reports the hub has up to `acked`, and the task's outbox once that's all of them. */
 function trim(id: string, acked: number) {
   seqs.set(id, Math.max(seqs.get(id) ?? 0, acked))
@@ -1758,6 +1812,8 @@ function connect(attempt = 0) {
   ws.on('open', () => {
     attempt = 0
     console.log(`connected to ${HUB_URL} as ${info.id}`)
+    away = false
+    toHost({ t: 'hub', machine: info })
     send({
       t: 'hello',
       machine: info,
@@ -1869,11 +1925,14 @@ function connect(attempt = 0) {
       for (const [id, seq] of Object.entries(msg.seqs)) if (TASK_ID.test(id)) trim(id, seq)
     } else if (msg.t === 'task') {
       const chat = chats.get(msg.task.id)
-      if (chat) chat.task = msg.task
+      if (!chat) return
+      chat.task = msg.task
+      tellHost(chat.task.id)
     } else if (msg.t === 'task.start' || msg.t === 'task.send') {
       const { id } = msg.task
       // Its queue only as a `task` told it: an older hub tells none, so none is sent for it.
       chats.set(id, { task: { ...msg.task, queue: chats.get(id)?.task.queue }, token: msg.token })
+      tellHost(id)
       early.set(id, [])
       const started =
         msg.t === 'task.start'
@@ -2016,6 +2075,12 @@ function connect(attempt = 0) {
     for (const stream of [...streamShells.keys()]) detach(stream)
     for (const w of watches.values()) w.stop?.()
     watches.clear()
+    // Once per outage, with what the hub hasn't got of each run, so its chat here starts with that.
+    if (!away) {
+      away = true
+      toHost({ t: 'hub' })
+      for (const r of unacked()) if (r.t === 'task.event') toHost(r)
+    }
     for (const id of chats.keys()) sendQueued(id)
     // Exponential backoff with jitter so many agents don't reconnect in lockstep after a hub restart.
     const delay = Math.min(10_000, 1000 * 2 ** attempt) * (0.8 + Math.random() * 0.4)

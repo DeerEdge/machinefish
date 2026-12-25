@@ -30,6 +30,7 @@ import {
   HUB_PORT,
   type HubMessage,
   type Image,
+  images,
   type MachineState,
   type Moved,
   nextGoals,
@@ -128,8 +129,8 @@ function sendEvent(id: string, event: TaskEvent, n?: number, brief?: TaskEvent) 
     if (opened.get(ws)?.has(id)) json(ws, { t: 'task.event', id, event, n })
     else if (brief) json(ws, { t: 'task.event', id, event: brief })
 }
-/** A task as an agent, or the view of paired computer `to`, may see it: not which computer's view started it, only
- * that one did, or for a view, whether it did. */
+/** A task as the view or agent of paired computer `to` may see it: not which computer's view started it, only whether
+ * its own did; any other agent, only that one did. */
 const taskFor = <T extends Task>(task: T, to?: string): T =>
   task.peer ? { ...task, peer: to === undefined || task.peer === to || undefined } : task
 
@@ -268,7 +269,7 @@ function taskChanged(task: Task) {
   for (const ws of clients.clients) json(ws, { t: 'task', task: via.has(ws) ? taskFor(saved, via.get(ws)) : saved })
   // Its agent too, which sends its queue while this hub is away.
   const agent = agentSockets.get(task.machineId)
-  if (agent) json(agent, { t: 'task', task: taskFor(saved) })
+  if (agent) json(agent, { t: 'task', task: taskFor(saved, via.get(agent)) })
 }
 /** A time an agent reports, if it's one that has passed; else now, so no browser is handed a date it can't show. */
 const past = (at: unknown) => (typeof at === 'number' && at >= 0 && at <= Date.now() ? at : Date.now())
@@ -518,14 +519,6 @@ function picked(model?: string, effort?: string, cli?: Cli, fast?: boolean) {
   return { model: ok?.id, effort: known(ok?.efforts ?? EFFORTS, effort), fast: !!ok?.fast && fast === true }
 }
 const cap = (v: unknown) => (typeof v === 'number' && v > 0 && v < 1e6 ? v : undefined)
-// As many files as the chat attaches (5, of up to 10 MB each); anything else is left out.
-const images = (list: unknown): Image[] =>
-  Array.isArray(list)
-    ? list
-        .filter((i): i is Image => typeof i?.name === 'string' && typeof i?.data === 'string' && i.data.length < 14e6)
-        .slice(0, 5)
-        .map(({ name, data }) => ({ name: name.slice(0, 100), data }))
-    : []
 // An orchestrator's key to the hub's MCP tools: its id, signed by this hub, so a run keeps its tools when the hub
 // restarts under it; it goes only to its agent, never to browsers.
 const tokenOf = (id: string) => `${id}.${createHmac('sha256', mcpKey).update(id).digest('base64url')}`
@@ -557,7 +550,8 @@ function startTask({ role, ...fields }: StartFields) {
   }
   const state = { ...task, events: [], count: 0 }
   tasks.set(task.id, state)
-  json(agent, { t: 'task.start', task: { ...taskFor(task), prompt: withChats(task.prompt) }, token: tokenFor(task) })
+  const told = { ...taskFor(task, via.get(agent)), prompt: withChats(task.prompt) }
+  json(agent, { t: 'task.start', task: told, token: tokenFor(task) })
   taskChanged(task)
   // An imported session's prompts come with its transcript.
   if (!task.session) addPrompt(state, task.prompt)
@@ -587,7 +581,7 @@ function sendPrompt(task: TaskState, prompt: string, images: Image[] = [], key?:
   addPrompt(task, prompt, kept.length ? kept : undefined, key, label)
   json(agent, {
     t: 'task.send',
-    task: taskFor(taskOnly(task)),
+    task: taskFor(taskOnly(task), via.get(agent)),
     prompt: withChats(prompt),
     images,
     token: tokenFor(task),
@@ -1055,6 +1049,7 @@ agents.on('connection', ws => {
     const task = tasks.get(b.id)
     if (task && task.machineId === machine?.id && !task.closed && !requeued.has(b.key)) {
       requeued.add(b.key)
+      if (b.relayed) task.relayed = true
       if (!enqueue(task, b.prompt, b.key)) addEvent(task, { type: 'note', text: QUEUE_FULL, uuid: crypto.randomUUID() })
       else if (!sendQueued(task)) taskChanged(task)
     }
@@ -1081,6 +1076,11 @@ agents.on('connection', ws => {
     if (msg.t === 'task.exit') runEnded(task, msg.ok, held)
     else {
       if (msg.event.type === 'assistant') partials.delete(task.id)
+      // Its computer's user sent it there while this hub was away, as they would through its view.
+      if (msg.event.type === 'prompt' && msg.event.relayed && !task.relayed) {
+        task.relayed = true
+        taskChanged(task)
+      }
       // Claude read it, so a copy a reconnect queued meanwhile mustn't go out again.
       if (msg.event.type === 'prompt' && msg.event.key) {
         const key = String(msg.event.key)

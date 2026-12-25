@@ -11,7 +11,20 @@ import { hostname } from 'node:os'
 import path from 'node:path'
 import { duplexPair } from 'node:stream'
 import { promisify } from 'node:util'
-import { type Pairing, PERMISSIONS, type Peer, type Permission } from '@machinefish/protocol'
+import {
+  type CarryOn,
+  type ClientMessage,
+  images,
+  type MachineInfo,
+  type Pairing,
+  PERMISSIONS,
+  type Peer,
+  type Permission,
+  type SharedMessage,
+  summary,
+  type Task,
+  type TaskEvent,
+} from '@machinefish/protocol'
 import DHT, { type Socket } from 'hyperdht'
 import { WebSocket } from 'ws'
 
@@ -172,6 +185,15 @@ const blocked = new Set<string>()
 const BLOCKED_MS = 10 * 60_000
 // Hubs this computer is joining, which may view it as soon as they've paired, before it hears they have.
 const joining = new Set<string>()
+// The chats each joined hub runs here, as the agent sharing this computer with it tells them, and whether it has lost
+// that hub: this computer's views of it are then answered here (`views`), with each chat's events since (the latest so
+// many and so large, after its first `from`), which go when that hub is back, as it has them then.
+type Chat = { task: Task; events: TaskEvent[]; from: number; bytes: number }
+type Kept = { machine?: MachineInfo; away?: boolean; chats: Map<string, Chat>; views: Set<WebSocket> }
+const kept = new Map<string, Kept>()
+const MAX_EVENTS = 2000
+const MAX_BYTES = 2e6
+const size = (event: TaskEvent) => JSON.stringify(event).length
 
 // Authorization records, so only the owner can read them; one save at a time, renamed into place.
 let saving = Promise.resolve()
@@ -563,9 +585,15 @@ function sync(key: string) {
         MACHINEFISH_AGENT: undefined,
       }
       const child = fork(AGENT, { env })
+      const hub: Kept = { chats: new Map(), views: new Set() }
+      kept.set(key, hub)
+      child.on('message', (msg: SharedMessage) => follow(hub, msg))
       child.on('error', e => console.error("p2p: couldn't run the agent:", e.message))
       // It reconnects by itself; should it exit, it starts again.
       child.on('exit', () => {
+        // Its chats went with it.
+        hub.chats.clear()
+        for (const ws of hub.views) ws.close()
         if (sharing.get(key) !== started) return
         sharing.delete(key)
         setTimeout(() => sync(key), 5000)
@@ -669,10 +697,87 @@ function tunnel(key: string) {
   tunnels.set(key, { tcp, port })
   return port
 }
+/** Takes what a shared agent tells of the chats it runs, for this computer's views of their hub while that's away. */
+function follow(hub: Kept, msg: SharedMessage) {
+  const tell = (m: ClientMessage) => {
+    for (const ws of hub.views) ws.send(JSON.stringify(m))
+  }
+  if (msg.t === 'hub') {
+    hub.machine = msg.machine ?? hub.machine
+    hub.away = !msg.machine
+    if (hub.away) return
+    // Back, that hub answers for itself: the views connect again, to it.
+    for (const ws of hub.views) ws.close()
+    for (const chat of hub.chats.values()) Object.assign(chat, { events: [], from: 0, bytes: 0 })
+  } else if (msg.t === 'task') {
+    const chat = hub.chats.get(msg.task.id)
+    if (chat) chat.task = msg.task
+    else hub.chats.set(msg.task.id, { task: msg.task, events: [], from: 0, bytes: 0 })
+    tell(msg)
+  } else if (msg.t === 'task.closed') {
+    hub.chats.delete(msg.id)
+    tell({ t: 'tasks.removed', ids: [msg.id] })
+  } else {
+    const chat = hub.chats.get(msg.id)
+    if (!chat) return
+    // The reply so far isn't kept: the complete message follows.
+    if (msg.event.type === 'partial') return tell(msg)
+    const event = { at: Date.now(), ...msg.event }
+    chat.events.push(event)
+    chat.bytes += size(event)
+    tell({ t: 'task.event', id: msg.id, event, n: chat.from + chat.events.length - 1 })
+    while (chat.events.length > MAX_EVENTS || chat.bytes > MAX_BYTES) {
+      chat.bytes -= size(chat.events[0])
+      chat.events.shift()
+      chat.from++
+    }
+  }
+}
+
+/** Answers this computer's view of a joined hub that's away with the chats that hub runs here, which its user sees go
+ * on, and may carry on where that hub would let their view: each computer sharing with the other, and the chat one
+ * this computer started, or that hub trusting this computer. Their agent runs what they send and tells that hub once
+ * it's back. Whether it does. */
+function standIn(ws: WebSocket, key: string) {
+  const hub = kept.get(key)
+  if (!hub?.away || !hub.machine || !hub.chats.size || ws.readyState !== WebSocket.OPEN) return false
+  const send = (msg: ClientMessage) => ws.send(JSON.stringify(msg))
+  hub.views.add(ws)
+  ws.on('close', () => hub.views.delete(ws))
+  // This computer's machine as that hub shows it to its view.
+  const machine = { ...hub.machine, online: true, peer: 'shared', cpu: [], mem: [], netRx: [], netTx: [] }
+  const tasks = [...hub.chats.values()].map(c =>
+    summary({ ...c.task, events: c.events, count: c.from + c.events.length }),
+  )
+  send({ t: 'snapshot', machines: [machine], tasks, requests: [], settings: {} })
+  ws.on('message', data => {
+    const msg = parse(data as Buffer)
+    const chat = hub.chats.get(String(msg.id))
+    if (!chat) return
+    const { id, peer } = chat.task
+    if (msg.t === 'task.events')
+      return send({ t: 'task.events', id, from: chat.from, events: chat.events, more: false })
+    if (!mutual(key) || !(peer || networks.get(key)?.permission === 'trust')) return
+    const carry = (m: CarryOn) => sharing.get(key)?.then(child => child.send(m))
+    const { t, prompt } = msg
+    if (t === 'task.stop') carry({ t, id })
+    else if (t === 'task.unqueue') carry({ t, id, item: String(msg.item) })
+    // A message to queue goes the same way: its agent sends it now or behind what runs and waits.
+    else if (
+      typeof prompt === 'string' &&
+      prompt.trim() &&
+      ['task.send', 'task.queue', 'task.steer'].includes(String(t))
+    )
+      carry({ t: 'task.send', id, prompt, images: images(msg.images) })
+  })
+  return true
+}
+
 /** Relays this computer's view of a joined hub; that hub decides what the view may do. */
 export async function view(ws: WebSocket, key: string) {
   if (!can(networks.get(key)?.permission, 'read'))
     return ws.close(4003, "This computer isn't allowed to view that network.")
+  if (standIn(ws, key)) return
   const port = await tunnel(key)
   if (ws.readyState !== WebSocket.OPEN) return
   const hub = new WebSocket(`ws://127.0.0.1:${port}/client`)
@@ -682,7 +787,7 @@ export async function view(ws: WebSocket, key: string) {
   hub.on('error', e => console.error(`p2p: view of ${name}: ${e.message}`)) // it closes either way
   hub.on('close', (code, reason) => {
     if (ws.readyState === WebSocket.OPEN) console.error(`p2p: view of ${name} closed: ${code} ${reason}`.trim())
-    ws.close()
+    if (!standIn(ws, key)) ws.close()
   })
   ws.on('close', () => hub.close())
 }
