@@ -521,10 +521,14 @@
 
 /* The agent's goal list, pinned above the composer. */
 .goals {
-  max-height: var(--goals-height);
   margin: 0 max(var(--space-3), (100% - var(--chat-width)) / 2) var(--space-2);
-  overflow: auto;
   font-size: var(--text-sm);
+}
+
+.goalsHint {
+  padding: var(--space-1) var(--space-3);
+  color: var(--muted);
+  font: var(--text-xs) var(--font-mono);
 }
 
 .progress {

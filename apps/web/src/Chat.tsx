@@ -982,7 +982,8 @@ export function Chat({
             Goals {progress(task.goals)}
             <span>{task.goals.find(g => g.status === 'in_progress')?.text}</span>
           </summary>
-          <GoalList goals={task.goals} />
+          <GoalList goals={task.goals} compact />
+          {task.goals.length > 5 && <div className={s.goalsHint}>{task.goals.length} goals · scroll to see all</div>}
         </details>
       )}
       {task.closed ? (
