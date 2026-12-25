@@ -488,6 +488,9 @@ export type HubMessage =
   | { t: 'task.diff'; id: string }
   | { t: 'task.pr'; task: Task }
   | { t: 'task.send'; task: Task; prompt: string; token?: string; images?: Image[] }
+  /** A task as it now is, to the agent that ran it: while the hub is away, that sends its queue as each run ends,
+   * telling each message as a `prompt` event that carries its id as `key`. */
+  | { t: 'task'; task: Task }
   /** A message for a running Claude run to read now; `text`: as the user typed it, for the chat, whose `prompt` event
    * carries `key`, as a `task.steer` back does when the run can't take it. */
   | { t: 'task.steer'; key: string; id: string; prompt: string; text: string }

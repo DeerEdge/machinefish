@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, createReadStream, mkdirSync, renameSync, statSync } from 'node:fs'
 import { appendFile, chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage } from 'node:http'
@@ -266,6 +266,9 @@ function taskChanged(task: Task) {
     await rename(path.join(dir, 'task.json.tmp'), path.join(dir, 'task.json'))
   })
   for (const ws of clients.clients) json(ws, { t: 'task', task: via.has(ws) ? taskFor(saved, via.get(ws)) : saved })
+  // Its agent too, which sends its queue while this hub is away.
+  const agent = agentSockets.get(task.machineId)
+  if (agent) json(agent, { t: 'task', task: taskFor(saved) })
 }
 /** A time an agent reports, if it's one that has passed; else now, so no browser is handed a date it can't show. */
 const past = (at: unknown) => (typeof at === 'number' && at >= 0 && at <= Date.now() ? at : Date.now())
@@ -402,13 +405,13 @@ function sendQueued(task: TaskState) {
     return false
   }
   task.queue = rest
-  if (sendPrompt(task, next.prompt)) return true
+  if (sendPrompt(task, next.prompt, [], next.id)) return true
   task.queue = [next, ...rest]
   return false
 }
 // The agent's stream has only Claude's side of the conversation.
-const addPrompt = (task: TaskState, text: string, images?: { name: string; file?: string }[]) =>
-  addEvent(task, { type: 'prompt', text, images, uuid: crypto.randomUUID() })
+const addPrompt = (task: TaskState, text: string, images?: { name: string; file?: string }[], key?: string) =>
+  addEvent(task, { type: 'prompt', text, images, key, uuid: crypto.randomUUID() })
 // The images the hub keeps from prompts, by names of its own making, so a chat can ask for nothing else.
 const KEPT_IMAGE = /^[\w-]+\.(png|jpe?g|gif|webp)$/
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i
@@ -441,17 +444,11 @@ const images = (list: unknown): Image[] =>
         .slice(0, 5)
         .map(({ name, data }) => ({ name: name.slice(0, 100), data }))
     : []
-// An orchestrator's key to the hub's MCP tools, naming it; it goes only to its agent, never to browsers.
-const tokens = new Map<string, string>()
-const tokenOf = (id: string) => [...tokens].find(([, task]) => task === id)?.[0]
-/** An orchestrator's token, made on its first run since the hub started, as they're kept only in memory. */
-function tokenFor({ id, role, peer }: Task) {
-  // A paired computer's chat runs as a plain chat: its tools could reach machines that computer may not.
-  if (role !== 'orchestrator' || peer) return
-  const token = tokenOf(id) ?? crypto.randomUUID()
-  tokens.set(token, id)
-  return token
-}
+// An orchestrator's key to the hub's MCP tools: its id, signed by this hub, so a run keeps its tools when the hub
+// restarts under it; it goes only to its agent, never to browsers.
+const tokenOf = (id: string) => `${id}.${createHmac('sha256', mcpKey).update(id).digest('base64url')}`
+// A paired computer's chat runs as a plain chat: its tools could reach machines that computer may not.
+const tokenFor = ({ id, role, peer }: Task) => (role === 'orchestrator' && !peer ? tokenOf(id) : undefined)
 // Terminals' keys to the same tools, by key: a stand-in caller named by the terminal, so the agents it starts are its
 // children. Only agents on this computer may register them, as shells open and close and on reconnecting; they go when
 // their shell does or its agent disconnects.
@@ -483,13 +480,13 @@ function startTask({ role, ...fields }: StartFields) {
   return task
 }
 
-/** Resumes a finished run with a follow-up; false while it runs or when its machine is offline. */
-function sendPrompt(task: TaskState, prompt: string, images: Image[] = []) {
+/** Resumes a finished run with a follow-up; false while it runs or when its machine is offline. `key`: the queued
+ * message it is. */
+function sendPrompt(task: TaskState, prompt: string, images: Image[] = [], key?: string) {
   const agent = agentSockets.get(task.machineId)
   if (agent?.readyState !== WebSocket.OPEN || task.status === 'running' || moving.has(task.id)) return false
   task.status = 'running'
   bump(task.id)
-  taskChanged(task)
   // Images are kept in the task's folder, so its chat can show them after a reload and they go with the task; other
   // files only by name.
   const kept = images.map(({ name }) => {
@@ -503,7 +500,7 @@ function sendPrompt(task: TaskState, prompt: string, images: Image[] = []) {
       for (const [i, { file }] of kept.entries())
         if (file) await writeFile(path.join(dir, file), Buffer.from(images[i].data, 'base64'))
     })
-  addPrompt(task, prompt, kept.length ? kept : undefined)
+  addPrompt(task, prompt, kept.length ? kept : undefined, key)
   json(agent, {
     t: 'task.send',
     task: taskFor(taskOnly(task)),
@@ -511,6 +508,8 @@ function sendPrompt(task: TaskState, prompt: string, images: Image[] = []) {
     images,
     token: tokenFor(task),
   })
+  // After the send, so its agent never hears of a shorter queue without the message that left it.
+  taskChanged(task)
   return true
 }
 
@@ -619,7 +618,6 @@ function forget(list: TaskState[], discarded?: TaskState) {
     cleanUp(task, task === discarded || undefined)
     tasks.delete(task.id)
     for (const ws of clients.clients) opened.get(ws)?.delete(task.id)
-    tokens.delete(tokenOf(task.id) ?? '')
     persist(() => rm(path.join(TASKS, task.id), { recursive: true, force: true }))
   }
   if (list.length) broadcast({ t: 'tasks.removed', ids: list.map(t => t.id) })
@@ -748,22 +746,25 @@ const saveGrants = () => {
 }
 const requests = () => [...pending.values()].map(({ decide, ...r }) => r)
 
-// Other computers' agents join with this token. It's made once and, like grants, only the owner can read the file.
-const TOKEN = path.join(DATA, 'token')
-const joinToken = await readFile(TOKEN, 'utf8')
-  .then(token => token || Promise.reject(new Error('empty')))
-  .catch(async () => {
-    const token = randomBytes(32).toString('base64url')
-    await mkdir(DATA, { recursive: true })
-    await writeFile(TOKEN, token, { mode: 0o600 })
-    await chmod(TOKEN, 0o600)
-    return token
-  })
-const joins = (req: IncomingMessage) => {
-  const given = Buffer.from(req.headers.authorization?.replace(/^Bearer /, '') ?? '')
-  const want = Buffer.from(joinToken)
-  return given.length === want.length && timingSafeEqual(given, want)
+// A secret made once that, like grants, only the owner can read the file of.
+const secret = (file: string) =>
+  readFile(file, 'utf8')
+    .then(text => text || Promise.reject(new Error('empty')))
+    .catch(async () => {
+      const made = randomBytes(32).toString('base64url')
+      await mkdir(DATA, { recursive: true })
+      await writeFile(file, made, { mode: 0o600 })
+      await chmod(file, 0o600)
+      return made
+    })
+// Other computers' agents join with this token; orchestrators' tokens are signed with the key.
+const joinToken = await secret(path.join(DATA, 'token'))
+const mcpKey = await secret(path.join(DATA, 'mcp.key'))
+const same = (given: string, want: string) => {
+  const [a, b] = [Buffer.from(given), Buffer.from(want)]
+  return a.length === b.length && timingSafeEqual(a, b)
 }
+const joins = (req: IncomingMessage) => same(req.headers.authorization?.replace(/^Bearer /, '') ?? '', joinToken)
 // The hub listens on IPv4 only, so this is the one loopback address a connection can come from. A tunnel or reverse
 // proxy on this computer (cloudflared, ngrok) connects from it too, so a request is local only if it names this
 // computer as its host and carries no proxy's headers.
@@ -979,6 +980,8 @@ agents.on('connection', ws => {
       // Claude read it, so a copy a reconnect queued meanwhile mustn't go out again.
       if (msg.event.type === 'prompt' && msg.event.key) {
         const key = String(msg.event.key)
+        // A queued message this hub sent just as its agent, cut off, went on to it by itself: shown already.
+        if (task.events.some(e => e.type === 'prompt' && e.key === key)) return
         steering.delete(key)
         const queue = task.queue?.filter(q => q.id !== key)
         if (queue?.length !== task.queue?.length) {
@@ -1040,8 +1043,15 @@ agents.on('connection', ws => {
       for (const report of msg.outbox ?? []) onReport(report, true)
       // Runs the agent no longer has (it restarted) will never finish, so stop showing them as running.
       const own = [...tasks.values()].filter(t => t.machineId === machine?.id)
-      for (const task of own)
-        if (task.status === 'running' && !msg.running.includes(task.id)) runEnded(task, false, true)
+      for (const task of own) {
+        const runs = msg.running.includes(task.id)
+        if (task.status === 'running' && !runs) runEnded(task, false, true)
+        // One it went on to from the chat's queue while this hub was away.
+        else if (runs && task.status !== 'running') {
+          task.status = 'running'
+          taskChanged(task)
+        }
+      }
       // Stopped while it was away: still running, it stops now.
       for (const task of own)
         if (stopping.has(task.id) && task.status === 'running') json(ws, { t: 'task.stop', id: task.id })
@@ -1682,9 +1692,10 @@ const server = createServer(async (req, res) => {
     // A terminal's agents start in the folder its CLI runs in, which claude and codex send as a header.
     const terminal = terminals.get(token)
     const repo = req.headers['x-machinefish-repo']
+    const [id] = token.split('.')
     const caller = terminal
       ? { ...terminal, repo: typeof repo === 'string' && repo ? repo : terminal.repo }
-      : tasks.get(tokens.get(token) ?? '')
+      : tasks.get(same(token, tokenOf(id)) ? id : '')
     // Over the DHT, only a chat running on that very computer, with its own token.
     const agent = caller && agentSockets.get(caller.machineId)
     if (peer && (terminal || !agent || via.get(agent) !== peer || (caller.relayed && !trusted(peer))))
