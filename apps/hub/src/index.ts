@@ -425,7 +425,7 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
   }
   task.status = ok ? 'done' : 'failed'
   const stopped = stopping.delete(task.id)
-  // A stopped run is no news to wake its orchestrator with; wait still returns it.
+  // A stopped run is no news to wake its orchestrator with.
   if (task.parentId && !stopped) task.unread = true
   if (task.cloud) tellCloud()
   if (task.cloud && !ok && task.cli === 'codex' && cloudStatus(task).codex === false) askCloud(task, 'codex')
@@ -510,14 +510,19 @@ function wakeParent(agent: Task) {
   const recent = (wakes.get(chat) ?? []).filter(at => at > Date.now() - 3_600_000)
   const why = recent.length >= 10 ? 'they woke this chat 10 times in an hour' : runRefused(hub, parent)
   if (why) {
-    if (heldWakes.has(parent.id)) return
-    const retry = () => {
-      heldWakes.delete(parent.id)
-      wakeParent(agent)
+    if (!parent.wakeHeld) {
+      parent.wakeHeld = true
+      note(parent, `Its agents finished, but it isn't told yet: ${why}`)
+      taskChanged(parent)
     }
-    heldWakes.set(parent.id, setTimeout(retry, recent.length >= 10 ? recent[0] + 3_600_000 - Date.now() : 600_000))
-    return note(parent, `Its agents finished, but it isn't told yet: ${why}`)
+    clearTimeout(heldWakes.get(parent.id))
+    heldWakes.set(
+      parent.id,
+      setTimeout(() => wakeParent(agent), recent.length >= 10 ? recent[0] + 3_600_000 - Date.now() : 600_000),
+    )
+    return
   }
+  unhold(parent)
   wakes.set(chat, [...recent, Date.now()])
   const text = `Your agents have all finished, and are closed as after wait (read has the rest of a cut answer): their worktrees are gone, their branches yours to merge or verify. Their reports:\n\n${JSON.stringify(
     agents.map(t => ({ ...brief(t), branchError: unlanded.get(t) })),
@@ -530,6 +535,14 @@ function wakeParent(agent: Task) {
     markRead(t)
     closeTask(t, true)
   }
+}
+/** Drops an orchestrator's held wake. */
+function unhold(task: TaskState) {
+  if (!task.wakeHeld) return
+  clearTimeout(heldWakes.get(task.id))
+  heldWakes.delete(task.id)
+  task.wakeHeld = undefined
+  taskChanged(task)
 }
 /** Notes that an agent's result reached its orchestrator. */
 function markRead(task: TaskState) {
@@ -545,8 +558,10 @@ function wakeLanded(agent: Task) {
 }
 /** After `task`'s run: tells it of agents that ended during the run, which it ended without waiting for, or else its
  * orchestrator that it's done; once woken, its next run's end tells that. */
-function wakeAfter(task: Task) {
+function wakeAfter(task: TaskState) {
   const agent = [...tasks.values()].find(t => t.parentId === task.id && t.unread)
+  // One that took its agents' reports itself has no wake left to hold.
+  if (!agent) unhold(task)
   wakeLanded(agent ?? task)
 }
 /** Adds a message to a chat's queue; false if that's full. */
@@ -793,8 +808,7 @@ function stopTask(task: TaskState, peer?: string, own = false) {
   const running = [task, ...agents].filter(t => t.status === 'running')
   // A loop would send its next run, undoing the stop, so each waits to be resumed: between runs too.
   if (!own) for (const t of [task, ...all]) endLoop(t, 'it was stopped', true)
-  clearTimeout(heldWakes.get(task.id))
-  heldWakes.delete(task.id)
+  for (const t of [task, ...all]) unhold(t)
   for (const t of running) {
     const agent = agentSockets.get(t.machineId)
     // Kept until the run ends, as a connection can drop with the stop unsent: its agent's hello gets it again.
@@ -1571,8 +1585,8 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       for (const task of own) if (!task.closed) sendQueued(task)
       // Those that ended while it was away tell their orchestrators only now, as a held end doesn't.
       for (const task of ran) wakeAfter(task)
-      // And idle ones whose held wake a restart forgot.
-      for (const task of own) if (!task.closed && task.status !== 'running' && !ran.includes(task)) wakeAfter(task)
+      // And those whose held wake a restart forgot.
+      for (const task of own) if (task.wakeHeld && !ran.includes(task)) wakeAfter(task)
       tick()
       ack(Object.fromEntries(own.map(t => [t.id, t.seq ?? 0])), true)
       json(ws, { t: 'sweep', hub: hubId, open: [...tasks.values()].filter(t => !t.closed).map(t => t.id) })

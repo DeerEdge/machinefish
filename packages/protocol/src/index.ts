@@ -307,6 +307,8 @@ export type Task = {
   /** An agent's result its orchestrator hasn't been given yet (by wait, read or a wake), so wait still returns it even
    * once it's closed. */
   unread?: true
+  /** An orchestrator whose wake about its agents is held (by the hourly cap or a spent budget), to retry. */
+  wakeHeld?: true
   /** The last of its agent's reports (TaskReport) the hub stored, so one resent after a reconnect is dropped. */
   seq?: number
   /** Its latest goal list, which the hub keeps from its events. */

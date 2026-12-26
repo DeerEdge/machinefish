@@ -567,9 +567,9 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
     const waiting = () => (args.any === true ? waitFor.every(running) : waitFor.some(running))
     const deadline = Date.now() + Math.min(Number(args.timeout_seconds) || 300, 600) * 1000
     while (waitFor.length && waiting() && Date.now() < deadline && !gone()) await new Promise(r => setTimeout(r, 1000))
+    const reports = await Promise.all(waitFor.map(t => told(t)))
     // Its client gave up, so they stay unread for the next wait or a wake.
     if (gone()) return []
-    const reports = await Promise.all(waitFor.map(t => told(t)))
     // Like a CLI's subagents, they're done once their answer is in: it stays in this chat, their branches in git. One
     // that finished while a branch was on its way isn't in these reports, so it waits for the next.
     for (const t of new Set(waitFor))
