@@ -689,7 +689,7 @@ function startTask({ role, ...fields }: StartFields) {
   const state = { ...task, events: [], count: 0 }
   tasks.set(task.id, state)
   const told = { ...taskFor(task, via.get(agent)), prompt: withChats(task.prompt) }
-  json(agent, { t: 'task.start', task: told, token: tokenFor(task), trigger: task.cloud && mayFire(task) })
+  json(agent, { t: 'task.start', task: told, token: tokenFor(task), trigger: task.cloud && mayFire(task), hub: hubId })
   taskChanged(task)
   // An imported session's prompts come with its transcript.
   if (!task.session) addPrompt(state, task.prompt)
@@ -999,6 +999,8 @@ const secret = (file: string) =>
 // Other computers' agents join with this token; orchestrators' tokens are signed with the key.
 const joinToken = await secret(path.join(DATA, 'token'))
 const mcpKey = await secret(path.join(DATA, 'mcp.key'))
+// Tells this hub from any other a computer's agents work for; as lasting as its key, which it doesn't reveal.
+const hubId = createHmac('sha256', mcpKey).update('hub id').digest('hex').slice(0, 32)
 const same = (given: string, want: string) => {
   const [a, b] = [Buffer.from(given), Buffer.from(want)]
   return a.length === b.length && timingSafeEqual(a, b)
@@ -1545,8 +1547,7 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       for (const task of ran) wakeLanded(task)
       tick()
       ack(Object.fromEntries(own.map(t => [t.id, t.seq ?? 0])), true)
-      const ids = (closed: boolean) => own.filter(t => !!t.closed === closed).map(t => t.id)
-      json(ws, { t: 'sweep', open: ids(false), closed: ids(true) })
+      json(ws, { t: 'sweep', hub: hubId, open: [...tasks.values()].filter(t => !t.closed).map(t => t.id) })
       sweeping()
     } else if (msg.t === 'task.event' || msg.t === 'task.exit') return onReport(msg)
     else if (msg.t === 'task.diff') {

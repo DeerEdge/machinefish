@@ -598,8 +598,8 @@ function gitWrite(args: string[], cwd: string) {
 
 // Recorded at creation: the branch the task forked from, or the commit if HEAD was detached.
 const baseKey = (id: string) => `branch.machinefish/${id}.machinefishbase`
-// The hub an orchestrator's agent was started by, as its data folder, since several can run agents on one computer: each
-// sweeps up only its own.
+// The id of the hub that started an orchestrator's agent, since several can run agents on one computer: each sweeps up
+// only its own.
 const ownerKey = (id: string) => `branch.machinefish/${id}.machinefishowner`
 // Kept with the branch rather than in memory so follow-ups still resume the conversation after an agent restart.
 const sessionKey = (id: string) => `branch.machinefish/${id}.machinefishsession`
@@ -608,6 +608,17 @@ const cloudKey = (id: string) => `branch.machinefish/${id}.machinefishrun`
 const firedKey = (id: string) => `branch.machinefish/${id}.machinefishfired`
 const FIRE_WAIT = 2 * 3_600_000
 const children = new Map<string, ChildProcess>()
+// Each run's process id, for any other agent on this computer, or this one restarted, to see it's still going.
+const RUNS = path.join(os.homedir(), '.machinefish', 'runs')
+mkdirSync(RUNS, { recursive: true })
+const pidFile = (id: string) => path.join(RUNS, id)
+function alive(id: string) {
+  try {
+    return process.kill(Number(readFileSync(pidFile(id), 'utf8')) || Number.NaN, 0)
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM' // it's another user's
+  }
+}
 // Runs stopped while their worktree was still being prepared, which then end before they spawn.
 const stopped = new Set<string>()
 // Runs still being prepared, which a hello names as running too so the hub doesn't count them out.
@@ -882,6 +893,8 @@ function spawnRun(
   const stderr = cloud ? 'pipe' : 'inherit'
   const child = spawnProcess(cmd, args, { cwd: path.join(WORKTREES, id), env, stdio: [stdin, 'pipe', stderr] })
   children.set(id, child)
+  if (child.pid) writeFileSync(pidFile(id), String(child.pid))
+  child.on('exit', () => rmSync(pidFile(id), { force: true }))
   let told = ''
   let remote: 'running' | 'done' | 'failed' | undefined
   let saved: Promise<unknown> | undefined
@@ -1271,7 +1284,7 @@ async function firstCommit(repo: string, name: string) {
   await gitWrite([...author, 'commit', '--allow-empty', '-m', 'Initial commit'], repo)
 }
 
-async function runTask(task: Task, token?: string, trigger?: boolean) {
+async function runTask(task: Task, token?: string, trigger?: boolean, hubId?: string) {
   // A stop that came after this task's last run ended isn't for this one.
   stopped.delete(task.id)
   preparing.add(task.id)
@@ -1309,7 +1322,7 @@ async function runTask(task: Task, token?: string, trigger?: boolean) {
     const start = sent ? [dir, branch] : ['-b', branch, ...(task.ref ? ['--end-of-options', dir, task.ref] : [dir])]
     await gitWrite(['worktree', 'add', ...start], repo)
     await gitWrite(['config', baseKey(task.id), base], repo)
-    if (task.parentId) await gitWrite(['config', ownerKey(task.id), DATA], repo)
+    if (task.parentId && hubId) await gitWrite(['config', ownerKey(task.id), hubId], repo)
     reportBranches()
     if (task.session && transcript) {
       // Claude Code resumes only the sessions of the folder it runs in, so the worktree gets a copy to carry on.
@@ -1560,7 +1573,7 @@ async function closeTask(
   if (!TASK_ID.test(id)) throw new Error('not a task id')
   // A terminal's agents have the terminal for a parent, which has no branch.
   const parent = parentId && TASK_ID.test(parentId) ? parentId : undefined
-  if (children.has(id) || preparing.has(id)) throw new Error('still running')
+  if (children.has(id) || preparing.has(id) || alive(id)) throw new Error('still running')
   const dir = path.join(WORKTREES, id)
   const cwd = expandHome(repo)
   shells.get(id)?.pty.kill()
@@ -1634,14 +1647,17 @@ async function mergedInto(branch: string, into: string[], cwd: string) {
       return 'squashed'
   }
 }
+/** The commit each ref names, or '' for one there isn't: asked apart, as git stops at the first it lacks. */
+const commitsOf = (refs: string[], cwd: string) =>
+  Promise.all(refs.map(ref => run('git', ['rev-parse', '--verify', '-q', `${ref}^{commit}`], cwd).catch(() => '')))
 // Whether each branch was merged when last looked, by its repository and name, and the commits that was of.
 const mergedAt = new Map<string, { of: string; merged: Promise<boolean> }>()
 /** Whether a task's branch has commits of its own that are all merged; looked at again only once a branch moves. */
-async function isMerged(id: string, cwd: string) {
+async function isMerged(id: string, cwd: string, mains: string[]) {
   const branch = `machinefish/${id}`
   const base = await run('git', ['config', baseKey(id)], cwd).catch(() => '')
   const into = [...MAINS, ...(base ? [base] : [])]
-  const of = await run('git', ['rev-parse', '--revs-only', branch, ...into], cwd)
+  const of = [...mains, ...(await commitsOf([branch, base], cwd))].join()
   const key = `${cwd}:${id}`
   const known = mergedAt.get(key)
   if (known?.of === of) return known.merged
@@ -1675,23 +1691,20 @@ function closeInTurn(...args: Parameters<typeof closeTask>) {
     })
   return done
 }
-/** Removes the worktrees left of tasks the hub closed, or no longer has (see the `sweep` message), as closing them
- * would, and git's records of worktrees that are gone. */
-async function sweep(open: string[], closed: string[]) {
+/** Removes the worktrees left of agents `hubId` started and closed, or no longer has (see the `sweep` message), as
+ * closing them would, and git's records of worktrees that are gone. */
+async function sweep(hubId: string, open: string[]) {
   for (const id of await readdir(WORKTREES).catch(() => [])) {
     // One the hub started since it listed them is in `chats`.
-    if (!TASK_ID.test(id) || open.includes(id) || (chats.has(id) && !closed.includes(id))) continue
+    if (!TASK_ID.test(id) || open.includes(id) || chats.has(id)) continue
     const dir = path.join(WORKTREES, id)
     const paths = await run('git', ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], dir)
       .then(out => out.split('\n'))
       .catch(() => [])
     // Half removed, it's no worktree, and git would take the repository around it, if any, for its own.
-    if (paths[0] !== (await realpath(dir).catch(() => '')) || path.basename(paths[1]) !== '.git') {
-      if (closed.includes(id) && !existsSync(path.join(dir, '.git'))) await rm(dir, { recursive: true, force: true })
-      continue
-    }
+    if (paths[0] !== (await realpath(dir).catch(() => '')) || path.basename(paths[1]) !== '.git') continue
     const owner = await run('git', ['config', ownerKey(id)], dir).catch(() => '')
-    if (!closed.includes(id) && owner !== DATA) continue
+    if (!hubId || owner !== hubId) continue
     await closeInTurn({ id, repo: shown(path.dirname(paths[1])), prompt: 'Work in progress' }).then(
       () => console.log(`removed the worktree left of ${id}`),
       e => console.error(`couldn't remove the worktree left of ${id}:`, errorText(e)),
@@ -1763,6 +1776,7 @@ async function readBranches() {
       ['for-each-ref', '--format=%(refname:lstrip=3) %(objectname)', 'refs/heads/machinefish/'],
       cwd,
     ).catch(() => '')
+    const mains = await commitsOf(MAINS, cwd)
     for (const [id, sha] of refs.split('\n').map(r => r.split(' '))) {
       if (!TASK_ID.test(id)) continue
       const range = `${head}..${sha}`
@@ -1775,7 +1789,7 @@ async function readBranches() {
       const worktree = existsSync(dir)
       const changes =
         worktree && !!(await run('git', ['--no-optional-locks', 'status', '--porcelain'], dir).catch(() => ''))
-      branches.push({ id, repo: shown(cwd), base, ahead, worktree, changes, merged: await isMerged(id, cwd) })
+      branches.push({ id, repo: shown(cwd), base, ahead, worktree, changes, merged: await isMerged(id, cwd, mains) })
     }
   }
   aheads = counted
@@ -2785,7 +2799,7 @@ function connect(attempt = 0) {
       early.set(id, [])
       const started =
         msg.t === 'task.start'
-          ? runTask(msg.task, msg.token, msg.trigger)
+          ? runTask(msg.task, msg.token, msg.trigger, msg.hub)
           : continueTask(msg.task, msg.prompt, msg.token, msg.images, msg.trigger)
       // Its Claude has its prompt by now; without one (it failed, or ran Codex) they go back to the hub.
       started.finally(() => {
@@ -2825,7 +2839,7 @@ function connect(attempt = 0) {
         kept => send({ t: 'task.closed', id: msg.task.id, kept }),
         e => send({ t: 'task.closed', id: msg.task.id, kept: true, error: errorText(e) }),
       )
-    else if (msg.t === 'sweep') sweep(msg.open, msg.closed).catch(e => console.error('sweep:', errorText(e)))
+    else if (msg.t === 'sweep') sweep(msg.hub, msg.open).catch(e => console.error('sweep:', errorText(e)))
     else if (msg.t === 'branch.merge' || msg.t === 'branch.delete')
       (msg.t === 'branch.merge'
         ? mergeBranch(msg.repo, msg.id, msg.prompt)
