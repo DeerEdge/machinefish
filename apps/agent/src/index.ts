@@ -622,6 +622,8 @@ function sendQueued(id: string) {
   const chat = chats.get(id)
   const [next, ...rest] = chat?.task.queue ?? []
   if (!chat || !next || children.has(id) || preparing.has(id) || moves.get(id)?.moving) return
+  // A cloud turn's run id comes from the hub, which sends the queue itself once it's back.
+  if (chat.task.cloud) return
   if (hub?.readyState === WebSocket.OPEN || readOutbox(id).at(-1)?.t !== 'task.exit') return
   chat.task.queue = rest
   // One queued here by this computer's user (see below) goes as theirs, and not to the hub to queue again.
