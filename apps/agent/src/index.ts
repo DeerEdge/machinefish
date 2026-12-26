@@ -61,6 +61,7 @@ import {
   type McpServer,
   type Moved,
   type OS,
+  originOf,
   PLUGIN_ID,
   type Port,
   PROVIDERS,
@@ -1461,7 +1462,9 @@ function cloneRepo(typed: string, parent: string, progress: (line: string) => vo
         }
       } else if (code === 0) tail = `${shown(dest)} already exists`
       done()
-      const error = timedOut ? `Stopped after ${CLONE_TIMEOUT / 60_000} minutes` : last()
+      // Over ssh, advice follows the line that says what went wrong.
+      const fatal = tail.split('\n').findLast(l => l.startsWith('fatal: '))
+      const error = timedOut ? `Stopped after ${CLONE_TIMEOUT / 60_000} minutes` : (fatal ?? last())
       reject(new Error(error || 'git failed'))
     }),
   )
@@ -1733,16 +1736,10 @@ function keepRepo(repo: string) {
 
 // Each repository's first commit, by folder: finding it walks the whole history, and it doesn't change.
 const roots = new Map<string, string>()
+const originUrl = (cwd: string) => run('git', ['remote', 'get-url', 'origin'], cwd).catch(() => '')
 /** What tells a repository on another machine (see Repo); neither for a folder that isn't one. */
 async function identity(cwd: string) {
-  // Only its owner/name, the same however it was cloned, and never credentials a URL may carry.
-  const url = await run('git', ['remote', 'get-url', 'origin'], cwd).catch(() => '')
-  const origin = url
-    .replace(/[?#].*$/, '')
-    .replace(/\.git\/?$/, '')
-    .split(/[:/@]/)
-    .slice(-2)
-    .join('/')
+  const origin = originOf(await originUrl(cwd))
   if (!roots.get(cwd)) roots.set(cwd, await run('git', ['rev-list', '--max-parents=0', 'HEAD'], cwd).catch(() => ''))
   return { origin: origin || undefined, root: roots.get(cwd)?.split('\n')[0] || undefined }
 }
@@ -2975,6 +2972,8 @@ function connect(attempt = 0) {
         msg.id,
         identity(cwd).then(async repo => ({
           ...repo,
+          // Without credentials it may carry: another machine clones with its own.
+          url: cloneTarget((await originUrl(cwd)).replace(/^(https:\/\/)[^/]*@/, '$1'))?.url,
           have: (await run('git', [...tips, 'refs/heads', 'refs/remotes'], cwd).catch(() => '')).split('\n'),
           sha:
             msg.ref === undefined
