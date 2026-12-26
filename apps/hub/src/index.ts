@@ -1074,6 +1074,7 @@ async function carry(from: string, repo: string, ref: string, to: string, at?: s
   const source = await askGit(from, id => [{ t: 'git.have', id, repo, ref }])
   if (!source.root && !source.origin) return
   const { sha } = source
+  if (source.root !== undefined && (typeof source.root !== 'string' || !SHA.test(source.root))) return
   if (typeof sha !== 'string' || !SHA.test(sha)) throw new Error(`${from} has no commit ${ref} in ${repo}`)
   if (!at && !target.repos) throw new Error(`${to} is still listing its repositories; try again in a moment.`)
   const same = target.repos?.filter(r => sameRepo(r, source)) ?? []
