@@ -41,6 +41,7 @@ import {
   type MachineState,
   type Moved,
   nextGoals,
+  originOf,
   type Pairing,
   type PastSession,
   PLUGIN_ID,
@@ -66,6 +67,7 @@ import {
   type Hub,
   limitsReset,
   output,
+  type Place,
   root,
   runRefused,
   type StartFields,
@@ -1247,12 +1249,58 @@ function inTurn<T>(lane: string, move: () => Promise<T>) {
   )
   return mine
 }
+// Longer than an agent gives git for a clone, so why it failed comes from there.
+const CLONE_WAIT = 11 * 60_000
+/** Whether a chat may have repositories cloned on machine `to`: with no paired computer without full trust behind that
+ * machine, the chat or those above it. A chat such a computer prompts is its own (`peer`) or runs there. */
+function mayClone(caller: TaskState, to: string): boolean {
+  const ours = (id: string) => !named(id) || !!trusted(named(id))
+  const parent = tasks.get(caller.parentId ?? '')
+  return !caller.peer && ours(caller.machineId) && ours(to) && (!parent || mayClone(parent, to))
+}
+/** Where the repository at `url` is on machine `to`, or else where its `clone`, once run, puts it: where Clone
+ * repository would. Fails if `caller` may not have it cloned there. */
+async function place(caller: TaskState | undefined, to: string, url: string, name = url): Promise<Place> {
+  const { repos, home } = machines.get(to) ?? {}
+  if (!repos) throw new Error(`${to} is still listing its repositories; try again in a moment.`)
+  const target = cloneTarget(url)
+  const origin = target && originOf(target.url)
+  const listed = target && repos.find(r => r.origin === origin)
+  if (listed) return listed
+  if (!target || !caller || !mayClone(caller, to))
+    throw new Error(
+      `${to} doesn't have ${name}: clone it on ${to} first (or add its folder there, if it has one), or pick a machine that has it.`,
+    )
+  const parent = cloneParent(settings.folders?.[to])
+  const folder = folderKey(`${parent.replace(/\/$/, '')}/${target.name}`, home)
+  // Machines list only the repositories agents worked in or the user added.
+  const there = async () => (await askGit(to, id => [{ t: 'git.have', id, repo: folder }])).origin === origin
+  if (await there()) return { path: folder }
+  const clone = () =>
+    inTurn(`>${to}:${folder}`, async () => {
+      // Agents started together share one clone.
+      if (await there()) return
+      await askGit(to, id => [{ t: 'repo.clone', id, url: target.url, parent }], CLONE_WAIT).catch(e => {
+        throw new Error(`Couldn't clone ${target.url} on ${to}: ${e.message}`)
+      })
+      addFolder(to, folder)
+    })
+  return { path: folder, origin, url: target.url, clone }
+}
 /** Readies the commit `ref` names in the repository at `repo` on machine `from` to go to the same repository on
  * machine `to`, at `at` or else wherever that tells it has it; nothing is bundled until it's measured or sent. Nothing
  * where there's no telling which that is: for an older agent, a folder that's no repository, an `at` that is another
- * one, or machinefish's own chats folder, which each machine has its own of. Fails if `to` doesn't have the
- * repository. What `to` tells never picks what is read on `from`: only whether and where it goes. */
-async function carry(from: string, repo: string, ref: string, to: string, at?: string) {
+ * one, or machinefish's own chats folder, which each machine has its own of. If `to` doesn't have the repository, it's
+ * cloned there before the commit is sent; fails if `caller` may not have that done. What `to` tells never picks what
+ * is read on `from`: only whether and where it goes. */
+async function carry(
+  from: string,
+  repo: string,
+  ref: string,
+  to: string,
+  at?: Place,
+  caller?: TaskState,
+): Promise<Cargo | undefined> {
   const target = machines.get(to)
   if (repo === CHATS_FOLDER || !machines.get(from)?.bundles || !target?.bundles) return
   // Nor does what a paired computer's machine tells of its code pick which repository elsewhere takes it.
@@ -1262,14 +1310,27 @@ async function carry(from: string, repo: string, ref: string, to: string, at?: s
   const { sha } = source
   if (source.root !== undefined && (typeof source.root !== 'string' || !SHA.test(source.root))) return
   if (typeof sha !== 'string' || !SHA.test(sha)) throw new Error(`${from} has no commit ${ref} in ${repo}`)
-  if (!at && !target.repos) throw new Error(`${to} is still listing its repositories; try again in a moment.`)
   const same = target.repos?.filter(r => sameRepo(r, source)) ?? []
-  const dest = at ?? (same.find(r => r.root === source.root) ?? same[0])?.path
   const name = fits(source.origin, 200) ? source.origin : undefined
-  if (!dest)
-    throw new Error(
-      `${to} doesn't have ${name ?? 'this repository'}: clone it on ${to} first (or add its folder there, if it has one), or pick a machine that has it.`,
-    )
+  const spot: Place =
+    at ??
+    same.find(r => r.root === source.root) ??
+    same[0] ??
+    (await place(caller, to, String(source.url ?? ''), name ?? 'this repository'))
+  const dest = spot.path
+  // By the repository the code is from, as its path and history tell it, and the one it goes to.
+  const grant = `${from}:${repo}@${source.root ?? name}>${to}:${dest}`
+  const { clone, url } = spot
+  if (clone) {
+    if (source.origin !== spot.origin) return
+    const land = async (branch: string) => {
+      await clone()
+      const cargo = await carry(from, repo, sha, to, { path: dest })
+      if (!cargo) throw new Error(`${dest} on ${to} isn't the repository ${repo} is`)
+      await cargo.land(branch)
+    }
+    return { repo: dest, name, grant, cloning: url, land }
+  }
   const there = await askGit(to, id => [{ t: 'git.have', id, repo: dest, ref: sha }])
   if (!sameRepo(source, there)) return
   // A commit that's there already needs no bundle, and so no turn: it never waits for another's.
@@ -1289,8 +1350,7 @@ async function carry(from: string, repo: string, ref: string, to: string, at?: s
   const cargo: Cargo = {
     repo: dest,
     name,
-    // By the repository the code is from, as its path and history tell it, and the one it goes to.
-    grant: `${from}:${repo}@${source.root ?? name}>${to}:${dest}`,
+    grant,
     size: async () => (has ? 0 : Number((await bundle(true)).size) || 0),
     // Fetched once its turn into the target has come, so the hub holds one bundle per target. But a paired computer's
     // is fetched first: however slowly it comes, it keeps only that computer's own bundles waiting. Neither order
@@ -1325,7 +1385,7 @@ function land(task: TaskState, home?: Task['home']) {
   if (named(to.machineId) && task.ref !== branch) return
   // After one still on its way, which may have left before the last commit.
   const back: Promise<string | undefined> = Promise.resolve(landing.get(task.id))
-    .then(() => carry(task.machineId, task.repo, branch, to.machineId, to.repo))
+    .then(() => carry(task.machineId, task.repo, branch, to.machineId, { path: to.repo }))
     .then(cargo => {
       // Nothing to carry is no news of an agent that worked elsewhere, but is why a chat can't merge at home.
       if (!cargo && home)
@@ -1356,7 +1416,7 @@ async function bring(to: string, repo: string): Promise<Partial<StartFields>> {
   if (!here || here.id === to || !machines.get(to)?.bundles || named(to)) return {}
   const there = await askGit(to, id => [{ t: 'git.have', id, repo }])
   const from = here.repos?.find(r => sameRepo(r, there))
-  const cargo = from && (await carry(here.id, from.path, 'HEAD', to, repo))
+  const cargo = from && (await carry(here.id, from.path, 'HEAD', to, { path: repo }))
   if (!cargo) return {}
   const id = crypto.randomUUID().slice(0, 8)
   await cargo.land(id)
@@ -1375,6 +1435,7 @@ const hub: Hub = {
   markRead,
   move: moveTask,
   permit,
+  place,
   carry,
   landed: async task => landing.get(task.id) ?? land(task),
   epoch: id => (stopping.has(id) ? -1 : (epochs.get(id) ?? 0)),
@@ -1713,6 +1774,9 @@ agents.on('connection', (ws, req: IncomingMessage) => {
         host: local ? host : undefined,
       })
     } else if (msg.t === 'repo.clone') {
+      const { id, path: cloned, error: why } = msg
+      const git = gitRequests.get(id)
+      if (git?.agent === ws) return void ((cloned || why) && git.take({ t: 'git', id, error: why }))
       const asked = folderRequests.get(msg.id)
       if (!asked || asked.machineId !== machine?.id) return
       const folder = typeof msg.path === 'string' && msg.path ? msg.path : undefined
@@ -1825,6 +1889,7 @@ agents.on('connection', (ws, req: IncomingMessage) => {
     endStreams(s => s.agent === ws, 'client')
     for (const [id, w] of watches) if (w.agent === ws) watches.delete(id)
     if (!machine) return
+    for (const [id, r] of gitRequests) if (r.agent === ws) r.take({ t: 'git', id, error: `${machine.id} went offline` })
     if (agentSockets.get(machine.id) === ws) {
       for (const [id, r] of folderRequests) if (r.machineId === machine.id) folderRequests.delete(id)
       agentSockets.delete(machine.id)

@@ -3,6 +3,7 @@ import {
   CATALOG,
   type Cli,
   type Cloud,
+  cloneTarget,
   cloudless,
   costBasis,
   EFFORTS,
@@ -41,10 +42,20 @@ export type Hub = {
   /** Resolves once the user lets `caller` act on another machine; rejects if they don't. `code`: what it sends
    * there. */
   permit: (caller: TaskState, machineId: string, action: string, code?: Cargo) => Promise<void>
+  /** Where the repository at `url` (as typed; see cloneTarget) is on a machine, or where it can be cloned for
+   * `caller`. */
+  place: (caller: TaskState, machineId: string, url: string) => Promise<Place>
   /** Readies the commit `ref` names in the repository at `repo` on machine `from` for the same repository on machine
-   * `to`, at `at` if given; nothing when there's no telling which that is, as for an older agent's, or `at` is
-   * another. */
-  carry: (from: string, repo: string, ref: string, to: string, at?: string) => Promise<Cargo | undefined>
+   * `to`, at `at` if given, or cloned there for `caller`; nothing when there's no telling which that is, as for an
+   * older agent's, or `at` is another. */
+  carry: (
+    from: string,
+    repo: string,
+    ref: string,
+    to: string,
+    at?: Place,
+    caller?: TaskState,
+  ) => Promise<Cargo | undefined>
   /** Resolves once a finished agent's branch is in its caller's repository too, if it ran on another machine: to why
    * it isn't, if it can't be. */
   landed: (task: TaskState) => Promise<string | undefined>
@@ -62,14 +73,18 @@ export type StartFields = Omit<Task, 'id' | 'status' | 'role'> & {
   id?: string
   role?: Role
 }
+/** A repository on a machine; with `clone`, one that isn't there until that has cloned it from `url`. */
+export type Place = { path: string; origin?: string; url?: string; clone?: () => Promise<void> }
 /** A commit ready to go to the same repository on another machine: that repository's path there, the `name` its
  * origin gives it, the `grant` that allows this repository's code there, `size`, which measures what the machine
- * lacks of it in bytes, and `land`, which sends that and makes it the branch of task `id` there. */
+ * lacks of it in bytes, and `land`, which sends that and makes it the branch of task `id` there. `cloning`: the URL
+ * `land` clones the repository from first, as the machine lacks it, so there's no `size` yet. */
 export type Cargo = {
   repo: string
   name?: string
   grant: string
-  size: () => Promise<number>
+  cloning?: string
+  size?: () => Promise<number>
   land: (id: string) => Promise<void>
 }
 
@@ -128,6 +143,11 @@ const model = {
   },
   effort: { ...str, description: 'One of the efforts the models tool lists for the model. Unset: its default.' },
 }
+const repo = {
+  ...str,
+  description:
+    'A path on the machine, or a clone URL or GitHub owner/repo, cloned there if the machine lacks it. Unset: yours.',
+}
 const tool = (description: string, properties: Args = {}, required: string[] = []) => ({
   description,
   inputSchema: { type: 'object', properties, required },
@@ -140,11 +160,11 @@ const tools = {
     "The models each online machine can run now, to pick a worker's: what each is best for, what it takes in, how it's paid for there (subscription, api or local), how much of its subscription's plan limits are used (where the machine knows) or of its provider's monthly budget is left in USD (where it's paid by API key and has one), its price in USD per million input and output tokens (null: unknown or free) and the efforts it takes, then the models each local server has. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
   ),
   start_worker: tool(
-    'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, from the last commit on your branch (so commit what it needs first), on this machine and repo unless you name others; another machine needs its own clone of the repo, which gets your branch (a paired computer without Full trust asks the user first). Machine "cloud" runs it in Codex cloud (OpenAI models) or Claude cloud (Claude models, though the scheduled task behind its trigger sets which one runs), at default effort: best for running a lot of development work and tests in parallel, not for browser or computer use, local files or accounts. It needs a GitHub origin, where your branch is pushed for it. Returns its id.',
+    'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, from the last commit on your branch (so commit what it needs first), on this machine and repo unless you name others; on another machine, its clone of the repo gets your branch, and one without the repo gets it cloned from its origin (a paired computer without Full trust asks the user first). Machine "cloud" runs it in Codex cloud (OpenAI models) or Claude cloud (Claude models, though the scheduled task behind its trigger sets which one runs), at default effort: best for running a lot of development work and tests in parallel, not for browser or computer use, local files or accounts. It needs a GitHub origin, where your branch is pushed for it. Returns its id.',
     {
       prompt: { ...str, description: 'Everything the worker needs to know; it sees nothing else.' },
       machine: { ...str, description: 'An id the machines tool lists, or "cloud". Unset: yours.' },
-      repo: str,
+      repo,
       ...model,
     },
     ['prompt'],
@@ -155,13 +175,13 @@ const tools = {
       ref: { ...str, description: 'Branch or commit to check; HEAD is your branch.' },
       focus: str,
       machine: str,
-      repo: str,
+      repo,
       ...model,
     },
   ),
   start_orchestrator: tool(
     'Start an orchestrator on another machine (an idle one, say) for a separate project or a large part of this one; it runs its own workers and reports back like a worker. A paired computer without Full trust asks the user first.',
-    { prompt: str, machine: str, repo: str, ...model },
+    { prompt: str, machine: str, repo, ...model },
     ['prompt', 'machine'],
   ),
   agents: tool('List the workers and verifiers you started, with their status, closed ones too.'),
@@ -416,19 +436,27 @@ async function startChild(
   // A chat's agents in its own repo build on what it has committed: its branch, not the checkout.
   const branch = hub.tasks.has(caller.id) ? `machinefish/${caller.id}` : undefined
   // Another machine has that repo elsewhere, if at all, and without those commits, which go there as a bundle.
-  const at = args.repo === undefined ? undefined : String(args.repo)
+  const typed = args.repo ? String(args.repo) : undefined
+  const at =
+    typed === undefined
+      ? undefined
+      : target && cloneTarget(typed)
+        ? await hub.place(caller, machineId, typed)
+        : { path: typed }
   const code =
     machineId === caller.machineId
       ? undefined
-      : await hub.carry(caller.machineId, caller.repo, fields.ref ?? branch ?? 'HEAD', machineId, at)
-  const repo = code?.repo ?? String(args.repo ?? caller.repo)
+      : await hub.carry(caller.machineId, caller.repo, fields.ref ?? branch ?? 'HEAD', machineId, at, caller)
+  const repo = code?.repo ?? at?.path ?? caller.repo
+  const cloning = code ? code.cloning : at?.clone && at.url
   // Of a repository the machine hasn't told of, only its agent knows whether it has a pool, and says so in the chat.
   const known = target && repoAt(target, repo)
   if (cloud && cli === 'claude' && known && !known.pool && !hub.cloud(caller).claude)
     throw new Error(hub.askCloud(caller, cli))
   const from = code && `${caller.repo}${code.name ? ` (${code.name})` : ''}`
-  const sends = code && `, sending it ${Math.ceil((await code.size()) / 1024)} KB of code from ${from}`
-  const what = `${fields.role === 'orchestrator' ? 'an' : 'a'} ${cloud ? 'cloud ' : ''}${fields.role} in ${repo}${sends ?? ''}`
+  const size = code?.size && `${Math.ceil((await code.size()) / 1024)} KB of code`
+  const sends = code && `, sending it ${size ?? 'the commits its origin lacks'} from ${from}`
+  const what = `${fields.role === 'orchestrator' ? 'an' : 'a'} ${cloud ? 'cloud ' : ''}${fields.role} in ${repo}${cloning ? `, cloning ${cloning} there first` : ''}${sends ?? ''}`
   await hub.permit(caller, machineId, `Start ${what}: ${fields.prompt.split('\n')[0].slice(0, 200)}`, code)
   // Stopped while the user decided, as a stop takes its tree; or others may have started meanwhile.
   const live = () => {
@@ -439,6 +467,7 @@ async function startChild(
   // The new agent's id, whose branch the code becomes there for its worktree to take; sent only once allowed.
   const id = code && crypto.randomUUID().slice(0, 8)
   if (id) await code.land(id)
+  else await at?.clone?.()
   live()
   const own = machineId === caller.machineId && repo === caller.repo
   const task = hub.start({
@@ -453,7 +482,7 @@ async function startChild(
     effort: effort ?? (model || cloud ? undefined : caller.effort),
   })
   if (!task) throw new Error(`Machine ${machineId} is not connected.`)
-  return summary(task)
+  return { ...summary(task), note: cloning && `${machineId} lacked the repository, so it was cloned to ${repo} there.` }
 }
 
 async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone = () => false) {
