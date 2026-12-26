@@ -10,6 +10,7 @@ import {
   type AgentMessage,
   type Answer,
   type Bounced,
+  type Branch,
   CATALOG,
   CHAT_ACCESS,
   CHAT_HISTORY,
@@ -60,16 +61,17 @@ import {
 } from '@machinefish/protocol'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
 import {
+  brief,
   type Cargo,
   type Hub,
   limitsReset,
   output,
-  report,
   root,
   runRefused,
   type StartFields,
   sameRepo,
   serveMcp,
+  settled,
 } from './mcp.ts'
 import {
   answer,
@@ -204,7 +206,7 @@ for (const id of await readdir(TASKS).catch(() => [])) {
   }
 }
 
-// Retention: finished tasks whose chat has been idle longer than retentionDays are closed, checked every few hours
+// Retention: finished tasks whose chat has been idle longer than retentionDays are closed, checked every hour
 // and whenever a machine connects; a machine's tasks wait for it, so it can clean up their worktrees, unless it has
 // been offline that long too: then it's forgotten with them.
 const SETTINGS = path.join(DATA, 'settings.json')
@@ -260,7 +262,27 @@ function remember(machine: MachineState, live: TerminalSession[]) {
   persist(() => writeFile(HISTORY_FILE, JSON.stringify(history)))
 }
 const thisMonth = () => (spent[new Date().toLocaleDateString('sv').slice(0, 7)] ??= {})
+const lastActive = async ({ id }: Task) => {
+  const dir = path.join(TASKS, id)
+  return (await stat(path.join(dir, 'events.jsonl')).catch(() => stat(path.join(dir, 'task.json')))).mtimeMs
+}
+/** Whether it's a worker or verifier an orchestrator started with nothing left to do, so the hub may close it. */
+const idleAgent = (t: Task) =>
+  !!t.parentId && t.role !== 'orchestrator' && t.status !== 'running' && !t.closed && !t.queue?.length && !t.loop
+/** Closes the agents whose result was read and that have been idle for a day, and forgets closed ones whose caller,
+ * a terminal, has no chat to show them in. */
+async function retire() {
+  for (const task of tasks.values()) {
+    const orphan = task.closed && !tasks.has(task.parentId ?? '')
+    if (!orphan && (!idleAgent(task) || task.unread)) continue
+    if ((await lastActive(task)) > Date.now() - 86_400_000) continue
+    if (orphan) forget([task])
+    // Sent a message meanwhile, it isn't idle anymore.
+    else if (idleAgent(task)) closeTask(task, true)
+  }
+}
 async function sweep() {
+  await retire()
   if (!settings.retentionDays) return
   const cutoff = Date.now() - settings.retentionDays * 86_400_000
   for (const [id, at] of Object.entries(seen)) if (at <= cutoff && !agentSockets.has(id)) forgetMachine(id)
@@ -268,14 +290,12 @@ async function sweep() {
   for (const task of tasks.values()) {
     // A closed agent goes with the orchestrator whose chat shows it.
     if (task.closed || task.status === 'running' || !agentSockets.has(task.machineId)) continue
-    const dir = path.join(TASKS, task.id)
-    const idle = await stat(path.join(dir, 'events.jsonl')).catch(() => stat(path.join(dir, 'task.json')))
-    if (idle.mtimeMs <= cutoff) old.push(task)
+    if ((await lastActive(task)) <= cutoff) old.push(task)
   }
   forget([...new Set(old.flatMap(t => family(t).filter(c => c === t || c.closed)))].filter(t => tasks.has(t.id)))
 }
 const sweeping = () => sweep().catch(e => console.error('retention:', e))
-setInterval(sweeping, 6 * 3_600_000)
+setInterval(sweeping, 3_600_000)
 
 /** Saves and broadcasts a new or changed task. */
 function taskChanged(task: Task) {
@@ -404,6 +424,7 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
     addEvent(task, { type: 'assistant', message, interrupted: true, uuid: crypto.randomUUID() })
   }
   task.status = ok ? 'done' : 'failed'
+  if (task.parentId) task.unread = true
   if (task.cloud) tellCloud()
   if (task.cloud && !ok && task.cli === 'codex' && cloudStatus().codex === false) askCloud(task, 'codex')
   const stopped = stopping.delete(task.id)
@@ -418,6 +439,8 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
   if (held || !sendQueued(task)) taskChanged(task)
   landed.delete(task)
   land(task)
+  // It only reads, so nothing in its worktree is worth keeping; its answer still goes to its orchestrator.
+  if (task.role === 'verifier' && idleAgent(task)) closeTask(task, true)
   if (held) return
   // A stopped agent's end is no news to wake its orchestrator with.
   if (!stopped) wakeLanded(task)
@@ -475,7 +498,7 @@ const wakes = new Map<string, number[]>()
  * ended its turn first, and closes them likewise; at most 10 times an hour for all under one chat. */
 function wakeParent(agent: Task) {
   const parent = tasks.get(agent.parentId ?? '')
-  const agents = [...tasks.values()].filter(t => t.parentId === agent.parentId && !t.closed)
+  const agents = [...tasks.values()].filter(t => t.parentId === agent.parentId && !settled(t))
   if (!parent || parent.closed || parent.status === 'running' || !agents.length) return
   // One still looping has more to do; one whose loop is paused waits for the user, not to be waited for.
   if (agents.some(t => t.status === 'running' || (t.loop && !t.loop.paused))) return
@@ -484,14 +507,23 @@ function wakeParent(agent: Task) {
   const why = recent.length >= 10 ? 'they woke this chat 10 times in an hour' : runRefused(hub, parent)
   if (why) return note(parent, `Its agents finished, but it isn't told: ${why}`)
   wakes.set(chat, [...recent, Date.now()])
-  const text = `Your agents have all finished, and are closed as after wait: their worktrees are gone, their branches yours to merge or verify. Their reports:\n\n${JSON.stringify(
-    agents.map(t => ({ ...report(t), branchError: unlanded.get(t) })),
+  const text = `Your agents have all finished, and are closed as after wait (read has the rest of a cut answer): their worktrees are gone, their branches yours to merge or verify. Their reports:\n\n${JSON.stringify(
+    agents.map(t => ({ ...brief(t), branchError: unlanded.get(t) })),
     null,
     2,
   )}`
   // With its machine away, it waits in the chat's queue.
   if (!sendPrompt(parent, text, [], undefined, 'Agents finished') && enqueue(parent, text)) taskChanged(parent)
-  for (const t of agents) closeTask(t, true)
+  for (const t of agents) {
+    markRead(t)
+    closeTask(t, true)
+  }
+}
+/** Notes that an agent's result reached its orchestrator. */
+function markRead(task: TaskState) {
+  if (!task.unread) return
+  task.unread = undefined
+  taskChanged(task)
 }
 /** Wakes `agent`'s orchestrator (see wakeParent), once the branches on their way to it from other machines are in. */
 function wakeLanded(agent: Task) {
@@ -761,8 +793,9 @@ function stopTask(task: TaskState, peer?: string, own = false) {
 
 // Closed tasks whose agent hasn't reported its cleanup yet.
 const closing = new Map<string, Task & { discard?: true }>()
-/** Has its agent remove its worktree, and its branch once merged (or anyway, `discard`), unless a wait already did. */
-function cleanUp(task: TaskState, discard?: true) {
+/** Has its agent remove its worktree, and its branch once merged (or anyway, `discard`, as for a verifier, which has no
+ * work to lose), unless it already did. */
+function cleanUp(task: TaskState, discard: true | undefined = task.role === 'verifier' || undefined) {
   const agent = agentSockets.get(task.machineId)
   if (!agent || task.closed) return
   closing.set(task.id, { ...taskOnly(task), discard })
@@ -842,6 +875,21 @@ function closeTask(task: TaskState, keep = false, discard = false) {
     t.loop = undefined
     taskChanged(t)
   }
+}
+
+// Merged branches of closed agents asked to go, by machine and id: once each, so one git refuses to delete isn't asked
+// for again with every report.
+const dropped = new Set<string>()
+/** Closes the finished agent whose branch is merged, or if it's closed already, has that branch deleted: on its own
+ * machine, or its orchestrator's, which got a copy. */
+function dropMerged({ id, repo, worktree }: Branch, machineId: string, agent: WebSocket) {
+  const task = tasks.get(id)
+  if (!task || ![task.machineId, tasks.get(task.parentId ?? '')?.machineId].includes(machineId)) return
+  if (idleAgent(task)) return closeTask(task, true)
+  const key = `${machineId}:${id}`
+  if (!task.closed || worktree || dropped.has(key)) return
+  dropped.add(key)
+  json(agent, { t: 'task.close', task: taskFor({ ...taskOnly(task), repo }, via.get(agent)) })
 }
 
 // Chats moving into a repository, until their agent says how it went, with the tool call waiting on each while it
@@ -1267,8 +1315,8 @@ const hub: Hub = {
   start: startTask,
   send: sendPrompt,
   stop: stopTask,
-  // A terminal has no chat to show its closed agents in, so they go.
-  close: t => closeTask(t, tasks.has(t.parentId ?? '')),
+  close: t => closeTask(t, true),
+  markRead,
   move: moveTask,
   permit,
   carry,
@@ -1497,6 +1545,8 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       for (const task of ran) wakeLanded(task)
       tick()
       ack(Object.fromEntries(own.map(t => [t.id, t.seq ?? 0])), true)
+      const ids = (closed: boolean) => own.filter(t => !!t.closed === closed).map(t => t.id)
+      json(ws, { t: 'sweep', open: ids(false), closed: ids(true) })
       sweeping()
     } else if (msg.t === 'task.event' || msg.t === 'task.exit') return onReport(msg)
     else if (msg.t === 'task.diff') {
@@ -1661,7 +1711,10 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       if (machine && Array.isArray(msg.mcp)) machine.mcp = msg.mcp
       if (machine && msg.error) broadcast({ t: 'notice', text: `${machine.id}: ${msg.error}` })
     } else if (msg.t === 'branches') {
-      if (machine && Array.isArray(msg.branches)) machine.branches = msg.branches
+      if (machine && Array.isArray(msg.branches)) {
+        machine.branches = msg.branches
+        for (const b of msg.branches) if (b?.merged) dropMerged(b, machine.id, ws)
+      }
       if (machine && Array.isArray(msg.repos))
         machine.repos = msg.repos
           .filter(r => fits(r?.path, MAX_PATH) && [r.origin, r.root].every(v => v === undefined || fits(v, 200)))
