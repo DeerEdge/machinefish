@@ -643,10 +643,9 @@ const dropTerminals = (machineId: string) => {
 }
 
 const trigger = await openTrigger(DATA)
-/** Notes that paired computer `key` prompted a chat; one the user doesn't fully trust stays noted over any other, and
- * a second computer makes it no computer's (`true`), so taking either's trust back can't miss it. */
+/** Notes that paired computer `key` prompted a chat; a second computer makes it no computer's (`true`), for good. */
 function relay(task: Task, key: string | true = true) {
-  if (!outsider(task)) task.relayed = task.relayed && task.relayed !== key ? true : key
+  task.relayed = task.relayed && task.relayed !== key ? true : key
 }
 /** Whether a paired computer the user doesn't fully trust (now, as trust can be taken back) prompted a chat. */
 const outsider = ({ relayed }: Task) => !!relayed && !trusted(String(relayed))
@@ -1421,7 +1420,7 @@ async function bring(to: string, repo: string): Promise<Partial<StartFields>> {
   return { id, ref: `machinefish/${id}`, home: { machineId: here.id, repo: from.path } }
 }
 
-// Installs under way for orchestrators, by machine and CLI: an agent answers only the latest ask for one.
+// Installs under way for orchestrators, by machine and CLI, so they share one (an older agent answers only the latest ask).
 const installing = new Map<string, Promise<unknown>>()
 /** Installs a CLI on a machine with its agent's own installers, as Set up does; resolves once the machine has it. */
 function install(caller: Task, machineId: string, cli: Cli) {
