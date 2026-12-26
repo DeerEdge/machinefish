@@ -185,7 +185,7 @@ export const findModel = (id?: string) => (id ? CATALOG.find(m => m.id === id ||
  * vars that are set (names only), and per local server that answered, the models it has. */
 export type Runtimes = { clis: string[]; keys: string[]; local: Partial<Record<Provider, string[]>> }
 
-const CLI_NAMES: Record<Cli, string> = { claude: 'Claude Code', codex: 'Codex' }
+export const CLI_NAMES: Record<Cli, string> = { claude: 'Claude Code', codex: 'Codex' }
 
 /** Why the machine can't run the model, or undefined when it can. */
 export function unavailable(m: Model, { runtimes, accounts }: Pick<MachineState, 'runtimes' | 'accounts'>) {

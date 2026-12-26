@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   CATALOG,
+  CLI_NAMES,
   type Cli,
   type Cloud,
   cloneTarget,
@@ -20,6 +21,7 @@ import {
   type TaskState,
   unavailable,
 } from '@machinefish/protocol'
+import { trusted } from './p2p.ts'
 
 /** What the tools need from the hub. */
 export type Hub = {
@@ -56,6 +58,12 @@ export type Hub = {
     at?: Place,
     caller?: TaskState,
   ) => Promise<Cargo | undefined>
+  /** Installs a CLI on a machine; resolves once it's there. */
+  install: (caller: Task, machineId: string, cli: Cli) => Promise<unknown>
+  /** Whether a machine's chats have full access. */
+  fullAccess: (machineId: string) => boolean
+  /** Runs a shell command in a folder on a machine; resolves to its exit code and last output. */
+  run: (machineId: string, command: string, cwd: string, timeout: number) => Promise<{ code?: number; output?: string }>
   /** Resolves once a finished agent's branch is in its caller's repository too, if it ran on another machine: to why
    * it isn't, if it can't be. */
   landed: (task: TaskState) => Promise<string | undefined>
@@ -160,7 +168,7 @@ const tools = {
     "The models each online machine can run now, to pick a worker's: what each is best for, what it takes in, how it's paid for there (subscription, api or local), how much of its subscription's plan limits are used (where the machine knows) or of its provider's monthly budget is left in USD (where it's paid by API key and has one), its price in USD per million input and output tokens (null: unknown or free) and the efforts it takes, then the models each local server has. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
   ),
   start_worker: tool(
-    'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, from the last commit on your branch (so commit what it needs first), on this machine and repo unless you name others; on another machine, its clone of the repo gets your branch, and one without the repo gets it cloned from its origin (a paired computer without Full trust asks the user first). Machine "cloud" runs it in Codex cloud (OpenAI models) or Claude cloud (Claude models, though the scheduled task behind its trigger sets which one runs), at default effort: best for running a lot of development work and tests in parallel, not for browser or computer use, local files or accounts. It needs a GitHub origin, where your branch is pushed for it. Returns its id.',
+    'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, from the last commit on your branch (so commit what it needs first), on this machine and repo unless you name others; on another machine, its clone of the repo gets your branch, one without the repo gets it cloned from its origin, and a missing Claude Code or Codex is installed (a paired computer without Full trust gets neither, and asks the user first). Machine "cloud" runs it in Codex cloud (OpenAI models) or Claude cloud (Claude models, though the scheduled task behind its trigger sets which one runs), at default effort: best for running a lot of development work and tests in parallel, not for browser or computer use, local files or accounts. It needs a GitHub origin, where your branch is pushed for it. Returns its id.',
     {
       prompt: { ...str, description: 'Everything the worker needs to know; it sees nothing else.' },
       machine: { ...str, description: 'An id the machines tool lists, or "cloud". Unset: yours.' },
@@ -183,6 +191,16 @@ const tools = {
     'Start an orchestrator on another machine (an idle one, say) for a separate project or a large part of this one; it runs its own workers and reports back like a worker. A paired computer without Full trust asks the user first.',
     { prompt: str, machine: str, repo, ...model },
     ['prompt', 'machine'],
+  ),
+  run: tool(
+    "Run a shell command on a machine, to install what's missing there or check on it; returns its exit code and last 4 KB of output. Only where the machine's chat access is Full access (never a paired computer's); another machine asks the user first.",
+    {
+      command: str,
+      machine: { ...str, description: 'An id the machines tool lists. Unset: yours.' },
+      folder: { ...str, description: 'Unset: your repository there, else home.' },
+      timeout_seconds: { type: 'number', description: 'Default 120, max 600.' },
+    },
+    ['command'],
   ),
   agents: tool('List the workers and verifiers you started, with their status, closed ones too.'),
   read: tool(
@@ -262,12 +280,16 @@ type Identity = Pick<Repo, 'origin' | 'root'>
 export const sameRepo = (a: Identity, b: Identity) =>
   (!!a.origin && a.origin === b.origin) || (!!a.root && a.root === b.root)
 
-/** Whether a machine has `caller`'s repository, as its own machine's git knows it, found by its branch there (null:
- * unknown). */
-function repoOn(hub: Pick<Hub, 'machines'>, caller: TaskState) {
+/** `caller`'s repository as its own machine's git knows it, found by its branch there. */
+function repoOf(hub: Pick<Hub, 'machines'>, caller: TaskState) {
   const at = hub.machines.get(caller.machineId)
   const path = at?.branches?.find(b => b.id === caller.id)?.repo ?? caller.repo
-  const repo = at?.repos?.find(r => r.path === path)
+  return at?.repos?.find(r => r.path === path)
+}
+
+/** Whether a machine has `caller`'s repository (null: unknown). */
+function repoOn(hub: Pick<Hub, 'machines'>, caller: TaskState) {
+  const repo = repoOf(hub, caller)
   return (m: MachineState) =>
     m.id === caller.machineId || (repo && m.repos ? m.repos.some(r => sameRepo(r, repo)) : null)
 }
@@ -289,7 +311,9 @@ function recommend(hub: Pick<Hub, 'machines'>, caller: TaskState, list: Candidat
   return list
     .flatMap(c => {
       const machine = hub.machines.get(c.id)
-      if (!machine || !c.online || !c.freeSlots || c.hasRepo === false || (m && unavailable(m, machine))) return []
+      // One without the repository gets it cloned, unless it's a paired computer without Full trust.
+      const cloneless = c.hasRepo === false && !!machine?.peer && !trusted(machine.peer)
+      if (!machine || !c.online || !c.freeSlots || cloneless || (m && unavailable(m, machine))) return []
       const own = c.id === caller.machineId
       const plan = c.plans.find(p => p.cli === m?.cli)
       const used = plan?.limits?.length ? Math.max(...plan.limits.map(l => l.usedPercent)) : undefined
@@ -304,7 +328,11 @@ function recommend(hub: Pick<Hub, 'machines'>, caller: TaskState, list: Candidat
       const why = [
         own && 'your machine',
         `${c.freeSlots} of ${c.slots} slots free`,
-        c.hasRepo ? 'has your repository' : 'may not have your repository',
+        c.hasRepo
+          ? 'has your repository'
+          : c.hasRepo === false
+            ? 'gets your repository cloned'
+            : 'may not have your repository',
         plan
           ? `${plan.cli} plan ${used === undefined ? 'limits unknown' : `${used}% used`}${plan.sharedWith.length ? ` (shared with ${plan.sharedWith.join(', ')})` : ''}`
           : m && `${m.cli} on ${costBasis(m, machine)}`,
@@ -360,8 +388,8 @@ export function runRefused(
       return 'Too many cloud agents running (at most 16 per chat); wait for some first.'
     const slots = [...hub.machines.values()].reduce((sum, m) => sum + (m.online ? slotsOf(m) : 0), 0)
     const most = Math.max(16, slots)
-    if (!task.cloud && (inChat.length >= most || inChat.filter(t => t.parentId === parentId).length >= 8))
-      return `Too many agents running (at most 8 per orchestrator, ${most} per chat, besides cloud ones); wait for your agents first.`
+    if (!task.cloud && (inChat.length >= most || inChat.filter(t => t.parentId === parentId).length >= 16))
+      return `Too many agents running (at most 16 per orchestrator, ${most} per chat, besides cloud ones); wait for your agents first.`
   }
   const machine = hub.machines.get(task.machineId)
   const m = findModel(task.model) ?? CATALOG.find(m => m.cli === (task.cli ?? 'claude'))
@@ -425,7 +453,17 @@ async function startChild(
   const cli = m?.cli ?? 'claude'
   if (cloud && (why ? /sign|install/.test(why) : cli === 'codex' && hub.cloud(caller).codex === false))
     throw new Error(hub.askCloud(caller, cli))
-  if (why) throw new Error(`${cloud ? 'The cloud' : machineId} can't run ${m?.id ?? 'your default model'}: ${why}.`)
+  const cant = (why?: string) => {
+    if (!why) return
+    const signIn = why.endsWith('signed out')
+      ? ' Ask the user to sign in there, from Usage & Accounts; never sign in or handle credentials yourself.'
+      : ''
+    throw new Error(`${cloud ? 'The cloud' : machineId} can't run ${m?.id ?? 'your default model'}: ${why}.${signIn}`)
+  }
+  // A missing CLI is installed on the user's own machines, once they allow the start.
+  const missing =
+    !cloud && target?.runtimes && !target.runtimes.clis.includes(cli) && (!target.peer || !!trusted(target.peer))
+  if (!missing) cant(why)
   const refuse = () => {
     const why = runRefused(hub, { machineId, model: m?.id, cli: m?.cli, parentId: caller.id, cloud })
     if (why) throw new Error(why)
@@ -457,13 +495,22 @@ async function startChild(
   const size = code?.size && `${Math.ceil((await code.size()) / 1024)} KB of code`
   const sends = code && `, sending it ${size ?? 'the commits its origin lacks'} from ${from}`
   const what = `${fields.role === 'orchestrator' ? 'an' : 'a'} ${cloud ? 'cloud ' : ''}${fields.role} in ${repo}${cloning ? `, cloning ${cloning} there first` : ''}${sends ?? ''}`
-  await hub.permit(caller, machineId, `Start ${what}: ${fields.prompt.split('\n')[0].slice(0, 200)}`, code)
+  const start = missing ? `Install ${CLI_NAMES[cli]} and start` : 'Start'
+  await hub.permit(caller, machineId, `${start} ${what}: ${fields.prompt.split('\n')[0].slice(0, 200)}`, code)
   // Stopped while the user decided, as a stop takes its tree; or others may have started meanwhile.
   const live = () => {
     if (hub.epoch(caller.id) !== epoch) throw new Error('This run was stopped.')
     refuse()
   }
   live()
+  if (missing) {
+    await hub.install(caller, machineId, cli).catch(e => {
+      throw new Error(`Couldn't install ${CLI_NAMES[cli]} on ${machineId}: ${e.message}`)
+    })
+    const now = hub.machines.get(machineId)
+    cant(now && unavailable(m ?? CATALOG[0], now))
+    live()
+  }
   // The new agent's id, whose branch the code becomes there for its worktree to take; sent only once allowed.
   const id = code && crypto.randomUUID().slice(0, 8)
   if (id) await code.land(id)
@@ -578,6 +625,26 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
     const model =
       args.model ?? reviewer(author.cli ?? 'claude', hub.machines.get(String(args.machine ?? caller.machineId)))
     return startChild(hub, caller, { ...args, model }, { prompt, ref, role: 'verifier' })
+  }
+  if (name === 'run') {
+    const machineId = String(args.machine ?? caller.machineId)
+    const target = hub.machines.get(machineId)
+    if (!target) throw new Error(`No machine ${machineId}; see machines.`)
+    // A paired computer's agent keeps its chats sandboxed, whatever this hub's settings say.
+    if (target.peer) throw new Error(`${machineId} is a paired computer, whose chats are always sandboxed.`)
+    if (!hub.fullAccess(machineId))
+      throw new Error(`run needs Full access on ${machineId}; only the user can set its chat access, in Settings.`)
+    const command = String(args.command ?? '')
+    const repo = repoOf(hub, caller)
+    const there =
+      machineId === caller.machineId ? caller.repo : repo && target.repos?.find(r => sameRepo(r, repo))?.path
+    const folder = String(args.folder ?? there ?? '~')
+    const timeout = Math.min(Math.max(Number(args.timeout_seconds) || 120, 1), 600)
+    const epoch = hub.epoch(caller.id)
+    // All of the command, its line breaks marked, so nothing is allowed unseen.
+    await hub.permit(caller, machineId, `Run in ${folder}: ${command.replaceAll('\n', ' ⏎ ')}`)
+    if (epoch < 0 || hub.epoch(caller.id) !== epoch) throw new Error('This run was stopped.')
+    return hub.run(machineId, command, folder, timeout)
   }
   if (name === 'agents')
     return children().map(t => {

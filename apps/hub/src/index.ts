@@ -15,6 +15,7 @@ import {
   CHAT_ACCESS,
   CHAT_HISTORY,
   CHATS_FOLDER,
+  CLI_NAMES,
   CLOUDS,
   type Cli,
   type ClientMessage,
@@ -1194,7 +1195,7 @@ function shareConfig(from: WebSocket) {
 }
 
 // What agents are asked about a repository's code (see carry), by the hub's id: the agent, and who takes its answers.
-type GitAnswer = Extract<AgentMessage, { t: 'git' }>
+type GitAnswer = Extract<AgentMessage, { t: 'git' }> & { code?: number; output?: string }
 const gitRequests = new Map<number, { agent: WebSocket; take: (answer: GitAnswer) => void }>()
 // How long an agent has to answer; and to make or take a bundle, which may be all of MAX_BUNDLE and is checked whole.
 const GIT_WAIT = 2 * 60_000
@@ -1423,6 +1424,21 @@ async function bring(to: string, repo: string): Promise<Partial<StartFields>> {
   return { id, ref: `machinefish/${id}`, home: { machineId: here.id, repo: from.path } }
 }
 
+// Installs under way for orchestrators, by machine and CLI: an agent answers only the latest ask for one.
+const installing = new Map<string, Promise<unknown>>()
+/** Installs a CLI on a machine with its agent's own installers, as Set up does; resolves once the machine has it. */
+function install(caller: Task, machineId: string, cli: Cli) {
+  const chat = tasks.get(caller.id)
+  if (chat) note(chat, `Installing ${CLI_NAMES[cli]} on ${machineId}…`)
+  const key = `${machineId} ${cli}`
+  // Within the MCP tools' timeout; the agent goes on installing past it.
+  const done =
+    installing.get(key) ??
+    askGit(machineId, id => [{ t: 'cloud.step', id, step: cli }], 10 * 60_000).finally(() => installing.delete(key))
+  installing.set(key, done)
+  return done
+}
+
 const hub: Hub = {
   machines,
   tasks,
@@ -1437,6 +1453,14 @@ const hub: Hub = {
   permit,
   place,
   carry,
+  install,
+  fullAccess: machineId => settings.access?.[machineId] === 'full',
+  run: async (machineId, command, cwd, timeout) => {
+    // The agent enforces the timeout; the rest is for its answer to arrive.
+    const wait = (timeout + 10) * 1000
+    const { code, output } = await askGit(machineId, id => [{ t: 'run', id, command, cwd, timeout }], wait)
+    return { code, output }
+  },
   landed: async task => landing.get(task.id) ?? land(task),
   epoch: id => (stopping.has(id) ? -1 : (epochs.get(id) ?? 0)),
   budget: (p: Provider) => {
@@ -1683,6 +1707,11 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       const { machineId, path: repo } = asked
       return json(asked.client, { t: 'cloud.check', machineId, repo: repo || undefined, gh, push })
     } else if (msg.t === 'cloud.step') {
+      const awaited = gitRequests.get(msg.id)
+      if (awaited) {
+        if (awaited.agent === ws && msg.progress === undefined) awaited.take(msg as unknown as GitAnswer)
+        return
+      }
       const asked = folderRequests.get(msg.id)
       if (!asked || asked.machineId !== machine?.id) return
       const { progress, error } = msg
@@ -1842,9 +1871,9 @@ agents.on('connection', (ws, req: IncomingMessage) => {
         machine.repos = msg.repos
           .filter(r => fits(r?.path, MAX_PATH) && [r.origin, r.root].every(v => v === undefined || fits(v, 200)))
           .map(({ path, origin, root, pool }) => ({ path, origin, root, pool: pool === true || undefined }))
-    } else if (msg.t === 'git') {
+    } else if (msg.t === 'git' || msg.t === 'run') {
       const asked = gitRequests.get(msg.id)
-      if (asked?.agent === ws) asked.take(msg)
+      if (asked?.agent === ws) asked.take(msg as GitAnswer)
       return
     } else if (msg.t === 'notice') {
       if (machine) broadcast({ t: 'notice', text: `${machine.id}: ${String(msg.text)}` })
