@@ -31,6 +31,7 @@ import {
   type HubMessage,
   type Image,
   images,
+  MAX_BUNDLE,
   type MachineState,
   type Moved,
   nextGoals,
@@ -53,7 +54,18 @@ import {
   unframe,
 } from '@machinefish/protocol'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
-import { type Hub, limitsReset, output, report, root, runRefused, type StartFields, serveMcp } from './mcp.ts'
+import {
+  type Cargo,
+  type Hub,
+  limitsReset,
+  output,
+  report,
+  root,
+  runRefused,
+  type StartFields,
+  sameRepo,
+  serveMcp,
+} from './mcp.ts'
 import {
   answer,
   claim,
@@ -396,9 +408,11 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
     task.loop = { ...loop, failed: ok || stopped ? undefined : true, next: loop.next ?? Date.now() + LOOP_MIN }
   // What the user sent meanwhile goes next, however the run ended: stopping it is how they send it now.
   if (held || !sendQueued(task)) taskChanged(task)
+  landed.delete(task)
+  land(task)
   if (held) return
   // A stopped agent's end is no news to wake its orchestrator with.
-  if (!stopped) wakeParent(task)
+  if (!stopped) wakeLanded(task)
   tick()
 }
 
@@ -462,10 +476,20 @@ function wakeParent(agent: Task) {
   const why = recent.length >= 10 ? 'they woke this chat 10 times in an hour' : runRefused(hub, parent)
   if (why) return note(parent, `Its agents finished, but it isn't told: ${why}`)
   wakes.set(chat, [...recent, Date.now()])
-  const text = `Your agents have all finished, and are closed as after wait: their worktrees are gone, their branches yours to merge or verify. Their reports:\n\n${JSON.stringify(agents.map(report), null, 2)}`
+  const text = `Your agents have all finished, and are closed as after wait: their worktrees are gone, their branches yours to merge or verify. Their reports:\n\n${JSON.stringify(
+    agents.map(t => ({ ...report(t), branchError: unlanded.get(t) })),
+    null,
+    2,
+  )}`
   // With its machine away, it waits in the chat's queue.
   if (!sendPrompt(parent, text, [], undefined, 'Agents finished') && enqueue(parent, text)) taskChanged(parent)
   for (const t of agents) closeTask(t, true)
+}
+/** Wakes `agent`'s orchestrator (see wakeParent), once the branches on their way to it from other machines are in. */
+function wakeLanded(agent: Task) {
+  const going = [...tasks.values()].flatMap(t => (t.parentId === agent.parentId && landing.get(t.id)) || [])
+  if (!agent.parentId || !going.length) return wakeParent(agent)
+  Promise.all(going).then(() => wakeParent(agent))
 }
 /** Adds a message to a chat's queue; false if that's full. */
 function enqueue(task: TaskState, prompt: string, id = crypto.randomUUID().slice(0, 8)) {
@@ -544,11 +568,12 @@ function startTask({ role, ...fields }: StartFields) {
   if (!agent || (parent && !tasks.has(parent) && ![...terminals.values()].some(c => c.id === parent))) return
   role = fields.parentId ? (role ?? 'worker') : 'orchestrator'
   const task: Task = {
+    // Its id, unless a branch another machine sent already waits for it under one.
+    id: crypto.randomUUID().slice(0, 8),
     ...fields,
     role,
     // Its model's, or an imported session's; Claude's (unset) for its default.
     cli: (fields.session ? fields.cli : findModel(fields.model)?.cli) === 'codex' ? 'codex' : undefined,
-    id: crypto.randomUUID().slice(0, 8),
     status: 'running',
   }
   const state = { ...task, events: [], count: 0 }
@@ -558,7 +583,7 @@ function startTask({ role, ...fields }: StartFields) {
   taskChanged(task)
   // An imported session's prompts come with its transcript.
   if (!task.session) addPrompt(state, task.prompt)
-  return task
+  return state
 }
 
 /** Resumes a finished run with a follow-up; false while it runs or when its machine is offline. `key`: the queued
@@ -931,9 +956,12 @@ const offline = (machineId: string) => `${machineId} is offline; try again once 
 // Browsers with Add machine open, while which this computer shows itself on the local network.
 const looking = new Set<WebSocket>()
 
-/** Lets an orchestrator act on another machine once the user allows it; its tool call waits until then. */
-function permit(caller: TaskState, to: string, action: string) {
-  const pair = `${caller.machineId}>${to}`
+/** Lets an orchestrator act on another machine once the user allows it; its tool call waits until then. `code`: what
+ * it sends there, which for a paired computer's machine is allowed by the repository it comes from and the one it
+ * goes to, not with the pair. */
+function permit(caller: TaskState, to: string, action: string, code?: Cargo) {
+  const sent = named(to) ? code : undefined
+  const pair = sent?.grant ?? `${caller.machineId}>${to}`
   // A grant the user here gave for their own chats doesn't carry a paired computer's prompts to a third one's machine.
   const relayed = (caller.relayed || tasks.get(caller.parentId ?? '')?.relayed) && named(to)
   if (to === caller.machineId || (allowed.has(pair) && !relayed)) return Promise.resolve()
@@ -954,7 +982,7 @@ function permit(caller: TaskState, to: string, action: string) {
       if (answer === 'deny') reject(new Error(`Not allowed to act on ${to}: the user declined or didn't answer.`))
       else resolve()
     }
-    pending.set(id, { id, from: caller.machineId, to, taskId: caller.id, action, decide })
+    pending.set(id, { id, from: caller.machineId, to, taskId: caller.id, action, repo: sent?.repo, decide })
     broadcast({ t: 'requests', requests: requests() })
   })
 }
@@ -977,6 +1005,178 @@ function shareConfig(from: WebSocket) {
   for (const ws of targets) json(ws, { t: 'config', config: union })
 }
 
+// What agents are asked about a repository's code (see carry), by the hub's id: the agent, and who takes its answers.
+type GitAnswer = Extract<AgentMessage, { t: 'git' }>
+const gitRequests = new Map<number, { agent: WebSocket; take: (answer: GitAnswer) => void }>()
+// How long an agent has to answer; and to make or take a bundle, which may be all of MAX_BUNDLE and is checked whole.
+const GIT_WAIT = 2 * 60_000
+const BUNDLE_WAIT = 5 * 60_000
+const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/
+/** Sends a machine's agent `asks`, made with the id its answers carry; resolves to its last answer and, where they
+ * ask for a `bundle`, the chunks of it that came before, at most MAX_BUNDLE of them. It has `wait` for all of it,
+ * however it comes: a trickle keeps no one waiting longer. */
+function askGit(machineId: string, asks: (id: number) => HubMessage[], wait = GIT_WAIT, bundle = false) {
+  const agent = agentSockets.get(machineId)
+  const id = nextFolder++
+  const chunks: string[] = []
+  let size = 0
+  return new Promise<GitAnswer & { chunks: string[] }>((resolve, reject) => {
+    const fail = (why: string) => {
+      clearTimeout(timer)
+      gitRequests.delete(id)
+      reject(new Error(why))
+    }
+    const timer = setTimeout(() => fail(`${machineId} took too long to answer`), wait)
+    if (agent?.readyState !== WebSocket.OPEN) return fail(`${machineId} is offline`)
+    gitRequests.set(id, {
+      agent,
+      take: answer => {
+        if (answer.error !== undefined) return fail(String(answer.error).slice(0, 2000))
+        if (typeof answer.data !== 'string') {
+          clearTimeout(timer)
+          gitRequests.delete(id)
+          return resolve({ ...answer, chunks })
+        }
+        size += answer.data.length
+        // Base64: four characters for three bytes; in pieces no smaller than a thousandth of the most. Unasked, none
+        // is kept.
+        if (!bundle || size * 0.75 > MAX_BUNDLE || chunks.push(answer.data) > 1000)
+          fail(bundle ? 'The bundle is too large' : `${machineId} sent a bundle unasked`)
+      },
+    })
+    for (const msg of asks(id)) json(agent, msg)
+  })
+}
+// One bundle at a time leaves a machine and one at a time goes into it, as the hub and both agents hold each whole;
+// the others wait their turn in that lane (`<id>>` out of a machine, `><id>` into it).
+const lanes = new Map<string, Promise<unknown>>()
+function inTurn<T>(lane: string, move: () => Promise<T>) {
+  const mine = Promise.resolve(lanes.get(lane)).then(() => move())
+  lanes.set(
+    lane,
+    mine.then(
+      () => {},
+      () => {},
+    ),
+  )
+  return mine
+}
+/** Readies the commit `ref` names in the repository at `repo` on machine `from` to go to the same repository on
+ * machine `to`, at `at` or else wherever that tells it has it; nothing is bundled until it's measured or sent. Nothing
+ * where there's no telling which that is: for an older agent, a folder that's no repository, an `at` that is another
+ * one, or machinefish's own chats folder, which each machine has its own of. Fails if `to` doesn't have the
+ * repository. What `to` tells never picks what is read on `from`: only whether and where it goes. */
+async function carry(from: string, repo: string, ref: string, to: string, at?: string) {
+  const target = machines.get(to)
+  if (repo === CHATS_FOLDER || !machines.get(from)?.bundles || !target?.bundles) return
+  // Nor does what a paired computer's machine tells of its code pick which repository elsewhere takes it.
+  if (!at && named(from)) return
+  const source = await askGit(from, id => [{ t: 'git.have', id, repo, ref }])
+  if (!source.root && !source.origin) return
+  const { sha } = source
+  if (source.root !== undefined && (typeof source.root !== 'string' || !SHA.test(source.root))) return
+  if (typeof sha !== 'string' || !SHA.test(sha)) throw new Error(`${from} has no commit ${ref} in ${repo}`)
+  if (!at && !target.repos) throw new Error(`${to} is still listing its repositories; try again in a moment.`)
+  const same = target.repos?.filter(r => sameRepo(r, source)) ?? []
+  const dest = at ?? (same.find(r => r.root === source.root) ?? same[0])?.path
+  const name = fits(source.origin, 200) ? source.origin : undefined
+  if (!dest)
+    throw new Error(
+      `${to} doesn't have ${name ?? 'this repository'}: clone it on ${to} first (or add its folder there, if it has one), or pick a machine that has it.`,
+    )
+  const there = await askGit(to, id => [{ t: 'git.have', id, repo: dest, ref: sha }])
+  if (!sameRepo(source, there)) return
+  // A commit that's there already needs no bundle, and so no turn: it never waits for another's.
+  const has = there.sha === sha
+  const have = (Array.isArray(there.have) ? there.have : []).filter(h => SHA.test(h)).slice(0, 1000)
+  const bundle = (dry?: true) =>
+    askGit(from, id => [{ t: 'git.bundle', id, repo, ref: sha, have, dry }], BUNDLE_WAIT, !dry)
+  const deliver = (chunks: string[], branch: string) =>
+    askGit(
+      to,
+      id => [
+        ...chunks.slice(0, -1).map((data): HubMessage => ({ t: 'git.chunk', id, data })),
+        { t: 'git.chunk', id, data: chunks.at(-1) ?? '', repo: dest, branch, sha },
+      ],
+      BUNDLE_WAIT,
+    )
+  const cargo: Cargo = {
+    repo: dest,
+    name,
+    // By the repository the code is from, as its path and history tell it, and the one it goes to.
+    grant: `${from}:${repo}@${source.root ?? name}>${to}:${dest}`,
+    size: async () => (has ? 0 : Number((await bundle(true)).size) || 0),
+    // Fetched once its turn into the target has come, so the hub holds one bundle per target. But a paired computer's
+    // is fetched first: however slowly it comes, it keeps only that computer's own bundles waiting. Neither order
+    // waits for a lane while holding one that the other's holder waits in.
+    land: async branch => {
+      if (has) await deliver([], branch)
+      else if (named(from))
+        await inTurn(`${from}>`, async () => {
+          const { chunks } = await bundle()
+          await inTurn(`>${to}`, () => deliver(chunks, branch))
+        })
+      else await inTurn(`>${to}`, async () => deliver((await inTurn(`${from}>`, bundle)).chunks, branch))
+    },
+  }
+  return cargo
+}
+// Agents' branches on their way home from other machines, by task, each resolving to why it couldn't come, if so; why
+// each one's last didn't, for what tells of the agent later; and those whose branch is home as their last run left
+// it, which isn't brought again: by then its machine may be away, or have dropped the branch.
+const landing = new Map<string, Promise<string | undefined>>()
+const unlanded = new WeakMap<Task, string>()
+const landed = new WeakSet<Task>()
+/** Brings the branch of an agent that ran on another machine than its orchestrator into that one's repository, as
+ * machinefish/<id> there too, so it merges like any agent's; a verifier's holds nothing new. Or a chat's into
+ * `home`, the repository it started from. */
+function land(task: TaskState, home?: Task['home']) {
+  const to = home ?? tasks.get(task.parentId ?? '') ?? [...terminals.values()].find(c => c.id === task.parentId)
+  if (!to || to.machineId === task.machineId || task.role === 'verifier') return
+  const branch = `machinefish/${task.id}`
+  if (landed.has(task) && !home) return
+  // A paired computer's machine gets back only what grew from a branch it sent here itself.
+  if (named(to.machineId) && task.ref !== branch) return
+  // After one still on its way, which may have left before the last commit.
+  const back: Promise<string | undefined> = Promise.resolve(landing.get(task.id))
+    .then(() => carry(task.machineId, task.repo, branch, to.machineId, to.repo))
+    .then(cargo => {
+      // Nothing to carry is no news of an agent that worked elsewhere, but is why a chat can't merge at home.
+      if (!cargo && home)
+        throw new Error("there's no telling the repository there is the same, or an agent is too old to carry code")
+      return cargo?.land(task.id).then(() => void landed.add(task))
+    })
+    .then(
+      () => void unlanded.delete(task),
+      e => {
+        const why = `Couldn't bring ${branch} from ${task.machineId} to ${to.machineId}: ${e.message}`
+        // Once in its chat, however often it's asked for.
+        if (unlanded.get(task) !== why) note(task, why)
+        unlanded.set(task, why)
+        return why
+      },
+    )
+    .finally(() => landing.get(task.id) === back && landing.delete(task.id))
+  landing.set(task.id, back)
+  return back
+}
+
+/** For a chat the user starts in `repo` on another machine than this computer's: what this computer's copy of that
+ * repository has checked out, sent there as the chat's branch to start from (see carry), so it has the code the user
+ * has here. Nothing without such a copy; nor for a paired computer's machine, where what it tells of the folder
+ * would pick which repository here it gets. */
+async function bring(to: string, repo: string): Promise<Partial<StartFields>> {
+  const here = [...machines.values()].find(m => m.online && !m.remote && !m.peer)
+  if (!here || here.id === to || !machines.get(to)?.bundles || named(to)) return {}
+  const there = await askGit(to, id => [{ t: 'git.have', id, repo }])
+  const from = here.repos?.find(r => sameRepo(r, there))
+  const cargo = from && (await carry(here.id, from.path, 'HEAD', to, repo))
+  if (!cargo) return {}
+  const id = crypto.randomUUID().slice(0, 8)
+  await cargo.land(id)
+  return { id, ref: `machinefish/${id}`, home: { machineId: here.id, repo: from.path } }
+}
+
 const hub: Hub = {
   machines,
   tasks,
@@ -987,6 +1187,8 @@ const hub: Hub = {
   close: t => closeTask(t, tasks.has(t.parentId ?? '')),
   move: moveTask,
   permit,
+  carry,
+  landed: async task => landing.get(task.id) ?? land(task),
   epoch: id => (stopping.has(id) ? -1 : (epochs.get(id) ?? 0)),
   budget: (p: Provider) => {
     const limit = settings.budgets?.[p]
@@ -1198,7 +1400,7 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       // Only then their queues, whose new runs the agent couldn't have named as running.
       for (const task of own) if (!task.closed) sendQueued(task)
       // Those that ended while it was away tell their orchestrators only now, as a held end doesn't.
-      for (const task of ran) wakeParent(task)
+      for (const task of ran) wakeLanded(task)
       tick()
       ack(Object.fromEntries(own.map(t => [t.id, t.seq ?? 0])), true)
       sweeping()
@@ -1329,7 +1531,14 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       if (machine && msg.error) broadcast({ t: 'notice', text: `${machine.id}: ${msg.error}` })
     } else if (msg.t === 'branches') {
       if (machine && Array.isArray(msg.branches)) machine.branches = msg.branches
-      if (machine && Array.isArray(msg.repos)) machine.repos = msg.repos
+      if (machine && Array.isArray(msg.repos))
+        machine.repos = msg.repos
+          .filter(r => fits(r?.path, MAX_PATH) && [r.origin, r.root].every(v => v === undefined || fits(v, 200)))
+          .map(({ path, origin, root }) => ({ path, origin, root }))
+    } else if (msg.t === 'git') {
+      const asked = gitRequests.get(msg.id)
+      if (asked?.agent === ws) asked.take(msg)
+      return
     } else if (msg.t === 'notice') {
       if (machine) broadcast({ t: 'notice', text: `${machine.id}: ${String(msg.text)}` })
       return
@@ -1436,18 +1645,34 @@ clients.on('connection', ws => {
       if (over) return json(ws, { t: 'notice', text: over })
       // A trusted computer's chats are the user here's own: they run at the machine's access, with its tools.
       const sandboxed = peer && !trusted(peer) ? peer : undefined
-      const task = startTask({
-        machineId,
-        repo,
-        prompt,
-        parentId,
-        title,
-        ref,
-        ...pick,
-        peer: sandboxed,
-        relayed: peer === undefined ? undefined : true,
-      })
-      if (!task) json(ws, { t: 'notice', text: offline(machineId) })
+      const start = (sent: Partial<StartFields> = {}) => {
+        const task = startTask({
+          machineId,
+          repo,
+          prompt,
+          parentId,
+          title,
+          ref,
+          ...pick,
+          peer: sandboxed,
+          relayed: peer === undefined ? undefined : true,
+          ...sent,
+        })
+        if (!task) json(ws, { t: 'notice', text: offline(machineId) })
+        else if (sent.home)
+          note(
+            task,
+            `Started from what ${sent.home.machineId} has checked out in ${sent.home.repo}; Merge takes its branch back there`,
+          )
+      }
+      // The user's own new chat on another machine starts from the code they have here.
+      if (peer !== undefined || parentId || ref) start()
+      else
+        bring(machineId, repo).then(start, e => {
+          const text = `Couldn't send this computer's code to ${machineId}, so the chat starts from what's checked out there: ${e.message}`
+          json(ws, { t: 'notice', text })
+          start()
+        })
     } else if (msg.t === 'session.import') {
       const { machineId, cli, session, repo } = msg
       if (!['claude', 'codex'].includes(cli) || typeof session !== 'string' || typeof repo !== 'string' || !repo) return
@@ -1567,7 +1792,17 @@ clients.on('connection', ws => {
       if (typeof repo !== 'string' || typeof id !== 'string' || (task && task.machineId !== machineId)) return
       if (!agent) return json(ws, { t: 'notice', text: offline(machineId) })
       if (task?.status === 'running') return json(ws, { t: 'notice', text: `${task.role} ${id} is still running` })
-      if (msg.t === 'branch.merge') return json(agent, { t: 'branch.merge', repo, id, prompt: task?.prompt })
+      if (msg.t === 'branch.merge') {
+        const home = task?.home
+        if (!home) return json(agent, { t: 'branch.merge', repo, id, prompt: task?.prompt })
+        // One that started from another machine's branch goes back there, into what that has checked out.
+        land(task, home)?.then(why => {
+          const there = agentSockets.get(home.machineId)
+          if (why) json(ws, { t: 'notice', text: why })
+          else if (there) json(there, { t: 'branch.merge', repo: home.repo, id, prompt: task.prompt })
+        })
+        return
+      }
       // An open task's worktree goes with its branch, so it closes; a worker's, only with its orchestrator.
       if (!task || task.closed) json(agent, { t: 'branch.delete', repo, id })
       else if (!task.parentId) closeTask(task, false, true)

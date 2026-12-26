@@ -20,6 +20,9 @@ export type MachineInfo = {
   home?: string
   /** Its agent hands a running Claude the messages sent meanwhile (`task.steer`); an older one only queues them. */
   steers?: true
+  /** Its agent tells of its repositories (`repos`) and carries branches between machines as bundles; an older one's
+   * agents start from whatever its checkout has. */
+  bundles?: true
 }
 
 /** A process on the machine. `cpu` is percent of one core (can exceed 100); `mem` is resident bytes. */
@@ -85,6 +88,8 @@ export type Branch = { id: string; repo: string; base: string; ahead: number; wo
 /** A repository the machine's `branches` were read from, as git knows it, so the same one is found on other machines:
  * the owner/name its `origin` remote's URL ends in, and its first commit. */
 export type Repo = { path: string; origin?: string; root?: string }
+/** The most of a bundle, in bytes, that carries a branch from one machine to another. */
+export const MAX_BUNDLE = 64 << 20
 
 /** An MCP server one of the machine's CLIs has, as its own list reports it: Claude Code checks each one's connection,
  * Codex only knows whether it's signed in. `url`: an HTTP or SSE server's. */
@@ -205,8 +210,12 @@ export type Task = {
   role: Role
   /** The orchestrator this agent works for; workers may run on a different machine than it. */
   parentId?: string
-  /** What the worktree starts from (the branch a verifier checks); the repo's HEAD when unset. */
+  /** What the worktree starts from (the branch a verifier checks); the repo's HEAD when unset. Its own branch: the
+   * one a bundle from another machine made there, which the worktree takes as it is. */
   ref?: string
+  /** The repository on another machine whose checked-out branch the user's chat started from: Merge takes its branch
+   * back there. */
+  home?: { machineId: string; repo: string }
   /** Claude when unset. */
   cli?: Cli
   /** The model its next run uses (a CATALOG id, or an alias tasks saved before it); the CLI's default when unset. */
@@ -314,8 +323,9 @@ export function summary({ events, ...task }: TaskState): TaskState {
   }
 }
 
-/** An orchestrator asking to act on another machine; the user allows it once, always (for that pair), or not. */
-export type Handshake = { id: string; from: string; to: string; taskId: string; action: string }
+/** An orchestrator asking to act on another machine; the user allows it once, always (for that pair, or where it
+ * sends code to a paired computer's machine, only from its repository to the repository `repo` there), or not. */
+export type Handshake = { id: string; from: string; to: string; taskId: string; action: string; repo?: string }
 export type Answer = 'once' | 'always' | 'deny'
 
 /** A machine's Claude setup that agents share: marketplace plugins (`name@marketplace`), marketplaces (name → the
@@ -488,6 +498,22 @@ export type AgentMessage =
   | ({ t: 'task.steer' } & Bounced)
   /** The machine's task branches, on connecting and after anything that may change them. */
   | { t: 'branches'; branches: Branch[]; repos?: Repo[] }
+  /** Answers a `git.have` with `have`, the repository's `root` and `origin` (see Repo; neither for a folder that
+   * isn't one) and the commit its `ref` names there as `sha`; a `git.bundle` with the bundle as base64 `data`, a chunk
+   * at a time (none when `have` has it all, or it's `dry`), then the commit sent as `sha` and the bundle's `size` in
+   * bytes; a `git.chunk` that names a branch with nothing, once it's made. Or, any of them, with why not as `error`.
+   * `id` is the hub's, as for `folder`. */
+  | {
+      t: 'git'
+      id: number
+      have?: string[]
+      root?: string
+      origin?: string
+      data?: string
+      sha?: string
+      size?: number
+      error?: string
+    }
   /** How merging or deleting a branch went, for the user. */
   | { t: 'notice'; text: string }
   | { t: 'task.diff'; id: string; diff: string; error?: string }
@@ -589,6 +615,15 @@ export type HubMessage =
   | { t: 'repo.clone'; id: number; url: string; parent: string }
   /** Lists the ports listening; `id` is the hub's, as for `folder`. */
   | { t: 'ports'; id: number }
+  /** What tells the repository at `repo`, the commits it has at its branches' tips (what a bundle for it can leave
+   * out) and the one `ref` names there. */
+  | { t: 'git.have'; id: number; repo: string; ref?: string }
+  /** Bundles `ref` of the repository at `repo`, without what `have` leads to, for another machine; `dry`: only to
+   * tell its size. An agent makes one bundle at a time, and takes one at a time. */
+  | { t: 'git.bundle'; id: number; repo: string; ref: string; have: string[]; dry?: true }
+  /** A bundle from another machine, a chunk at a time; the last names the repository to take it and the task whose
+   * branch `machinefish/<branch>` it becomes there, at commit `sha`. */
+  | { t: 'git.chunk'; id: number; data: string; repo?: string; branch?: string; sha?: string }
   /** Stops the process listening on `port` (SIGTERM, then SIGKILL), unless it's machinefish's own. */
   | { t: 'port.stop'; id: number; pid: number; port: number }
 

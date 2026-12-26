@@ -37,6 +37,7 @@ import {
   HUB_PORT,
   type HubMessage,
   type Image,
+  MAX_BUNDLE,
   type MachineInfo,
   MCP_NAME,
   type McpChange,
@@ -344,6 +345,7 @@ const info: MachineInfo = {
   memTotal: os.totalmem(),
   home: os.homedir(),
   steers: true,
+  bundles: true,
 }
 
 // CPU % is busy time over total time since the previous sample, per core and across all of them.
@@ -516,10 +518,14 @@ function shellDir(dir = '') {
   return os.homedir()
 }
 
-const run = (cmd: string, args: string[], cwd?: string, timeout?: number) =>
-  promisify(execFile)(cmd, args, { cwd, timeout, killSignal: 'SIGKILL', maxBuffer: 64 << 20 }).then(r =>
-    r.stdout.trim(),
-  )
+/** `input`: what the command reads. */
+function run(cmd: string, args: string[], cwd?: string, timeout?: number, input?: string | Buffer) {
+  const done = promisify(execFile)(cmd, args, { cwd, timeout, killSignal: 'SIGKILL', maxBuffer: 64 << 20 })
+  // One that exits without reading it all tells why by how it ends, not by breaking the pipe.
+  done.child.stdin?.on('error', () => {})
+  if (input !== undefined) done.child.stdin?.end(input)
+  return done.then(r => r.stdout.trim())
+}
 const errorText = (e: unknown) => String((e as { stderr?: string }).stderr || e).trim()
 const MAX_DIFF = 2 << 20
 const opening = new Set<string>()
@@ -873,7 +879,12 @@ function bounce(id: string, { key, text }: Steer) {
 }
 
 /** A Claude run that reads its prompt, and any the user sends while it runs (task.steer), from stdin. */
-function claude(id: string, prompt: string, args: string[], fast?: boolean) {
+function claude(task: Task, prompt: string, args: string[]) {
+  const { id, fast } = task
+  // What an orchestrator's agent leaves uncommitted, or a chat that started from another machine's branch, is
+  // committed when it finishes, so its branch holds it all when that goes to the other machine.
+  const leaves = (task.parentId || task.home) && task.role !== 'verifier'
+  const keep = leaves ? () => commitAll(path.join(WORKTREES, id), task.prompt) : undefined
   // The block being written, sent at most every 100 ms as the whole text so far rather than each delta: a browser
   // that connects mid-reply still sees all of it, and the hub relays it without keeping it.
   let partial: { text: string; thinking: boolean } | undefined
@@ -885,7 +896,7 @@ function claude(id: string, prompt: string, args: string[], fast?: boolean) {
   }
   const flags = ['--output-format', 'stream-json', '--verbose', '--include-partial-messages']
   const input = ['-p', '--input-format', 'stream-json', '--replay-user-messages']
-  const child = spawnRun(id, 'claude', [...args, ...input, ...flags], event => {
+  const onEvent = (event: TaskEvent) => {
     // Claude has read a message: the hub shows its prompt already, and a steer's now.
     if (event.type === 'user' && event.isReplay) {
       const s = unread.get(String(event.uuid))
@@ -927,7 +938,8 @@ function claude(id: string, prompt: string, args: string[], fast?: boolean) {
     // Its turn is over: without more input it exits, once it has answered any message it hadn't read yet.
     if (event.type === 'result') child?.stdin?.end()
     deliver({ t: 'task.event', id, event })
-  })
+  }
+  const child = spawnRun(id, 'claude', [...args, ...input, ...flags], onEvent, keep)
   child?.stdin?.on('error', () => {}) // it ended without reading; 'close' reports how
   child?.stdin?.write(userMessage(prompt))
   child?.on('close', () => {
@@ -1046,10 +1058,13 @@ async function runTask(task: Task, token?: string) {
         throw new Error(`${task.repo} has no git commits, so this session can't go on in a worktree`)
       await firstCommit(repo, task.repo)
     }
-    const base = task.ref ?? (await head(repo))
+    const branch = `machinefish/${task.id}`
+    // Its own branch to start from: the one a bundle from another machine made (see unbundle), taken as it is.
+    const sent = task.ref === branch
+    const base = sent ? await run('git', ['rev-parse', branch], repo) : (task.ref ?? (await head(repo)))
     // --end-of-options: a ref is data, never a flag.
-    const start = task.ref ? ['--end-of-options', dir, task.ref] : [dir]
-    await gitWrite(['worktree', 'add', '-b', `machinefish/${task.id}`, ...start], repo)
+    const start = sent ? [dir, branch] : ['-b', branch, ...(task.ref ? ['--end-of-options', dir, task.ref] : [dir])]
+    await gitWrite(['worktree', 'add', ...start], repo)
     await gitWrite(['config', baseKey(task.id), base], repo)
     reportBranches()
     if (task.session && transcript) {
@@ -1063,7 +1078,7 @@ async function runTask(task: Task, token?: string) {
       return deliver({ t: 'task.exit', id: task.id, ok: true })
     }
     if (task.cli === 'codex') await codex(task, task.prompt, token)
-    else claude(task.id, task.prompt, await claudeArgs(task, token), task.fast)
+    else claude(task, task.prompt, await claudeArgs(task, token))
   } catch (e) {
     fail(task.id, errorText(e))
   }
@@ -1104,7 +1119,7 @@ async function continueTask(task: Task, prompt: string, token?: string, attached
     // Claude reads them with its Read tool, which needs their folder added.
     const dirs = files.length ? ['--add-dir', path.join(IMAGES, task.id)] : []
     const resume = session ? ['--resume', session] : []
-    claude(task.id, withFiles(prompt, files), [...resume, ...dirs, ...(await claudeArgs(task, token))], task.fast)
+    claude(task, withFiles(prompt, files), [...resume, ...dirs, ...(await claudeArgs(task, token))])
   } catch (e) {
     fail(task.id, errorText(e))
   }
@@ -1289,8 +1304,8 @@ async function readImage(id: string, asked: string) {
 }
 
 /** Removes a finished task's worktree, committing what it left uncommitted, then its branch if that is merged into
- * the repo's HEAD or its parent's branch; returns whether the branch was kept, so no work is lost. `discard`: the
- * worktree's changes and the branch go, merged or not. */
+ * the repo's HEAD, its parent's branch or what it started from; returns whether the branch was kept, so no work is
+ * lost. `discard`: the worktree's changes and the branch go, merged or not. */
 async function closeTask(
   { id, parentId, repo, prompt }: Pick<Task, 'id' | 'parentId' | 'repo' | 'prompt'>,
   discard = false,
@@ -1317,7 +1332,10 @@ async function closeTask(
     run('git', ['merge-base', '--is-ancestor', branch, into], cwd)
       .then(() => true)
       .catch(() => false)
-  if (!discard && !(await merged('HEAD')) && !(parent && (await merged(`machinefish/${parent}`)))) {
+  // Where it started, too: on another machine than its parent, that is all of the parent's branch there is.
+  const base = await run('git', ['config', baseKey(id)], cwd).catch(() => '')
+  const into = ['HEAD', ...(parent ? [`machinefish/${parent}`] : []), ...(base ? [base] : [])]
+  if (!discard && !(await Promise.all(into.map(merged))).includes(true)) {
     keepRepo(repo)
     return true
   }
@@ -1341,14 +1359,28 @@ function keepRepo(repo: string) {
 
 // Each repository's first commit, by folder: finding it walks the whole history, and it doesn't change.
 const roots = new Map<string, string>()
-/** The task branches in the repositories of the open worktrees, of closed tasks' kept branches and the default
- * folders, with how far each is ahead of what its repository has checked out. */
+/** What tells a repository on another machine (see Repo); neither for a folder that isn't one. */
+async function identity(cwd: string) {
+  // Only its owner/name, the same however it was cloned, and never credentials a URL may carry.
+  const url = await run('git', ['remote', 'get-url', 'origin'], cwd).catch(() => '')
+  const origin = url
+    .replace(/[?#].*$/, '')
+    .replace(/\.git\/?$/, '')
+    .split(/[:/@]/)
+    .slice(-2)
+    .join('/')
+  if (!roots.get(cwd)) roots.set(cwd, await run('git', ['rev-list', '--max-parents=0', 'HEAD'], cwd).catch(() => ''))
+  return { origin: origin || undefined, root: roots.get(cwd)?.split('\n')[0] || undefined }
+}
+/** The task branches in the repositories of the open worktrees, of closed tasks' kept branches, the default folders
+ * and those the user added, with how far each is ahead of what its repository has checked out. */
 async function readBranches() {
   const dirs = [
     ...(await readdir(WORKTREES).catch(() => [])).map(id => path.join(WORKTREES, id)),
     ...keptIn,
     DEFAULT_FOLDER,
     settings.folders?.[info.id] ?? DEFAULT_FOLDER,
+    ...(settings.added?.[info.id] ?? []),
   ]
   const gitDirs = await Promise.all(
     dirs.map(d =>
@@ -1359,16 +1391,7 @@ async function readBranches() {
   const repos: Repo[] = []
   for (const gitDir of new Set(gitDirs.filter(d => path.basename(d) === '.git'))) {
     const cwd = path.dirname(gitDir)
-    // Only its owner/name, the same however it was cloned, and never credentials a URL may carry.
-    const url = await run('git', ['remote', 'get-url', 'origin'], cwd).catch(() => '')
-    const origin = url
-      .replace(/[?#].*$/, '')
-      .replace(/\.git\/?$/, '')
-      .split(/[:/@]/)
-      .slice(-2)
-      .join('/')
-    if (!roots.get(cwd)) roots.set(cwd, await run('git', ['rev-list', '--max-parents=0', 'HEAD'], cwd).catch(() => ''))
-    repos.push({ path: shown(cwd), origin: origin || undefined, root: roots.get(cwd)?.split('\n')[0] || undefined })
+    repos.push({ path: shown(cwd), ...(await identity(cwd)) })
     const base = await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], cwd).catch(() => 'HEAD')
     // A repository git can't read (a broken .git) has none to list, and mustn't hide the others'.
     const refs = await run(
@@ -1391,6 +1414,125 @@ const reportBranches = () =>
   readBranches().then(
     ({ branches, repos }) => send({ t: 'branches', branches, repos }),
     e => console.error('branches:', errorText(e)),
+  )
+
+// A commit, by its SHA-1 or SHA-256 name.
+const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/
+const CHUNK = 1 << 20
+// A repository's folder, which must be there: git fails to start in none and reports "spawn git ENOENT".
+function repoDir(repo: string) {
+  const cwd = expandHome(repo)
+  if (!existsSync(cwd)) throw new Error(`There's no folder ${repo} on ${info.id}`)
+  return cwd
+}
+// How long making or taking a bundle may take, all its steps together: less than the hub waits for it, so the agent is
+// free again by then.
+const GIT_LIMIT = 4 * 60_000
+const timeLeft = (until: number) => Math.max(1, until - Date.now())
+/** Bundles `revs` of a repository into memory, never onto disk: its size, and the bundle if it's to `keep`. Stopped
+ * once it's past MAX_BUNDLE, or `until`. */
+function pack(cwd: string, revs: string, keep: boolean, until: number) {
+  return new Promise<{ size: number; data?: Buffer }>((resolve, reject) => {
+    const child = spawnProcess('git', ['bundle', 'create', '-', '--ignore-missing', '--stdin'], {
+      cwd,
+      stdio: ['pipe', 'pipe', 'ignore'],
+      timeout: timeLeft(until),
+      killSignal: 'SIGKILL',
+    })
+    const parts: Buffer[] = []
+    let size = 0
+    child.stdout?.on('data', (part: Buffer) => {
+      size += part.length
+      if (size > MAX_BUNDLE) child.kill('SIGKILL')
+      else if (keep) parts.push(part)
+    })
+    child.stdin?.on('error', () => {})
+    child.stdin?.end(revs)
+    child.on('error', reject)
+    child.on('close', code => {
+      if (size > MAX_BUNDLE)
+        reject(
+          new Error(
+            `The code is over ${MAX_BUNDLE / 2 ** 20} MB ahead of the other machine's copy, more than goes between machines; fetch or pull there first`,
+          ),
+        )
+      else if (code !== 0)
+        reject(new Error(code === null ? 'Bundling the code took too long' : "git couldn't bundle it"))
+      else resolve({ size, data: keep ? Buffer.concat(parts) : undefined })
+    })
+  })
+}
+/** Bundles the commit `ref` names in a repository for another machine, without what the commits in `have` (that
+ * machine's; the ones unknown here don't count) lead to: the commit, and the bundle and its size unless `have` has it
+ * all. `dry`: only its size, with none of it held. */
+async function bundle(
+  repo: string,
+  ref: string,
+  have: string[],
+  dry?: true,
+): Promise<{ sha: string; size?: number; data?: Buffer }> {
+  const cwd = repoDir(repo)
+  const until = Date.now() + GIT_LIMIT
+  const sha = await run('git', ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`], cwd, timeLeft(until))
+  const not = have.filter(h => SHA.test(h)).map(h => `^${h}`)
+  const revs = (tip: string) => [tip, ...not].join('\n')
+  const news = ['rev-list', '-1', '--ignore-missing', '--stdin']
+  if (!(await run('git', news, cwd, timeLeft(until), revs(sha)))) return { sha }
+  // A bundle takes only refs, and `ref` may be any commit: so one of its own, for as long as this takes.
+  const name = `refs/machinefish/${randomBytes(4).toString('hex')}`
+  await gitWrite([...NO_HOOKS, 'update-ref', name, sha], cwd)
+  try {
+    return { sha, ...(await pack(cwd, revs(name), !dry, until)) }
+  } finally {
+    await gitWrite([...NO_HOOKS, 'update-ref', '-d', name], cwd).catch(() => {})
+  }
+}
+
+/** Takes a bundle from another machine into a repository as its branch machinefish/<id>, at commit `sha`; with no
+ * bundle, the repository has that commit already. Another computer's bundle is untrusted: its header must be whole,
+ * build only on commits here and bring that commit alone, and every object pass the checks of a fetch that fscks
+ * (which a fetch from a bundle skips in older gits), before any gets in. No hook runs, and nothing else changes: no
+ * other ref, and no branch a worktree has checked out, which git refuses to move. */
+async function unbundle(repo: string, id: string, sha: string, data: Buffer) {
+  if (!TASK_ID.test(id) || !SHA.test(sha)) throw new Error('not a task id and a commit')
+  const cwd = repoDir(repo)
+  if (data.length) {
+    const until = Date.now() + GIT_LIMIT
+    // Beside the terminals, so only the owner can read the code in it, for as long as git reads its header.
+    mkdirSync(DATA, { recursive: true, mode: 0o700 })
+    const file = path.join(DATA, `bundle-${randomBytes(8).toString('hex')}`)
+    await writeFile(file, data, { mode: 0o600 })
+    const heads = await run('git', ['bundle', 'verify', file], cwd, timeLeft(until))
+      .then(() => run('git', ['bundle', 'list-heads', file], cwd, timeLeft(until)))
+      .finally(() => rm(file, { force: true }))
+    // One head, a line of its commit and name.
+    if (heads.split(' ')[0] !== sha || heads.includes('\n')) throw new Error("The bundle isn't of the commit it names")
+    // Its pack, which follows the blank line that ends the header.
+    const pack = data.subarray(data.indexOf('\n\n') + 2)
+    await run('git', ['index-pack', '--stdin', '--fix-thin', '--strict'], cwd, timeLeft(until), pack)
+  }
+  await gitWrite([...NO_HOOKS, 'branch', '-f', `machinefish/${id}`, sha], cwd)
+}
+// The one bundle this agent takes at a time, as each is held whole in memory: by the hub's id for it, with what has
+// arrived of it, until its last chunk; of one past MAX_BUNDLE, only its size. And whether it makes one, also one at a
+// time.
+let transfer: { id: number; parts: Buffer[]; size: number; at: number } | undefined
+let making = false
+const occupied = () => new Error(`${info.id} is busy with another transfer of code; try again in a moment`)
+/** The bundle `id` it takes, unless it takes another; one the hub never finished sending is given up. */
+function hold(id: number) {
+  if (transfer && transfer.id !== id && Date.now() - transfer.at > 2 * GIT_LIMIT) transfer = undefined
+  transfer ??= { id, parts: [], size: 0, at: Date.now() }
+  return transfer.id === id ? transfer : undefined
+}
+/** Tells the hub how something it asked of a repository went. */
+const answerGit = (
+  id: number,
+  did: Promise<{ have?: string[]; root?: string; origin?: string; sha?: string; size?: number } | undefined>,
+) =>
+  did.then(
+    said => send({ t: 'git', id, ...said }),
+    e => send({ t: 'git', id, error: errorText(e).replace(/^Error: /, '') }),
   )
 
 /** Merges a task's branch into the branch its repository has checked out, committing its worktree's changes first;
@@ -1998,6 +2140,8 @@ function connect(attempt = 0) {
     if (msg.t === 'settings') {
       settings = msg.settings
       claudeRetention(settings).catch(e => console.error('settings:', errorText(e)))
+      // The folders the user added are repositories to tell of.
+      reportBranches()
     } else if (msg.t === 'config') applying = applying.then(() => applyConfig(msg.config)).catch(console.error)
     else if (msg.t === 'plugin.install') {
       const { plugin, repo } = msg
@@ -2208,7 +2352,62 @@ function connect(attempt = 0) {
           e => send({ t: 'notice', text: `Couldn't send the images, so nothing was typed: ${errorText(e)}` }),
         )
     } else if (msg.t === 'session.answer') answer(msg.key, msg.id, msg.answers)
-    else if (msg.t === 'ports') reportPorts(msg.id)
+    else if (msg.t === 'git.have') {
+      const cwd = expandHome(String(msg.repo))
+      const tips = ['for-each-ref', '--sort=-committerdate', '--count=1000', '--format=%(objectname)']
+      answerGit(
+        msg.id,
+        identity(cwd).then(async repo => ({
+          ...repo,
+          have: (await run('git', [...tips, 'refs/heads', 'refs/remotes'], cwd).catch(() => '')).split('\n'),
+          sha:
+            msg.ref === undefined
+              ? undefined
+              : await run('git', ['rev-parse', '--verify', '-q', '--end-of-options', `${msg.ref}^{commit}`], cwd).catch(
+                  () => undefined,
+                ),
+        })),
+      )
+    } else if (msg.t === 'git.bundle') {
+      const { id, dry } = msg
+      // Measuring one holds none.
+      if (!dry && making) return void answerGit(id, Promise.reject(occupied()))
+      making ||= !dry
+      answerGit(
+        id,
+        bundle(String(msg.repo), String(msg.ref), Array.isArray(msg.have) ? msg.have : [], dry).then(
+          ({ sha, size, data }) => {
+            for (let at = 0; at < (data?.length ?? 0); at += CHUNK)
+              send({ t: 'git', id, data: data?.subarray(at, at + CHUNK).toString('base64') })
+            return { sha, size }
+          },
+        ),
+      ).then(() => {
+        if (!dry) making = false
+      })
+    } else if (msg.t === 'git.chunk') {
+      const part = Buffer.from(String(msg.data), 'base64')
+      // A commit that's here already comes with no bundle, in the one chunk: that waits for no other.
+      const bare = !part.length && msg.branch !== undefined && transfer?.id !== msg.id
+      const mine = bare ? { parts: [] as Buffer[], size: 0 } : hold(msg.id)
+      if (mine) {
+        mine.size += part.length
+        mine.parts = mine.size > MAX_BUNDLE ? [] : [...mine.parts, part]
+      }
+      if (msg.branch === undefined) return
+      const took = !mine
+        ? Promise.reject(occupied())
+        : mine.size > MAX_BUNDLE
+          ? Promise.reject(new Error('The bundle is too large'))
+          : unbundle(String(msg.repo), msg.branch, String(msg.sha), Buffer.concat(mine.parts))
+      answerGit(
+        msg.id,
+        took.then(() => undefined),
+      ).then(() => {
+        if (mine && transfer === mine) transfer = undefined
+        reportBranches()
+      })
+    } else if (msg.t === 'ports') reportPorts(msg.id)
     else if (msg.t === 'port.stop') reportPorts(msg.id, msg)
     else if (msg.t === 'term.resize') streamShells.get(msg.stream)?.pty.resize(msg.cols, msg.rows)
     else if (msg.t === 'term.kill') {
@@ -2230,6 +2429,7 @@ function connect(attempt = 0) {
     for (const stream of [...streamShells.keys()]) detach(stream)
     for (const w of watches.values()) w.stop?.()
     watches.clear()
+    transfer = undefined
     // Once per outage, with what the hub hasn't got of each run, so its chat here starts with that.
     if (!away) {
       away = true
