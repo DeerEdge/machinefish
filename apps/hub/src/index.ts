@@ -448,7 +448,7 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
 }
 
 // A loop's limits: so many runs, a week, and no more often than every minute.
-const LOOP_RUNS = 25
+const LOOP_RUNS = 200
 const LOOP_AGE = 7 * 86_400_000
 const LOOP_MIN = 60_000
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
