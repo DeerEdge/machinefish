@@ -116,6 +116,8 @@ for (const key of Object.keys(process.env))
 const BIN = path.join(os.homedir(), '.machinefish/bin')
 process.env.PATH = [process.env.PATH, BIN, path.join(os.homedir(), '.local/bin')].join(path.delimiter)
 Object.assign(process.env, { TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'machinefish' })
+// Claude gives up on an MCP tool after 60 s, and machinefish's wait blocks for up to 600.
+process.env.MCP_TOOL_TIMEOUT ||= '660000'
 // Shells outlive the hub connection and the page, so a reload or hub restart reattaches to them by key; each keeps
 // its recent output to replay. Detached shells beyond MAX_DETACHED are closed, oldest first. `command`: a CLI run
 // in place of a shell, which isn't restored. `unsaved`: output not yet in its file (see OUTPUT), and
@@ -822,6 +824,7 @@ function codex { command codex -c ${quote(`mcp_servers.machinefish=${toml(codex)
             type: 'http',
             url: MCP_URL,
             headers: { Authorization: `Bearer \${MACHINEFISH_MCP_TOKEN}`, 'X-Machinefish-Repo': `\${PWD}` },
+            timeout: 660_000,
           },
         },
       }),

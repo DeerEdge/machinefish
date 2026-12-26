@@ -424,10 +424,11 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
     addEvent(task, { type: 'assistant', message, interrupted: true, uuid: crypto.randomUUID() })
   }
   task.status = ok ? 'done' : 'failed'
-  if (task.parentId) task.unread = true
+  const stopped = stopping.delete(task.id)
+  // A stopped run is no news to wake its orchestrator with; wait still returns it.
+  if (task.parentId && !stopped) task.unread = true
   if (task.cloud) tellCloud()
   if (task.cloud && !ok && task.cli === 'codex' && cloudStatus(task).codex === false) askCloud(task, 'codex')
-  const stopped = stopping.delete(task.id)
   const { loop } = task
   // A self-paced loop's run that asked for no other was its last; a failed run gets one more go, in a minute.
   if (loop && !loop.paused && ok && !loop.every && !loop.next) endLoop(task, 'its run asked for no other')
@@ -442,8 +443,7 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
   // It only reads, so nothing in its worktree is worth keeping; its answer still goes to its orchestrator.
   if (task.role === 'verifier' && idleAgent(task)) closeTask(task, true)
   if (held) return
-  // A stopped agent's end is no news to wake its orchestrator with.
-  if (!stopped) wakeLanded(task)
+  if (!stopped) wakeAfter(task)
   tick()
 }
 
@@ -494,18 +494,29 @@ function tick() {
 // When each chat's agents last woke an orchestrator among them, so their ends can't keep one another running. Kept in
 // memory only: a restarted hub counts from none again.
 const wakes = new Map<string, number[]>()
+// Each orchestrator's held wake, retried once the hour's oldest wake is past or, for a spent budget, in 10 minutes.
+const heldWakes = new Map<string, NodeJS.Timeout>()
 /** Tells `agent`'s idle orchestrator how its agents did once the last of them ends, as its wait would have had it not
- * ended its turn first, and closes them likewise; at most 10 times an hour for all under one chat. */
+ * ended its turn first, and closes them likewise, unless it has read all their results; at most 10 times an hour for
+ * all under one chat. */
 function wakeParent(agent: Task) {
   const parent = tasks.get(agent.parentId ?? '')
   const agents = [...tasks.values()].filter(t => t.parentId === agent.parentId && !settled(t))
-  if (!parent || parent.closed || parent.status === 'running' || !agents.length) return
+  if (!parent || parent.closed || parent.status === 'running' || !agents.some(t => t.unread)) return
   // One still looping has more to do; one whose loop is paused waits for the user, not to be waited for.
   if (agents.some(t => t.status === 'running' || (t.loop && !t.loop.paused))) return
   const chat = root(hub, parent.id)
   const recent = (wakes.get(chat) ?? []).filter(at => at > Date.now() - 3_600_000)
   const why = recent.length >= 10 ? 'they woke this chat 10 times in an hour' : runRefused(hub, parent)
-  if (why) return note(parent, `Its agents finished, but it isn't told: ${why}`)
+  if (why) {
+    if (heldWakes.has(parent.id)) return
+    const retry = () => {
+      heldWakes.delete(parent.id)
+      wakeParent(agent)
+    }
+    heldWakes.set(parent.id, setTimeout(retry, recent.length >= 10 ? recent[0] + 3_600_000 - Date.now() : 600_000))
+    return note(parent, `Its agents finished, but it isn't told yet: ${why}`)
+  }
   wakes.set(chat, [...recent, Date.now()])
   const text = `Your agents have all finished, and are closed as after wait (read has the rest of a cut answer): their worktrees are gone, their branches yours to merge or verify. Their reports:\n\n${JSON.stringify(
     agents.map(t => ({ ...brief(t), branchError: unlanded.get(t) })),
@@ -530,6 +541,12 @@ function wakeLanded(agent: Task) {
   const going = [...tasks.values()].flatMap(t => (t.parentId === agent.parentId && landing.get(t.id)) || [])
   if (!agent.parentId || !going.length) return wakeParent(agent)
   Promise.all(going).then(() => wakeParent(agent))
+}
+/** After `task`'s run: tells it of agents that ended during the run, which it ended without waiting for, or else its
+ * orchestrator that it's done; once woken, its next run's end tells that. */
+function wakeAfter(task: Task) {
+  const agent = [...tasks.values()].find(t => t.parentId === task.id && t.unread)
+  wakeLanded(agent ?? task)
 }
 /** Adds a message to a chat's queue; false if that's full. */
 function enqueue(task: TaskState, prompt: string, id = crypto.randomUUID().slice(0, 8)) {
@@ -775,6 +792,8 @@ function stopTask(task: TaskState, peer?: string, own = false) {
   const running = [task, ...agents].filter(t => t.status === 'running')
   // A loop would send its next run, undoing the stop, so each waits to be resumed: between runs too.
   if (!own) for (const t of [task, ...all]) endLoop(t, 'it was stopped', true)
+  clearTimeout(heldWakes.get(task.id))
+  heldWakes.delete(task.id)
   for (const t of running) {
     const agent = agentSockets.get(t.machineId)
     // Kept until the run ends, as a connection can drop with the stop unsent: its agent's hello gets it again.
@@ -1550,7 +1569,9 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       // Only then their queues, whose new runs the agent couldn't have named as running.
       for (const task of own) if (!task.closed) sendQueued(task)
       // Those that ended while it was away tell their orchestrators only now, as a held end doesn't.
-      for (const task of ran) wakeLanded(task)
+      for (const task of ran) wakeAfter(task)
+      // And idle ones whose held wake a restart forgot.
+      for (const task of own) if (!task.closed && task.status !== 'running' && !ran.includes(task)) wakeAfter(task)
       tick()
       ack(Object.fromEntries(own.map(t => [t.id, t.seq ?? 0])), true)
       json(ws, { t: 'sweep', hub: hubId, open: [...tasks.values()].filter(t => !t.closed).map(t => t.id) })
