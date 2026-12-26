@@ -448,7 +448,7 @@ async function startChild(
   return summary(task)
 }
 
-async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
+async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone = () => false) {
   const children = () => [...hub.tasks.values()].filter(t => t.parentId === caller.id)
   const child = (id: unknown) => {
     const t = hub.tasks.get(String(id))
@@ -566,8 +566,10 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
     const running = (t: TaskState) => t.status === 'running'
     const waiting = () => (args.any === true ? waitFor.every(running) : waitFor.some(running))
     const deadline = Date.now() + Math.min(Number(args.timeout_seconds) || 300, 600) * 1000
-    while (waitFor.length && waiting() && Date.now() < deadline) await new Promise(r => setTimeout(r, 1000))
+    while (waitFor.length && waiting() && Date.now() < deadline && !gone()) await new Promise(r => setTimeout(r, 1000))
     const reports = await Promise.all(waitFor.map(t => told(t)))
+    // Its client gave up, so they stay unread for the next wait or a wake.
+    if (gone()) return []
     // Like a CLI's subagents, they're done once their answer is in: it stays in this chat, their branches in git. One
     // that finished while a branch was on its way isn't in these reports, so it waits for the next.
     for (const t of new Set(waitFor))
@@ -597,7 +599,7 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
 
 type Request = { id?: number | string; method: string; params?: Args }
 
-async function respond(hub: Hub, caller: TaskState, { method, params = {} }: Request) {
+async function respond(hub: Hub, caller: TaskState, { method, params = {} }: Request, gone?: () => boolean) {
   if (method === 'initialize')
     return {
       protocolVersion: params.protocolVersion,
@@ -609,7 +611,7 @@ async function respond(hub: Hub, caller: TaskState, { method, params = {} }: Req
   if (method === 'tools/call')
     try {
       if (!offered(caller).some(([name]) => name === params.name)) throw new Error(`No tool ${params.name} here.`)
-      const result = await call(hub, caller, String(params.name), (params.arguments ?? {}) as Args)
+      const result = await call(hub, caller, String(params.name), (params.arguments ?? {}) as Args, gone)
       return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
     } catch (e) {
       return { content: [{ type: 'text', text: (e as Error).message }], isError: true }
@@ -623,7 +625,9 @@ export async function serveMcp(hub: Hub, caller: TaskState, req: IncomingMessage
   const msg = JSON.parse(body) as Request
   // Notifications (no id) need no answer.
   if (msg.id === undefined) return res.writeHead(202).end()
-  const result = await respond(hub, caller, msg)
+  let gone = false
+  res.on('close', () => (gone = true))
+  const result = await respond(hub, caller, msg, () => gone)
   const reply = result ? { result } : { error: { code: -32601, message: `Unknown method ${msg.method}` } }
   res
     .writeHead(200, { 'content-type': 'application/json' })

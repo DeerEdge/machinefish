@@ -337,7 +337,14 @@ export async function roleArgs(
     [role, looping(task), sharedInstructions('claude', task)].filter(Boolean).join('\n\n'),
   ]
   // alwaysLoad: its tools come with the prompt rather than behind a tool search, so the agent sees them first.
-  const machinefish = { type: 'http', url: mcpUrl, headers: { Authorization: `Bearer ${token}` }, alwaysLoad: true }
+  // timeout: wait blocks for up to 600 s, past Claude's own limits.
+  const machinefish = {
+    type: 'http',
+    url: mcpUrl,
+    headers: { Authorization: `Bearer ${token}` },
+    alwaysLoad: true,
+    timeout: 660_000,
+  }
   const mcp = ['--mcp-config', JSON.stringify({ mcpServers: { machinefish } })]
   const wake = token ? ['mcp__machinefish__wake', ...mcp] : []
   // A verifier's worktree is its own checkout, so installs and builds may write there, but not the repository's git
