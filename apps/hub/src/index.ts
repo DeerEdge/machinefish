@@ -153,8 +153,11 @@ function sendEvent(id: string, event: TaskEvent, n?: number, brief?: TaskEvent) 
 }
 /** A task as the view or agent of paired computer `to` may see it: not which computer's view started it, only whether
  * its own did; any other agent, only that one did. */
-const taskFor = <T extends Task>(task: T, to?: string): T =>
-  task.peer ? { ...task, peer: to === undefined || task.peer === to || undefined } : task
+const taskFor = <T extends Task>(task: T, to?: string): T => ({
+  ...task,
+  peer: task.peer && (to === undefined || task.peer === to || undefined),
+  relayed: task.relayed && true,
+})
 
 // Tasks live on disk so a hub restart keeps them: ~/.machinefish/tasks/<id>/ holds task.json and events.jsonl.
 // Writes go one at a time so events land in order. Tasks still running reconcile when their agent says hello.
@@ -637,14 +640,23 @@ const dropTerminals = (machineId: string) => {
 }
 
 const trigger = await openTrigger(DATA)
-/** Whether a chat is the user's own: not one a paired computer runs, started or prompted, even a trusted one, nor an
- * agent of such a chat. By who owns the machine's name, which outlasts its connection. */
+/** Notes that paired computer `key` prompted a chat; one the user doesn't fully trust stays noted over any other. */
+function relay(task: Task, key: string | true = true) {
+  if (!outsider(task)) task.relayed = key
+}
+/** Whether a paired computer the user doesn't fully trust (now, as trust can be taken back) prompted a chat. */
+const outsider = ({ relayed }: Task) => !!relayed && !trusted(String(relayed))
+/** Whether a machine is a paired computer's the user doesn't fully trust. By who owns its name, which outlasts its
+ * connection. */
+const foreign = (machineId: string) => !!named(machineId) && !trusted(named(machineId))
+/** Whether a chat is the user's own: not one a paired computer they don't fully trust runs, started or prompted, nor
+ * an agent of such a chat. */
 function usersOwn(task: Task): boolean {
   const { parentId = '' } = task
   const parent = tasks.get(parentId)
   // A chat since forgotten may have been one; a terminal, whose id is longer, is always the user's own.
   const above = parent ? usersOwn(parent) : !/^[0-9a-f]{8}$/.test(parentId)
-  return !task.peer && !task.relayed && !named(task.machineId) && above
+  return !task.peer && !outsider(task) && !foreign(task.machineId) && above
 }
 /** Whether Claude's trigger may start this chat's runs. */
 const mayFire = (task: Task) => trigger.isSet() && usersOwn(task)
@@ -679,7 +691,7 @@ const cloudEvent = (task: TaskState, cli: Cli) => task.events.findLast(e => e.ty
 /** Shows the user's chat a card that sets a provider's cloud up, once until it's ready; what to tell its agent. */
 function askCloud(caller: Task, cli: Cli) {
   if (!usersOwn(caller))
-    return `${CLOUDS[cli]} isn't available to this chat, which a paired computer runs, started or prompted.`
+    return `${CLOUDS[cli]} isn't available to this chat, which a paired computer without Full trust runs, started or prompted.`
   // The user reads the topmost chat, not a sub-orchestrator's; a terminal has nowhere to show a card.
   const chat = tasks.get(root(hub, caller.id))
   if (!chat) return `${CLOUDS[cli]} isn't set up. Ask the user to press Set up in Settings › Cloud.`
@@ -941,8 +953,10 @@ async function moveTask(task: TaskState, repo: string) {
   if (tasks.get(task.id) !== task || task.parentId || task.repo !== CHATS_FOLDER)
     throw new Error(`Only a general chat (one in ${CHATS_FOLDER}) can move into a repository.`)
   // As a paired computer's view can't clone with Add folder either.
-  if (cloneTarget(repo) && task.relayed)
-    throw new Error("A chat a paired computer prompted can't clone; the user can clone it here, then move by its path.")
+  if (cloneTarget(repo) && outsider(task))
+    throw new Error(
+      "A chat a paired computer without Full trust prompted can't clone; the user can clone it here, then move by its path.",
+    )
   // The agent's own git, unsandboxed, runs in a repository's config and hooks, which a chat could have written in a
   // folder it may write to; so only a fresh clone, or a folder the user picked: listed, their default, or their chat's.
   const home = machines.get(task.machineId)?.home
@@ -1126,9 +1140,10 @@ const offline = (machineId: string) => `${machineId} is offline; try again once 
 // Browsers with Add machine open, while which this computer shows itself on the local network.
 const looking = new Set<WebSocket>()
 
-/** Lets an orchestrator act on another machine once the user allows it; its tool call waits until then. `code`: what
- * it sends there, which for a paired computer's machine is allowed by the repository it comes from and the one it
- * goes to, not with the pair. */
+/** Lets an orchestrator act on another machine: at once from the user's own chat to their own machine or a fully
+ * trusted computer's, else once the user allows it; its tool call waits until then. `code`: what it sends there, which
+ * for a paired computer's machine is allowed by the repository it comes from and the one it goes to, not with the
+ * pair. */
 function permit(caller: TaskState, to: string, action: string, code?: Cargo) {
   const sent = named(to) ? code : undefined
   const pair = sent?.grant ?? `${caller.machineId}>${to}`
@@ -1138,6 +1153,7 @@ function permit(caller: TaskState, to: string, action: string, code?: Cargo) {
   // Not worth the user's answer when the work couldn't start there anyway.
   if (!agentSockets.has(to))
     return Promise.reject(new Error(`${machines.has(to) ? `${to} is offline` : `No machine ${to}`}; see machines.`))
+  if (usersOwn(caller) && !foreign(to)) return Promise.resolve()
   return new Promise<void>((resolve, reject) => {
     const id = crypto.randomUUID().slice(0, 8)
     const timer = setTimeout(() => decide('deny'), 10 * 60_000)
@@ -1443,7 +1459,7 @@ agents.on('connection', (ws, req: IncomingMessage) => {
     const task = tasks.get(b.id)
     if (task && task.machineId === machine?.id && !task.closed && !requeued.has(b.key)) {
       requeued.add(b.key)
-      if (b.relayed) task.relayed = true
+      if (b.relayed) relay(task, via.get(ws))
       if (!enqueue(task, b.prompt, b.key)) addEvent(task, { type: 'note', text: QUEUE_FULL, uuid: crypto.randomUUID() })
       else if (!sendQueued(task)) taskChanged(task)
     }
@@ -1471,8 +1487,8 @@ agents.on('connection', (ws, req: IncomingMessage) => {
     else {
       if (msg.event.type === 'assistant') partials.delete(task.id)
       // Its computer's user sent it there while this hub was away, as they would through its view.
-      if (msg.event.type === 'prompt' && msg.event.relayed && !task.relayed) {
-        task.relayed = true
+      if (msg.event.type === 'prompt' && msg.event.relayed) {
+        relay(task, via.get(ws))
         taskChanged(task)
       }
       // Claude read it, so a copy a reconnect queued meanwhile mustn't go out again.
@@ -1889,7 +1905,7 @@ clients.on('connection', ws => {
           ...pick,
           ...(cloud && { cloud, effort: undefined, fast: false }),
           peer: sandboxed,
-          relayed: peer === undefined ? undefined : true,
+          relayed: peer,
           ...sent,
         })
         if (!task) json(ws, { t: 'notice', text: offline(machineId) })
@@ -2086,7 +2102,7 @@ clients.on('connection', ws => {
       } else if (msg.t === 'task.send') {
         const over = runRefused(hub, task)
         if (over) return json(ws, { t: 'notice', text: over })
-        if (peer !== undefined) task.relayed = true
+        if (peer !== undefined) relay(task, peer)
         // Its worktree is being replaced, so the message waits for the move, as one sent while running would; the
         // queue keeps only text.
         if (!sendPrompt(task, msg.prompt, images(msg.images)) && moving.has(task.id) && typeof msg.prompt === 'string')
@@ -2100,7 +2116,7 @@ clients.on('connection', ws => {
       if (msg.t === 'task.unqueue') task.queue = task.queue?.filter(q => q.id !== msg.item)
       else if (typeof msg.prompt !== 'string' || !msg.prompt.trim()) return
       else {
-        if (peer !== undefined) task.relayed = true
+        if (peer !== undefined) relay(task, peer)
         if (msg.t === 'task.steer' && steer(task, msg.prompt)) return
         if (!enqueue(task, msg.prompt)) return json(ws, { t: 'notice', text: QUEUE_FULL })
         // Its run may have ended as this was sent, or its queue be waiting for its machine or budget.
@@ -2114,7 +2130,7 @@ clients.on('connection', ws => {
       if (loop) {
         const every = typeof loop.every === 'number' && loop.every > 0 ? Math.max(LOOP_MIN, loop.every) : undefined
         if (!fits(loop.prompt, 1e5) || !loop.prompt.trim()) return
-        if (peer !== undefined) task.relayed = true
+        if (peer !== undefined) relay(task, peer)
         task.loop = { prompt: loop.prompt, every, next: Date.now(), runs: 0, max: LOOP_RUNS, since: Date.now() }
       } else if (paused !== false) return endLoop(task, '', paused)
       // Resumed, it keeps to its times; a self-paced one stopped mid-run has none, so it goes now.

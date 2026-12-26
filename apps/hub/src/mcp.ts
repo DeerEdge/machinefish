@@ -140,7 +140,7 @@ const tools = {
     "The models each online machine can run now, to pick a worker's: what each is best for, what it takes in, how it's paid for there (subscription, api or local), how much of its subscription's plan limits are used (where the machine knows) or of its provider's monthly budget is left in USD (where it's paid by API key and has one), its price in USD per million input and output tokens (null: unknown or free) and the efforts it takes, then the models each local server has. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
   ),
   start_worker: tool(
-    'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, from the last commit on your branch (so commit what it needs first), on this machine and repo unless you name others; another machine asks the user first, and needs its own clone of the repo, which gets your branch. Machine "cloud" runs it in Codex cloud (OpenAI models) or Claude cloud (Claude models, though the scheduled task behind its trigger sets which one runs), at default effort: best for running a lot of development work and tests in parallel, not for browser or computer use, local files or accounts. It needs a GitHub origin, where your branch is pushed for it. Returns its id.',
+    'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, from the last commit on your branch (so commit what it needs first), on this machine and repo unless you name others; another machine needs its own clone of the repo, which gets your branch (a paired computer without Full trust asks the user first). Machine "cloud" runs it in Codex cloud (OpenAI models) or Claude cloud (Claude models, though the scheduled task behind its trigger sets which one runs), at default effort: best for running a lot of development work and tests in parallel, not for browser or computer use, local files or accounts. It needs a GitHub origin, where your branch is pushed for it. Returns its id.',
     {
       prompt: { ...str, description: 'Everything the worker needs to know; it sees nothing else.' },
       machine: { ...str, description: 'An id the machines tool lists, or "cloud". Unset: yours.' },
@@ -160,7 +160,7 @@ const tools = {
     },
   ),
   start_orchestrator: tool(
-    'Start an orchestrator on another machine (an idle one, say) for a separate project or a large part of this one; it runs its own workers and reports back like a worker. Asks the user first.',
+    'Start an orchestrator on another machine (an idle one, say) for a separate project or a large part of this one; it runs its own workers and reports back like a worker. A paired computer without Full trust asks the user first.',
     { prompt: str, machine: str, repo: str, ...model },
     ['prompt', 'machine'],
   ),
@@ -282,14 +282,14 @@ function recommend(hub: Pick<Hub, 'machines'>, caller: TaskState, list: Candidat
         (machine.peer ? 1 : 0) -
         (c.hasRepo ? 0 : 1)
       const why = [
-        own ? 'your machine' : 'asks the user first unless always allowed',
+        own && 'your machine',
         `${c.freeSlots} of ${c.slots} slots free`,
         c.hasRepo ? 'has your repository' : 'may not have your repository',
         plan
           ? `${plan.cli} plan ${used === undefined ? 'limits unknown' : `${used}% used`}${plan.sharedWith.length ? ` (shared with ${plan.sharedWith.join(', ')})` : ''}`
           : m && `${m.cli} on ${costBasis(m, machine)}`,
         busy && 'busy',
-        machine.peer && 'on a paired computer',
+        machine.peer && 'on a paired computer, which asks the user first unless fully trusted or always allowed',
       ]
       return [{ machine: c.id, score, reason: why.filter(Boolean).join(', ') }]
     })
@@ -321,20 +321,28 @@ export function root(hub: Pick<Hub, 'tasks'>, id: string): string {
   return parent ? root(hub, parent) : id
 }
 
+/** How many agents a machine has room for. */
+const slotsOf = (m: MachineState) => Math.min(8, Math.max(1, Math.floor(m.cores / 2)))
+
 /** Why `task` can't run now, started or resumed: too many agents running under its parent or chat, so a runaway tree
- * can't swamp the machines, or its provider's budget (unset, its model is its CLI's default). */
+ * can't swamp the machines (or, in the cloud, use up Claude's hourly starts), or its provider's budget (unset, its
+ * model is its CLI's default). */
 export function runRefused(
   hub: Pick<Hub, 'budget' | 'machines' | 'tasks'>,
   task: Pick<Task, 'machineId' | 'model' | 'cli' | 'parentId' | 'cloud'>,
 ) {
   const { parentId } = task
-  const running = [...hub.tasks.values()].filter(t => t.parentId && t.status === 'running')
-  if (
-    parentId &&
-    (running.filter(t => t.parentId === parentId).length >= 8 ||
-      running.filter(t => root(hub, t.id) === root(hub, parentId)).length >= 16)
-  )
-    return 'Too many agents running (at most 8 per orchestrator, 16 per chat); wait for your agents first.'
+  if (parentId) {
+    const inChat = [...hub.tasks.values()].filter(
+      t => t.parentId && t.status === 'running' && !t.cloud === !task.cloud && root(hub, t.id) === root(hub, parentId),
+    )
+    if (task.cloud && inChat.length >= 16)
+      return 'Too many cloud agents running (at most 16 per chat); wait for some first.'
+    const slots = [...hub.machines.values()].reduce((sum, m) => sum + (m.online ? slotsOf(m) : 0), 0)
+    const most = Math.max(16, slots)
+    if (!task.cloud && (inChat.length >= most || inChat.filter(t => t.parentId === parentId).length >= 8))
+      return `Too many agents running (at most 8 per orchestrator, ${most} per chat, besides cloud ones); wait for your agents first.`
+  }
   const machine = hub.machines.get(task.machineId)
   const m = findModel(task.model) ?? CATALOG.find(m => m.cli === (task.cli ?? 'claude'))
   if (task.cloud && machine && (!machine.cloud || (m?.cli === 'claude' && machine.cloud !== 'both')))
@@ -399,7 +407,7 @@ async function startChild(
     throw new Error(hub.askCloud(caller, cli))
   if (why) throw new Error(`${cloud ? 'The cloud' : machineId} can't run ${m?.id ?? 'your default model'}: ${why}.`)
   const refuse = () => {
-    const why = runRefused(hub, { machineId, model: m?.id, cli: m?.cli, parentId: caller.id })
+    const why = runRefused(hub, { machineId, model: m?.id, cli: m?.cli, parentId: caller.id, cloud })
     if (why) throw new Error(why)
   }
   refuse()
@@ -460,7 +468,7 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
     const machines = [...hub.machines.values()].map(m => {
       const agents = [...hub.tasks.values()].filter(t => t.machineId === m.id && t.status === 'running' && !t.cloud)
       const busyTerminals = (m.online ? (m.sessions ?? []) : []).filter(s => s.status === 'busy')
-      const slots = Math.min(8, Math.max(1, Math.floor(m.cores / 2)))
+      const slots = slotsOf(m)
       return {
         id: m.id,
         os: m.os,
@@ -505,7 +513,8 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
           : 'not tried yet: start a worker there to find out',
       claude: ready.claude || pool ? 'ready' : hub.askCloud(caller, 'claude'),
       models: CATALOG.filter(m => [...hub.machines.values()].some(o => o.online && !cloudless(m, o))).map(m => m.id),
-      limits: 'needs a GitHub origin. Claude returns commits only',
+      limits:
+        'needs a GitHub origin; at most 16 running per chat. Claude returns commits only, about 30 starts an hour',
       agents: [...hub.tasks.values()].filter(t => t.cloud && t.status === 'running').map(t => t.id),
     }
     return { recommended: recommend(hub, caller, machines), machines, cloud }

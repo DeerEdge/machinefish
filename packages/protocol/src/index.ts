@@ -323,9 +323,10 @@ export type Task = {
    * without trust (`true`, in a chat started before, is no computer's); its own view and agent get `true`, as do
    * agents that aren't a paired computer's, and other computers' nothing. */
   peer?: true | string
-  /** Whether a paired computer's view started or prompted it: its agents ask before acting on a third computer's
-   * machine, and its tools work over the DHT only while that computer is trusted. */
-  relayed?: true
+  /** The key of the paired computer whose view started or prompted it (`true`: unknown, or not told): unless that
+   * computer is fully trusted, its agents ask before acting on another machine, and it can't use Claude's cloud, clone
+   * or use its tools over the DHT. Only the hub and its own browsers are told the key. */
+  relayed?: true | string
   /** Messages sent while it ran, which the hub sends one by one as each run ends. */
   queue?: { id: string; prompt: string }[]
   loop?: Loop

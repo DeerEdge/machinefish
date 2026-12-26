@@ -16,7 +16,7 @@ const HELP = `mf: machinefish's agents from this terminal
   mf stop id                          stop a running agent
 
 Options: --model id, --effort level, --machine id, --repo path (default: this folder). --json prints JSON.
-Starting on another machine asks you in machinefish first.`
+Starting on a paired computer without Full trust asks you in machinefish first.`
 
 // Each command's tool and positional arguments; `ids` takes the rest.
 const COMMANDS: Record<string, [string, ...string[]]> = {
