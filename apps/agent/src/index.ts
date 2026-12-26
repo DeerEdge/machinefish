@@ -1555,6 +1555,34 @@ async function closeTask(
   return false
 }
 
+// What a build or install makes again; only where git ignores it, so nothing committed or worth committing goes.
+const REBUILT = new Set(
+  'node_modules dist build out target release coverage .next .nuxt .turbo .vite .cache __pycache__'.split(' '),
+)
+/** Measures, or (`clean`) removes, those folders in finished tasks' worktrees, one at a time to go easy on the disk. */
+async function cleanUp(id: number, tasks: string[], clean: boolean) {
+  for (const task of tasks) {
+    // Another computer's hub has no say over what's in this one's worktrees.
+    if (SHARED || !TASK_ID.test(task) || children.has(task) || preparing.has(task)) continue
+    const dir = path.join(WORKTREES, task)
+    if (!existsSync(path.join(dir, '.git'))) continue
+    try {
+      const args = ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']
+      const dirs = (await run('git', args, dir))
+        .split('\0')
+        .filter(f => f.endsWith('/') && REBUILT.has(path.basename(f)))
+        .map(f => path.join(dir, f))
+      if (clean) for (const d of dirs) await rm(d, { recursive: true, force: true })
+      const sizes = clean || !dirs.length ? '' : await run('du', ['-sk', ...dirs])
+      const size = sizes.split('\n').reduce((sum, l) => sum + (Number.parseInt(l, 10) || 0) * 1024, 0)
+      send({ t: 'worktrees', id, task, size })
+    } catch (e) {
+      send({ t: 'worktrees', id, task, error: errorText(e) })
+    }
+  }
+  send({ t: 'worktrees', id })
+}
+
 // Repositories that kept a closed task's branch, so it's still listed once no worktree leads to it.
 const REPOS = path.join(path.dirname(TERMINALS), 'repos.json')
 const keptIn = new Set<string>()
@@ -1584,6 +1612,13 @@ async function identity(cwd: string) {
   if (!roots.get(cwd)) roots.set(cwd, await run('git', ['rev-list', '--max-parents=0', 'HEAD'], cwd).catch(() => ''))
   return { origin: origin || undefined, root: roots.get(cwd)?.split('\n')[0] || undefined }
 }
+/** The .git folder of the repository `dir` is in. A worktree's own .git file names it, which saves a git process for
+ * each of what may be hundreds. */
+const gitDirOf = async (dir: string) =>
+  /^gitdir: (.*)\/worktrees\/[^/]+$/m.exec(await readFile(path.join(dir, '.git'), 'utf8').catch(() => ''))?.[1] ??
+  run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], dir).catch(() => '')
+// How far each branch is ahead, by the commits compared, which never changes.
+let aheads = new Map<string, number>()
 /** The task branches in the repositories of the open worktrees, of closed tasks' kept branches, the default folders
  * and those the user added, with how far each is ahead of what its repository has checked out. */
 async function readBranches() {
@@ -1594,26 +1629,27 @@ async function readBranches() {
     settings.folders?.[info.id] ?? DEFAULT_FOLDER,
     ...(settings.added?.[info.id] ?? []),
   ]
-  const gitDirs = await Promise.all(
-    dirs.map(d =>
-      run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], expandHome(d)).catch(() => ''),
-    ),
-  )
+  const gitDirs = await Promise.all(dirs.map(d => gitDirOf(expandHome(d))))
+  const counted = new Map<string, number>()
   const branches: Branch[] = []
   const repos: Repo[] = []
-  for (const gitDir of new Set(gitDirs.filter(d => path.basename(d) === '.git'))) {
+  for (const gitDir of new Set(gitDirs.filter(d => path.basename(d) === '.git' && existsSync(d)))) {
     const cwd = path.dirname(gitDir)
     const pool = await run('git', ['config', 'machinefish.claudeenv'], cwd).catch(() => '')
     repos.push({ path: shown(cwd), ...(await identity(cwd)), pool: !!pool || undefined })
     const base = await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], cwd).catch(() => 'HEAD')
+    const head = await run('git', ['rev-parse', '-q', '--verify', 'HEAD'], cwd).catch(() => '')
     // A repository git can't read (a broken .git) has none to list, and mustn't hide the others'.
     const refs = await run(
       'git',
-      ['for-each-ref', '--format=%(refname:lstrip=3)', 'refs/heads/machinefish/'],
+      ['for-each-ref', '--format=%(refname:lstrip=3) %(objectname)', 'refs/heads/machinefish/'],
       cwd,
     ).catch(() => '')
-    for (const id of refs.split('\n').filter(id => TASK_ID.test(id))) {
-      const ahead = Number(await run('git', ['rev-list', '--count', `HEAD..machinefish/${id}`], cwd))
+    for (const [id, sha] of refs.split('\n').map(r => r.split(' '))) {
+      if (!TASK_ID.test(id)) continue
+      const range = `${head}..${sha}`
+      const ahead = aheads.get(range) ?? Number(await run('git', ['rev-list', '--count', range], cwd))
+      counted.set(range, ahead)
       const dir = path.join(WORKTREES, id)
       const worktree = existsSync(dir)
       const changes =
@@ -1621,13 +1657,27 @@ async function readBranches() {
       branches.push({ id, repo: shown(cwd), base, ahead, worktree, changes })
     }
   }
+  aheads = counted
   return { branches, repos }
 }
-const reportBranches = () =>
-  readBranches().then(
-    ({ branches, repos }) => send({ t: 'branches', branches, repos }),
-    e => console.error('branches:', errorText(e)),
-  )
+let reporting: Promise<void> | undefined
+let stale = false
+/** Reads take seconds with many worktrees, so changes that come during one share a single read after it. */
+function reportBranches(): Promise<void> {
+  if (reporting) stale = true
+  reporting ??= readBranches()
+    .then(
+      ({ branches, repos }) => void send({ t: 'branches', branches, repos }),
+      e => console.error('branches:', errorText(e)),
+    )
+    .then(() => {
+      reporting = undefined
+      if (!stale) return
+      stale = false
+      return reportBranches()
+    })
+  return reporting
+}
 
 // A commit, by its SHA-1 or SHA-256 name.
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/
@@ -2429,6 +2479,7 @@ function connect(attempt = 0) {
         found => send({ t: 'sessions.list', id: msg.id, sessions: found.map(s => ({ ...s, cwd: shown(s.cwd) })) }),
         () => send({ t: 'sessions.list', id: msg.id, sessions: [] }),
       )
+    else if (msg.t === 'worktrees') cleanUp(msg.id, msg.tasks, msg.clean)
     else if (msg.t === 'repo.clone') {
       const { id } = msg
       cloneRepo(msg.url, msg.parent, progress => send({ t: 'repo.clone', id, progress })).then(

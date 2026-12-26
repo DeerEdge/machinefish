@@ -5,8 +5,10 @@ import {
   DEFAULT_FOLDER,
   type MachineState,
   type Settings as SettingsType,
+  type TaskState,
 } from '@machinefish/protocol'
 import { Fragment, useEffect, useState } from 'react'
+import { CleanUp } from './CleanUp'
 import { CloudSetup } from './CloudSetup'
 import s from './Dialog.module.css'
 import { hub } from './hub'
@@ -92,14 +94,16 @@ function KeepAwake() {
 
 /** Retention: how long finished chats are kept, here and (opted in) in Claude Code on every machine; whether restored
  * terminals resume their Claude sessions; notifications; how much of a chat loads at a time; and the folder the start
- * form begins with and what chats may do on each machine. Then the cloud's setup. */
+ * form begins with and what chats may do on each machine. Then cleaning up worktrees, and the cloud's setup. */
 export function Settings({
   settings,
   machines,
+  tasks,
   onRun,
 }: {
   settings: SettingsType
   machines: MachineState[]
+  tasks: TaskState[]
   onRun: Run
 }) {
   // Only the desktop app knows its version; a browser on the hub has none to show.
@@ -239,6 +243,7 @@ export function Settings({
           </button>
         </footer>
       </form>
+      <CleanUp machines={machines} tasks={tasks} />
       <CloudSetup machines={machines} onRun={onRun} />
     </section>
   )

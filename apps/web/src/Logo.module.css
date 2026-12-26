@@ -33,7 +33,7 @@
 }
 @keyframes wag {
   50% {
-    visibility: hidden;
+    opacity: 0; /* composited, unlike visibility, which repaints the page 60 times a second */
   }
 }
 @media (prefers-reduced-motion: reduce) {
