@@ -33,7 +33,8 @@ branch, on this machine or another one, on any model the models tool lists for i
 Codex, local or hosted open models): pick by what each is best for and what it costs. Use wait, read and send to \
 follow up. Check machines first: other chats share them, so place work where there's room; its recommended list \
 weighs free slots, whether a machine has your repository and plan limits (shared by machines on one subscription), \
-but the choice is yours. When the user asks for subagents, workers, agents or work in parallel, that means start_worker (and \
+but the choice is yours. Machine "cloud" runs a worker on an OpenAI model in Codex cloud, taking no machine's slot: use it \
+for development work in parallel, never for browser or computer use or what needs local files or accounts. When the user asks for subagents, workers, agents or work in parallel, that means start_worker (and \
 start_verifier for checks): they run as separate agents the user sees and can open, and they are the only agents you \
 can start${cli === 'claude' ? ' besides your web-fetch agent, which reads web pages' : ''}. Workers commit to their \
 branches, so you can merge them (git merge machinefish/<id>) into yours. Do small things yourself and review what \
@@ -539,6 +540,20 @@ export function codexArgs(
 finish. Your sandbox can't write the repository's .git, so never run git add, git commit or any other command that \
 changes it, even if the task asks you to commit; git status, diff and log work.`
   return ['exec', ...(session ? ['resume', ...args, session, prompt] : [...args, `${role}\n\n${prompt}`])]
+}
+
+/** `codex exec` for a run in Codex cloud environment `env`, new or resumed. It refuses local config (effort, speed,
+ * sandbox, MCP servers), and a resumed one keeps its model and environment; only what it pushes comes back. */
+export function cloudArgs(task: Task, prompt: string, env: string, session?: string) {
+  const branch = `machinefish/${task.id}`
+  if (session) return ['exec', 'resume', '--cloud', '--json', '--', session, prompt]
+  const m = findModel(task.model)
+  const model = m ? ['--model', m.slug ?? m.id] : []
+  const role = `You work for machinefish in a cloud clone of the user's repository. First fetch the branch ${branch} \
+from origin and check it out. Work only on it, commit your changes with clear messages and push them to ${branch} on \
+origin, never to another branch: only what you push there reaches the user. Do so after every follow-up too. End with \
+a short summary of what you did and anything left undone, such as a push that failed.`
+  return ['exec', '--cloud', '--json', ...model, '--env', env, '--', `${role}\n\n${prompt}`]
 }
 
 type CodexItem = {

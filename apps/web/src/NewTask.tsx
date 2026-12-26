@@ -1,6 +1,7 @@
 import {
   CATALOG,
   CHATS_FOLDER,
+  cloudless,
   DEFAULT_FOLDER,
   type Folder,
   findModel,
@@ -119,11 +120,15 @@ function TaskForm({
   const [picked, setPicked] = useState(start?.machine)
   const machine = online.find(m => m.id === picked)?.id ?? online[0]?.id ?? ''
   const state = online.find(m => m.id === machine)
+  // Its runs go to the cloud, started from the folder on that machine.
+  const [cloud, setCloud] = useState(false)
+  const place = cloud ? 'the cloud' : machine
+  const refusal = cloud ? cloudless : unavailable
   // Unset, Claude Code's default, which needs Claude Code there too.
   const model = findModel(choice.model) ?? CATALOG[0]
-  const off = state && unavailable(model, state)
+  const off = state && refusal(model, state)
   const rivalModel = findModel(rival?.model)
-  const rivalOff = rivalModel && state && unavailable(rivalModel, state)
+  const rivalOff = rivalModel && state && refusal(rivalModel, state)
   const labelOf = (id?: string) => findModel(id)?.label ?? 'Default model'
   const recent = recentFolders(tasks, machine)
   // Until one is typed or picked: the machine's default folder, so a task can start with just a prompt.
@@ -191,6 +196,7 @@ function TaskForm({
         repo: checked?.root ?? checked?.path ?? repo,
         prompt: String(form.get('prompt')),
         ...pick,
+        cloud,
         title: rival && labelOf(pick.model),
       })
     onStart(rival ? 2 : 1)
@@ -202,8 +208,10 @@ function TaskForm({
         Machine
         <select
           required
-          value={machine}
+          value={cloud ? 'cloud' : machine}
           onChange={e => {
+            setCloud(e.target.value === 'cloud')
+            if (e.target.value === 'cloud') return
             setPicked(e.target.value)
             setTyped(undefined)
             closeBrowser()
@@ -212,6 +220,7 @@ function TaskForm({
           {online.map(m => (
             <option key={m.id}>{m.id}</option>
           ))}
+          {machine && <option value="cloud">Cloud, from {machine}</option>}
         </select>
       </label>
       <div className={f.field}>
@@ -268,14 +277,17 @@ function TaskForm({
           }}
         />
       </label>
+      {cloud && (
+        <p className={f.note}>Cloud chats run at the model&apos;s default effort and speed, and keep their model</p>
+      )}
       {off && (
         <p className={f.problem}>
-          {labelOf(choice.model)} can&apos;t run on {machine}: {off}
+          {labelOf(choice.model)} can&apos;t run on {place}: {off}
         </p>
       )}
       {rivalOff && (
         <p className={f.problem}>
-          {rivalModel.label} can&apos;t run on {machine}: {rivalOff}
+          {rivalModel.label} can&apos;t run on {place}: {rivalOff}
         </p>
       )}
       {same && <p className={f.problem}>Pick a different model to compare with</p>}

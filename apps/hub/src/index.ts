@@ -20,6 +20,7 @@ import {
   type Config,
   cloneParent,
   cloneTarget,
+  cloudless,
   costBasis,
   DEFAULT_FOLDER,
   type DirectoryEntry,
@@ -1643,8 +1644,14 @@ clients.on('connection', ws => {
       const pick = picked(msg.model, msg.effort, undefined, msg.fast)
       const over = runRefused(hub, { machineId, model: pick.model, parentId })
       if (over) return json(ws, { t: 'notice', text: over })
+      const cloud = msg.cloud === true || undefined
+      const host = cloud && machines.get(machineId)
+      const why = host && cloudless(findModel(pick.model), host)
+      if (why) return json(ws, { t: 'notice', text: `Can't run in the cloud: ${why}` })
       // A trusted computer's chats are the user here's own: they run at the machine's access, with its tools.
       const sandboxed = peer && !trusted(peer) ? peer : undefined
+      // The cloud is on the user's account and gets their code, past that sandbox.
+      if (cloud && sandboxed) return json(ws, { t: 'notice', text: 'Only a trusted computer can start cloud chats.' })
       const start = (sent: Partial<StartFields> = {}) => {
         const task = startTask({
           machineId,
@@ -1654,6 +1661,7 @@ clients.on('connection', ws => {
           title,
           ref,
           ...pick,
+          ...(cloud && { cloud, effort: undefined, fast: false }),
           peer: sandboxed,
           relayed: peer === undefined ? undefined : true,
           ...sent,
@@ -1738,6 +1746,7 @@ clients.on('connection', ws => {
     else if (msg.t === 'task.model') {
       const task = tasks.get(msg.id)
       if (!task) return
+      if (task.cloud) return json(ws, { t: 'notice', text: 'A cloud chat keeps the model it started with.' })
       // Its session is its CLI's, so the next run stays on it.
       Object.assign(task, picked(msg.model, msg.effort, task.cli ?? 'claude', msg.fast))
       taskChanged(task)

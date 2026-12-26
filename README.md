@@ -11,6 +11,8 @@ An IDE for running AI coding agents across your machines.
 
 - Organize chats, workers, verifiers and terminals by machine and folder.
 - Run agents with Claude, Codex or local models, and follow their work from an orchestrator chat.
+- Send development work to Codex cloud from a repository on GitHub, once its environment is set there with
+  `git config machinefish.codexenv <environment id>`.
 - Pair computers over an encrypted peer-to-peer connection, with read, read and share, or full trust access.
 - Manage plugins, skills, usage and accounts across your setup.
 
