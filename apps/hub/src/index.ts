@@ -503,8 +503,9 @@ function wakeParent(agent: Task) {
   const parent = tasks.get(agent.parentId ?? '')
   const agents = [...tasks.values()].filter(t => t.parentId === agent.parentId && !settled(t))
   if (!parent || parent.closed || parent.status === 'running' || !agents.some(t => t.unread)) return
-  // One still looping has more to do; one whose loop is paused waits for the user, not to be waited for.
-  if (agents.some(t => t.status === 'running' || (t.loop && !t.loop.paused))) return
+  // One still looping has more to do; one whose loop is paused waits for the user, not to be waited for. A
+  // sub-orchestrator isn't done while its own agents are: their end wakes it first.
+  if (agents.flatMap(family).some(t => t.status === 'running' || (t.loop && !t.loop.paused))) return
   const chat = root(hub, parent.id)
   const recent = (wakes.get(chat) ?? []).filter(at => at > Date.now() - 3_600_000)
   const why = recent.length >= 10 ? 'they woke this chat 10 times in an hour' : runRefused(hub, parent)
