@@ -449,6 +449,17 @@ export function CloudSetup({ machines, added }: { machines: MachineState[]; adde
   const id = machine?.id
   const repo = machine?.repos?.find(r => r.origin)?.path ?? added?.[id]?.[0]
   const [active, setActive] = useState<Provider>()
+  // A setup stays on the machine it started on, and ends if that one goes offline.
+  const current = useRef(id)
+  current.current = id
+  const start = useCallback((provider?: Provider) => {
+    if (provider) setPicked(current.current)
+    setActive(provider)
+  }, [])
+  const gone = !!active && !own.some(m => m.id === picked)
+  useEffect(() => {
+    if (gone) setActive(undefined)
+  }, [gone])
   const section = useRef<HTMLElement>(null)
   // Linked to as #cloud, or #cloud-<provider> to start its setup; the hash goes, so the next click is a change too.
   useEffect(() => {
@@ -457,12 +468,12 @@ export function CloudSetup({ machines, added }: { machines: MachineState[]; adde
       if (!link) return
       history.replaceState(null, '', location.pathname + location.search)
       section.current?.scrollIntoView()
-      if (provider) setActive(provider as Provider)
+      if (provider) start(provider as Provider)
     }
     go()
     window.addEventListener('hashchange', go)
     return () => window.removeEventListener('hashchange', go)
-  }, [])
+  }, [start])
   const [github, setGithub] = useState<GithubCheck>()
   useEffect(() => {
     setGithub(undefined)
@@ -498,8 +509,9 @@ export function CloudSetup({ machines, added }: { machines: MachineState[]; adde
         (Object.keys(CLIS) as Provider[]).map(provider => (
           <Card
             key={`${provider} ${id}`}
-            {...{ provider, machine, repo, cloud, github, check, active }}
-            onActive={setActive}
+            {...{ provider, machine, repo, cloud, github, check }}
+            active={gone ? undefined : active}
+            onActive={start}
           />
         ))
       ) : (
