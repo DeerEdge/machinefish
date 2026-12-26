@@ -224,10 +224,11 @@ export type GithubCheck = { gh: 'in' | 'out' | 'missing'; push: boolean }
 export type CloudStep = 'gh' | 'claude' | 'codex' | 'verify'
 /** How that goes; with neither value it's done. */
 export type StepProgress = { progress?: string; error?: string }
-/** The URL and token of a Claude scheduled task's API trigger, where `text` has them. */
+/** The URL and token of a Claude scheduled task's API trigger, where `text` has them; an example's placeholder token or
+ * a shortened one is too short to count. */
 export const triggerIn = (text: string) => ({
   url: /https:\/\/api\.anthropic\.com\/v1\/claude_code\/routines\/trig_\w+\/fire/.exec(text)?.[0],
-  token: /sk-ant-oat[\w-]+/.exec(text)?.[0],
+  token: /sk-ant-oat[\w-]{20,}/.exec(text)?.[0],
 })
 
 /** Interactive CLI terminals. A restored block only attaches to its existing pty. */
