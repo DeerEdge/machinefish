@@ -251,6 +251,27 @@
   height: var(--icon-sm);
 }
 
+.cloud {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: var(--card-width);
+  margin: var(--space-4) 0 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  font-size: var(--text-sm);
+}
+
+.cloud span {
+  flex: 1;
+}
+
+.cloud button {
+  background: var(--text);
+  color: var(--raised);
+}
+
 /* Edit and Fork, under the user's message as it's pointed at. */
 .actions {
   display: flex;

@@ -449,6 +449,20 @@ export function CloudSetup({ machines, added }: { machines: MachineState[]; adde
   const id = machine?.id
   const repo = machine?.repos?.find(r => r.origin)?.path ?? added?.[id]?.[0]
   const [active, setActive] = useState<Provider>()
+  const section = useRef<HTMLElement>(null)
+  // Linked to as #cloud, or #cloud-<provider> to start its setup; the hash goes, so the next click is a change too.
+  useEffect(() => {
+    const go = () => {
+      const [link, provider] = /^#cloud(?:-(claude|codex))?$/.exec(location.hash) ?? []
+      if (!link) return
+      history.replaceState(null, '', location.pathname + location.search)
+      section.current?.scrollIntoView()
+      if (provider) setActive(provider as Provider)
+    }
+    go()
+    window.addEventListener('hashchange', go)
+    return () => window.removeEventListener('hashchange', go)
+  }, [])
   const [github, setGithub] = useState<GithubCheck>()
   useEffect(() => {
     setGithub(undefined)
@@ -464,7 +478,7 @@ export function CloudSetup({ machines, added }: { machines: MachineState[]; adde
   const check = useCallback(() => id && hub.send({ t: 'cloud.check', machineId: id }), [id])
 
   return (
-    <section id="cloud" className={s.form}>
+    <section ref={section} className={s.form}>
       <div className={c.heading}>
         <h2>Cloud</h2>
         {own.length > 1 && (

@@ -14,6 +14,7 @@ import {
   CHAT_ACCESS,
   CHAT_HISTORY,
   CHATS_FOLDER,
+  CLOUDS,
   type Cli,
   type ClientMessage,
   type ClientRequest,
@@ -404,6 +405,7 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
   }
   task.status = ok ? 'done' : 'failed'
   if (task.cloud) tellCloud()
+  if (task.cloud && !ok && task.cli === 'codex' && cloudStatus().codex === false) askCloud(task, 'codex')
   const stopped = stopping.delete(task.id)
   const { loop } = task
   // A self-paced loop's run that asked for no other was its last; a failed run gets one more go, in a minute.
@@ -531,8 +533,9 @@ const addPrompt = (
 // The images the hub keeps from prompts, by names of its own making, so a chat can ask for nothing else.
 const KEPT_IMAGE = /^[\w-]+\.(png|jpe?g|gif|webp)$/
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i
-/** A prompt with the last answer of each chat it names as `@chat:<id>` added, which its run has no other way to read. */
-function withChats(prompt: string) {
+/** A prompt with the last answer of each chat it names as `@chat:<id>` added, which its run has no other way to read,
+ * and any `news`; a slash command takes none. */
+function withChats(prompt: string, news: string[] = []) {
   const named = new Set(Array.from(prompt.matchAll(/@chat:([0-9a-f]{8})\b/g), m => m[1]))
   const answers = [...named].flatMap(id => {
     const t = tasks.get(id)
@@ -540,6 +543,7 @@ function withChats(prompt: string) {
       ? [`Chat ${id} (${(t.title ?? t.prompt).split('\n')[0].slice(0, 100)}) last said:\n${output(t).slice(-20_000)}`]
       : []
   })
+  if (!prompt.trimStart().startsWith('/')) answers.push(...news)
   return answers.length ? `${prompt}\n\n${answers.join('\n\n')}` : prompt
 }
 // These reach the CLI's command line, so only known values pass; anything else means the default.
@@ -568,21 +572,23 @@ const dropTerminals = (machineId: string) => {
 }
 
 const trigger = await openTrigger(DATA)
-/** Whether Claude's trigger may start this chat's runs: never for one a paired computer runs, started or prompted, even
- * a trusted one, nor for the agents of such a chat. By who owns the machine's name, which outlasts its connection. */
-function mayFire(task: Task): boolean {
+/** Whether a chat is the user's own: not one a paired computer runs, started or prompted, even a trusted one, nor an
+ * agent of such a chat. By who owns the machine's name, which outlasts its connection. */
+function usersOwn(task: Task): boolean {
   const { parentId = '' } = task
   const parent = tasks.get(parentId)
   // A chat since forgotten may have been one; a terminal, whose id is longer, is always the user's own.
-  const above = parent ? mayFire(parent) : !/^[0-9a-f]{8}$/.test(parentId)
-  return trigger.isSet() && !task.peer && !task.relayed && !named(task.machineId) && above
+  const above = parent ? usersOwn(parent) : !/^[0-9a-f]{8}$/.test(parentId)
+  return !task.peer && !task.relayed && !named(task.machineId) && above
 }
+/** Whether Claude's trigger may start this chat's runs. */
+const mayFire = (task: Task) => trigger.isSet() && usersOwn(task)
 // How setting Codex's cloud up went when last tried, as the chat event a run would have left.
 const VERIFIED = path.join(DATA, 'codex-cloud.json')
 let verified: TaskEvent | undefined = await readFile(VERIFIED, 'utf8')
   .then(JSON.parse)
   .catch(() => undefined)
-/** Each provider's cloud as a chat (or without one, the user here) would find it. */
+/** Each provider's cloud as a chat would find it, sign-ins included; without one, only what the hub itself knows. */
 function cloudStatus(caller?: Task): Cloud {
   // No CLI tells whether Codex has GitHub connected, but its runs do.
   const last = [...tasks.values()]
@@ -591,14 +597,45 @@ function cloudStatus(caller?: Task): Cloud {
     .concat(verified ?? [])
     .toSorted((a, b) => (a.at ?? 0) - (b.at ?? 0))
     .at(-1)
+  const codex = last && last.type === 'assistant'
+  if (!caller) return { claude: trigger.isSet(), codex }
+  const runs = (m?: (typeof CATALOG)[number]) => [...machines.values()].some(on => on.online && !cloudless(m, on))
   return {
-    claude: caller ? mayFire(caller) : trigger.isSet(),
-    codex: last && last.type === 'assistant',
+    claude: mayFire(caller) && runs(),
+    codex: runs(CATALOG.find(m => m.provider === 'openai')) && codex,
   }
+}
+/** The card or note a chat last got about a provider's cloud. */
+const cloudEvent = (task: TaskState, cli: Cli) => task.events.findLast(e => e.type === 'cloud' && e.cli === cli)
+/** Shows the user's chat a card that sets a provider's cloud up, once until it's ready; what to tell its agent. */
+function askCloud(caller: Task, cli: Cli) {
+  if (!usersOwn(caller))
+    return `${CLOUDS[cli]} isn't available to this chat, which a paired computer runs, started or prompted.`
+  // The user reads the topmost chat, not a sub-orchestrator's; a terminal has nowhere to show a card.
+  const chat = tasks.get(root(hub, caller.id))
+  if (!chat) return `${CLOUDS[cli]} isn't set up. Ask the user to press Set up in Settings › Cloud.`
+  const last = cloudEvent(chat, cli)
+  if (!last || last.ready) addEvent(chat, { type: 'cloud', cli, uuid: crypto.randomUUID() })
+  return `${CLOUDS[cli]} isn't set up. Ask the user to press Set up cloud (shown in the chat).`
+}
+/** Tells the chats that got a card once that cloud is ready. */
+function tellReady() {
+  for (const task of tasks.values())
+    for (const cli of ['claude', 'codex'] as const) {
+      const last = cloudEvent(task, cli)
+      if (last && !last.ready && cloudStatus(task)[cli])
+        addEvent(task, { type: 'cloud', cli, ready: true, uuid: crypto.randomUUID() })
+    }
+}
+/** The clouds made ready since a chat's last message, for its next one to say, as its agent sees no notes. */
+function readied(task: TaskState) {
+  const since = task.events.slice(task.events.findLastIndex(e => e.type === 'prompt') + 1)
+  return since.flatMap(e => (e.type === 'cloud' && e.ready ? [`(${CLOUDS[e.cli as Cli]} is ready now.)`] : []))
 }
 
 const tellCloud = () => {
   for (const ws of clients.clients) if (!via.has(ws)) json(ws, { t: 'cloud', ...cloudStatus() })
+  tellReady()
 }
 
 /** Starts an agent run: an orchestrator, or a worker or verifier when it has a parent. */
@@ -648,11 +685,12 @@ function sendPrompt(task: TaskState, prompt: string, images: Image[] = [], key?:
       for (const [i, { file }] of kept.entries())
         if (file) await writeFile(path.join(dir, file), Buffer.from(images[i].data, 'base64'))
     })
+  const news = readied(task)
   addPrompt(task, prompt, kept.length ? kept : undefined, key, label)
   json(agent, {
     t: 'task.send',
     task: taskFor(taskOnly(task), via.get(agent)),
-    prompt: withChats(prompt),
+    prompt: withChats(prompt, news),
     images,
     token: tokenFor(task),
     trigger: task.cloud && mayFire(task),
@@ -681,7 +719,7 @@ function steer(task: TaskState, prompt: string) {
   if (agent?.readyState !== WebSocket.OPEN || !ready) return false
   const key = crypto.randomUUID().slice(0, 8)
   steering.set(key, { key, id: task.id, prompt })
-  json(agent, { t: 'task.steer', key, id: task.id, prompt: withChats(prompt), text: prompt })
+  json(agent, { t: 'task.steer', key, id: task.id, prompt: withChats(prompt, readied(task)), text: prompt })
   return true
 }
 
@@ -1225,6 +1263,7 @@ const hub: Hub = {
   machines,
   tasks,
   cloud: cloudStatus,
+  askCloud,
   start: startTask,
   send: sendPrompt,
   stop: stopTask,
@@ -1611,6 +1650,7 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       if (machine) machine.usage = msg.usage
     } else if (msg.t === 'accounts') {
       if (machine) Object.assign(machine, { accounts: msg.accounts, runtimes: msg.runtimes })
+      tellReady()
     } else if (msg.t === 'mcp') {
       if (machine && Array.isArray(msg.mcp)) machine.mcp = msg.mcp
       if (machine && msg.error) broadcast({ t: 'notice', text: `${machine.id}: ${msg.error}` })

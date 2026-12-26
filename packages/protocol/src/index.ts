@@ -203,7 +203,9 @@ export const CODEX_GITHUB =
   "Codex cloud can't reach this repository: connect GitHub in Codex (Settings › Cloud) and try again."
 /** What a chat or orchestrator is told when its Claude cloud run has nothing to start it. */
 export const CLAUDE_TRIGGER =
-  "Claude cloud's trigger is missing: the user can create it in Settings › Cloud. Chats a paired computer started or prompted can't use it."
+  "Claude cloud isn't set up: the user can press Set up in Settings › Cloud. Chats a paired computer started or prompted can't use it."
+/** The clouds' names. */
+export const CLOUDS: Record<Cli, string> = { claude: 'Claude cloud', codex: 'Codex cloud' }
 /** Whether each provider's cloud can take work. `claude`: its trigger is set; `codex`: whether its last run reached
  * the repository, unset before one. */
 export type Cloud = { claude: boolean; codex?: boolean }
@@ -340,7 +342,8 @@ export type Spend = {
  * (`images`: each attached file's `name`, and the `file` the hub keeps it in if it's an image; `label`: what to call
  * one the hub sent by itself, a loop's run or its agents' reports), or the
  * agent's `{ type: 'partial', text, thinking }`: the reply being written, which browsers get but the hub keeps only
- * when its run ends first, as an `assistant` event marked `interrupted: true`. */
+ * when its run ends first, as an `assistant` event marked `interrupted: true`, or the hub's `{ type: 'cloud', cli }`
+ * where a chat needs that provider's cloud set up, and the same with `ready: true` once it is. */
 export type TaskEvent = {
   type: string
   /** When the hub received it, in ms since the epoch; absent from events recorded before hubs stamped them. */

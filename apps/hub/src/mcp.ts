@@ -1,7 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   CATALOG,
-  CLAUDE_TRIGGER,
   type Cli,
   type Cloud,
   cloudless,
@@ -27,6 +26,8 @@ export type Hub = {
   tasks: Map<string, TaskState>
   /** Whether each provider's cloud can take work from `caller`. */
   cloud: (caller: Task) => Cloud
+  /** Offers the user to set up a provider's cloud in the caller's chat; returns what to tell the caller. */
+  askCloud: (caller: Task, cli: Cli) => string
   start: (fields: StartFields) => Task | undefined
   send: (task: TaskState, prompt: string) => boolean
   stop: (task: TaskState) => void
@@ -340,6 +341,9 @@ function reviewer(author: Cli, machine?: MachineState) {
   )[0]?.id
 }
 
+const repoAt = (m: MachineState, repo: string) =>
+  m.repos?.find(r => folderKey(r.path, m.home) === folderKey(repo, m.home))
+
 /** Starts an agent under `caller`, on its machine and repo unless `args` names others, which needs a handshake. */
 async function startChild(
   hub: Hub,
@@ -367,9 +371,10 @@ async function startChild(
   const machineId = cloud ? (host?.id ?? caller.machineId) : String(args.machine ?? caller.machineId)
   const target = hub.machines.get(machineId)
   const why = target && (cloud ? cloudless(m, target) : m && unavailable(m, target))
-  const fix = cloud && /sign/.test(why ?? '') ? ' The user can do that in Settings › Cloud.' : ''
-  if (why)
-    throw new Error(`${cloud ? 'The cloud' : machineId} can't run ${m?.id ?? 'your default model'}: ${why}.${fix}`)
+  const cli = m?.cli ?? 'claude'
+  if (cloud && (why ? /sign|install/.test(why) : cli === 'codex' && hub.cloud(caller).codex === false))
+    throw new Error(hub.askCloud(caller, cli))
+  if (why) throw new Error(`${cloud ? 'The cloud' : machineId} can't run ${m?.id ?? 'your default model'}: ${why}.`)
   const refuse = () => {
     const why = runRefused(hub, { machineId, model: m?.id, cli: m?.cli, parentId: caller.id })
     if (why) throw new Error(why)
@@ -387,8 +392,9 @@ async function startChild(
       : await hub.carry(caller.machineId, caller.repo, fields.ref ?? branch ?? 'HEAD', machineId, at)
   const repo = code?.repo ?? String(args.repo ?? caller.repo)
   // Of a repository the machine hasn't told of, only its agent knows whether it has a pool, and says so in the chat.
-  const known = target?.repos?.find(r => folderKey(r.path, target.home) === folderKey(repo, target.home))
-  if (cloud && m?.cli !== 'codex' && known && !known.pool && !hub.cloud(caller).claude) throw new Error(CLAUDE_TRIGGER)
+  const known = target && repoAt(target, repo)
+  if (cloud && cli === 'claude' && known && !known.pool && !hub.cloud(caller).claude)
+    throw new Error(hub.askCloud(caller, cli))
   const from = code && `${caller.repo}${code.name ? ` (${code.name})` : ''}`
   const sends = code && `, sending it ${Math.ceil((await code.size()) / 1024)} KB of code from ${from}`
   const what = `${fields.role === 'orchestrator' ? 'an' : 'a'} ${cloud ? 'cloud ' : ''}${fields.role} in ${repo}${sends ?? ''}`
@@ -464,16 +470,18 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
       }
     })
     const ready = hub.cloud(caller)
+    const here = hub.machines.get(caller.machineId)
+    const pool = here && repoAt(here, caller.repo)?.pool
     const cloud = {
       id: 'cloud',
       goodFor: 'development work and tests, many in parallel',
       notFor: 'browser or computer use, posting, local files or accounts',
       codex: ready.codex
         ? 'ready'
-        : `${ready.codex === false ? 'not ready' : 'unknown until a first run'}: needs GitHub connected in Codex (Settings › Cloud)`,
-      claude: ready.claude
-        ? 'ready'
-        : "not ready: needs a trigger in Settings › Cloud (a paired computer's chats can't use it) or a self-hosted pool in git config machinefish.claudeenv",
+        : ready.codex === false
+          ? hub.askCloud(caller, 'codex')
+          : 'not tried yet: start a worker there to find out',
+      claude: ready.claude || pool ? 'ready' : hub.askCloud(caller, 'claude'),
       models: CATALOG.filter(m => [...hub.machines.values()].some(o => o.online && !cloudless(m, o))).map(m => m.id),
       limits: 'needs a GitHub origin. Claude returns commits only',
       agents: [...hub.tasks.values()].filter(t => t.cloud && t.status === 'running').map(t => t.id),

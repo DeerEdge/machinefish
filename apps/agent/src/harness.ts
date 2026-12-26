@@ -36,7 +36,10 @@ follow up. Check machines first: other chats share them, so place work where the
 weighs free slots, whether a machine has your repository and plan limits (shared by machines on one subscription), \
 but the choice is yours. Machine "cloud" runs a worker in its provider's cloud, taking no machine's slot: \
 where the machines tool says a provider's is ready, prefer it for development work in parallel, and keep browser and \
-computer use, posting, and what needs local files or accounts on machines. When the user asks for subagents, workers, agents or work in parallel, that means start_worker (and \
+computer use, posting, and what needs local files or accounts on machines. When a tool says a provider's cloud isn't \
+set up, the user already has a Set up cloud button for it in this chat: say in one sentence that it isn't set up and \
+point to the button. Never walk them through setup steps or ask for ids, URLs or tokens, and carry on with the work \
+on machines meanwhile; a later message tells you once it's ready. When the user asks for subagents, workers, agents or work in parallel, that means start_worker (and \
 start_verifier for checks): they run as separate agents the user sees and can open, and they are the only agents you \
 can start${cli === 'claude' ? ' besides your web-fetch agent, which reads web pages' : ''}. Workers commit to their \
 branches, so you can merge them (git merge machinefish/<id>) into yours. Do small things yourself and review what \
