@@ -1,5 +1,6 @@
 import {
   CHATS_FOLDER,
+  type Cli,
   folderKey,
   type MachineState,
   type PastSession,
@@ -30,13 +31,14 @@ import { AddFolder } from './AddFolder'
 import { AddMachine } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
 import { loopLine, loopNext, now, rollup, titleOf } from './activity'
+import { CloudTerminal, type Launch } from './CloudTerminal'
 import { Hub, hub } from './hub'
 import { Menu, type Option } from './Menu'
 import { NewTask, type Props as StartProps } from './NewTask'
 import { OpenSession } from './OpenSession'
 import { MAC, SHORTCUT } from './Search'
 import s from './Sidebar.module.css'
-import { sessionBlock } from './useLayout'
+import { type Block, sessionBlock } from './useLayout'
 import type { Network } from './useMachinefish'
 
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
@@ -96,6 +98,8 @@ type Props = {
   onSelect: (taskId: string, network?: string) => void
   /** `network`, here and for sessions: the joined hub that sees it, unless it's this one. */
   onOpenMachine: (machineId: string, network?: string) => void
+  terminals: Block[]
+  onTerminal: Launch
   /** A terminal session's chat, or with `worker` one of its subagents or background commands. */
   onOpenSession: (machineId: string, key: string, worker?: string, network?: string) => void
 }
@@ -397,6 +401,8 @@ function MachineTree({
   onSelect,
   onOpenMachine,
   onOpenSession,
+  terminals,
+  onTerminal,
   onViewChats,
   sessionKeys,
   own,
@@ -416,6 +422,7 @@ function MachineTree({
     own: boolean
   }) {
   const [{ m, n }] = copies
+  const [cloud, setCloud] = useState<{ cli: Cli; repo?: string; resumeId?: string }>()
   const starts = n
     ? n.mutual &&
       !m.peer && {
@@ -457,9 +464,43 @@ function MachineTree({
   // A session goes in Chats, in the folder its own is in, or (a live one elsewhere, such as a chat's worktree) on top.
   const folderOf = (cwd: string) => {
     const f = folderKey(cwd, m.home)
-    return isChat(cwd, m.home) ? '' : [...repos.keys()].find(k => f === k || f.startsWith(`${k}/`))
+    return isChat(cwd, m.home) ? '' : repos.has(f) ? f : [...repos.keys()].find(k => f.startsWith(`${k}/`))
   }
+  // A joined hub that can't be reached still reports its machines as they last were.
+  const up = m.online && !n?.error
   const sessions = [
+    ...terminals.flatMap(({ id, target, cwd, command, title }) => {
+      if (n || target !== m.id || !cwd || typeof command !== 'object') return []
+      const resumeId = command.action === 'start' ? '' : (command.value ?? '')
+      return [
+        {
+          cwd,
+          at: 0,
+          row: (
+            <div key={id} className={s.item}>
+              <button
+                type="button"
+                className={cx(s.row, s.session, id === selected && s.selected)}
+                title={title}
+                onContextMenu={openMenu}
+                onClick={() => onTerminal(m.id, cwd, command, id)}
+              >
+                <Cloud /> <AgentLogo agent={command.cli} /> <span className={s.title}>{title}</span>
+              </button>
+              {up && (
+                <span className={s.actions}>
+                  <RowMenu
+                    label={`More for ${title}`}
+                    options={[['resume', 'Reattach']]}
+                    onPick={() => setCloud({ cli: command.cli, repo: cwd, resumeId })}
+                  />
+                </span>
+              )}
+            </div>
+          ),
+        },
+      ]
+    }),
     ...copies.flatMap(c =>
       ((c.m.online && c.m.sessions) || []).map(t => ({
         cwd: t.cwd,
@@ -491,11 +532,29 @@ function MachineTree({
   chats.push(...sessions.filter(x => folderOf(x.cwd) === ''))
   chats.sort((a, b) => b.at - a.at)
   const open = !folded.has(machine)
-  // A joined hub that can't be reached still reports its machines as they last were.
-  const up = m.online && !n?.error
+  const options: Option[] =
+    up && !n && !m.peer
+      ? [
+          ['claude', 'Claude cloud session', { group: 'New terminal' }],
+          ['codex', 'Codex cloud', { group: 'New terminal' }],
+        ]
+      : []
   const shut = (repo: string) => folded.has(`${machine}:${repo}`)
   return (
     <Hub value={n?.hub ?? hub}>
+      {cloud && (
+        <CloudTerminal
+          {...cloud}
+          machine={m.id}
+          repos={[...repos.keys()]}
+          onTerminal={(id, cwd, command) => {
+            if (!open) toggle(machine)
+            if (shut(cwd)) toggle(`${machine}:${cwd}`)
+            onTerminal(id, cwd, command)
+          }}
+          onClose={() => setCloud(undefined)}
+        />
+      )}
       <div className={s.machineRow}>
         <button
           type="button"
@@ -516,6 +575,16 @@ function MachineTree({
           <span className={s.meta}>{n?.error ? 'unreachable' : m.online ? tasks.length : 'offline'}</span>
           {up && m.cpu.length > 1 && <Spark values={m.cpu} />}
         </button>
+        {!!options.length && !!repos.size && (
+          <Menu
+            label={`New terminal on ${m.id}`}
+            value=""
+            options={options}
+            trigger={<Cloud />}
+            className={s.add}
+            onChange={cli => setCloud({ cli: cli as Cli })}
+          />
+        )}
         {up && starts && <NewTask className={s.add} machine={m.id} {...starts} />}
       </div>
       {open && sessions.filter(x => folderOf(x.cwd) === undefined).map(x => x.row)}
@@ -562,6 +631,7 @@ function MachineTree({
                 <RowMenu
                   label={`More for ${repo}`}
                   options={[
+                    ...options,
                     [
                       'remove',
                       'Remove from sidebar',
@@ -573,7 +643,10 @@ function MachineTree({
                           : {},
                     ],
                   ]}
-                  onPick={() => hub.send({ t: 'folder.remove', machineId: m.id, path: repo })}
+                  onPick={v => {
+                    if (v === 'remove') return hub.send({ t: 'folder.remove', machineId: m.id, path: repo })
+                    setCloud({ cli: v as Cli, repo })
+                  }}
                   className={cx(s.add, s.more)}
                 />
               )}

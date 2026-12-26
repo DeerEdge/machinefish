@@ -1,13 +1,16 @@
-import type { AccountCommand } from '@machinefish/protocol'
+import type { TerminalCommand } from '@machinefish/protocol'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal as XTerm } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import d from './Dialog.module.css'
 import { hub } from './hub'
 import { LinkPicker } from './LinkPicker'
 import s from './Terminal.module.css'
+import { attach } from './useLayout'
 
 // xterm needs concrete values, so read them from the design tokens.
 const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
@@ -20,8 +23,8 @@ const themeFromTokens = () => ({
 // Bare when safe, else single-quoted, like the paths other terminals type for dropped files.
 const shellQuote = (path: string) => (/^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`)
 
-type Props = { machineId: string; shellKey: string; cwd?: string; command?: AccountCommand; focus?: boolean }
-// Terminals whose command (a sign-in or sign-out) was started: a block mounted again, as when switching back to the
+type Props = { machineId: string; shellKey: string; cwd?: string; command?: TerminalCommand; focus?: boolean }
+// Terminals whose command was started: a block mounted again, as when switching back to the
 // workspace, reattaches instead of running it a second time.
 const started = new Set<string>()
 
@@ -32,6 +35,8 @@ export function Terminal({ machineId, shellKey, cwd, command, focus }: Props) {
   const term = useRef<XTerm>(null)
   // Only as it opens: after a reload every terminal opens at once, and only the focused block's may take the keyboard.
   const focusOnOpen = useRef(focus)
+  const [problem, setProblem] = useState<{ error?: string; unpushed?: string }>()
+  const retry = useRef<() => void>(undefined)
   const [link, setLink] = useState<string>()
   const [dropping, setDropping] = useState(false)
   // Only the desktop app can tell a dropped file's path; a browser keeps its default.
@@ -63,12 +68,12 @@ export function Terminal({ machineId, shellKey, cwd, command, focus }: Props) {
     // Lost: the hub or the machine went away, so reattach (the agent replays the scrollback) once it's back.
     let lost = false
     // The command starts once; reattaching must not start it again if it ended while the connection was gone.
-    let run = started.has(shellKey) ? undefined : command
+    let run = started.has(shellKey) ? attach(command) : command
     if (command) started.add(shellKey)
     const open = () => {
       stream = 0
       hub.send({ t: 'term.open', ref, machineId, key: shellKey, cwd, command: run, cols: xterm.cols, rows: xterm.rows })
-      run = undefined
+      run = attach(command)
     }
     const reattach = () => {
       lost = false
@@ -80,7 +85,19 @@ export function Terminal({ machineId, shellKey, cwd, command, focus }: Props) {
       else if (msg.t === 'term.exit' && msg.stream === stream) {
         stream = 0
         if (msg.lost) lost = true
-        else xterm.write('\r\n[process exited]\r\n')
+        else if (msg.error || msg.unpushed) {
+          setProblem(msg)
+          if (msg.unpushed) started.delete(shellKey)
+          retry.current = () => {
+            if (typeof command !== 'object') return
+            started.add(shellKey)
+            run = { ...command, confirmed: msg.unpushed }
+            flushSync(() => setProblem(undefined))
+            fit.fit()
+            open()
+            xterm.focus()
+          }
+        } else xterm.write('\r\n[process exited]\r\n')
       } else if (msg.t === 'snapshot') {
         // A snapshot after the shell was open means the hub connection was replaced.
         if (stream) lost = true
@@ -115,9 +132,28 @@ export function Terminal({ machineId, shellKey, cwd, command, focus }: Props) {
 
   return (
     <>
+      {problem && (
+        <div className={s.problem}>
+          {problem.unpushed ? (
+            <>
+              <strong>Unpushed branch or commits</strong>
+              <p>
+                Your last fetch or push doesn’t show all of <code>{problem.unpushed}</code> on GitHub. The cloud clones
+                the branch from origin. Push your changes first or continue without them.
+              </p>
+              <button type="button" className={d.primary} onClick={() => retry.current?.()}>
+                Open anyway
+              </button>
+            </>
+          ) : (
+            problem.error
+          )}
+        </div>
+      )}
       {/* A terminal takes every key itself, and files can be dropped on it. */}
       <div
         ref={el}
+        hidden={!!problem}
         role="application"
         className={dropping ? `${s.terminal} ${s.dropping}` : s.terminal}
         onDragOver={e => {
