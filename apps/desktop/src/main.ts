@@ -2,8 +2,8 @@ import { execFile, execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { HUB_PORT } from '@machinefish/protocol'
-import { app, BrowserWindow, dialog, ipcMain, screen, session, shell, systemPreferences } from 'electron'
+import { HUB_PORT, triggerIn } from '@machinefish/protocol'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, screen, session, shell, systemPreferences } from 'electron'
 import { applyUpdate, checkUpdate, stageUpdate, type Update } from './update.ts'
 
 const mac = process.platform === 'darwin'
@@ -83,6 +83,11 @@ ipcMain.handle(
       ),
     ),
 )
+ipcMain.handle('copy', (_e, text: unknown) => clipboard.writeText(String(text)))
+// While Claude's cloud is set up the UI waits for its trigger to be copied, and gets only that: never what else is.
+const copied = async () => triggerIn(await clipboard.readText())
+ipcMain.handle('trigger.read', copied)
+ipcMain.handle('trigger.clear', async () => (await copied()).token && clipboard.clear())
 ipcMain.handle('version', () => app.getVersion())
 // A notification's click brings the app to the front, as the chat it names opens.
 ipcMain.handle('focus', e => {

@@ -10,6 +10,7 @@ const HELP = `mf: machinefish's agents from this terminal
   mf orchestrate "prompt" --machine m start an orchestrator on another machine
   mf agents                           the agents this terminal started
   mf wait [id…] [--timeout seconds]   wait for them to finish; prints their answers, then closes them
+                                      (--any: until one finishes)
   mf read id                          an agent's answer, or what it last said
   mf send id "message"                send a finished agent a follow-up
   mf stop id                          stop a running agent
@@ -48,6 +49,7 @@ let json = false
 for (let i = 0; i < rest.length; i++) {
   const flag = /^--(\w+)$/.exec(rest[i])?.[1]
   if (flag === 'json') json = true
+  else if (flag === 'any') args.any = true
   else if (flag) {
     if (i + 1 >= rest.length) fail(`--${flag} needs a value`)
     args[flag === 'timeout' ? 'timeout_seconds' : flag] = flag === 'timeout' ? Number(rest[++i]) : rest[++i]

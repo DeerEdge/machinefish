@@ -1,24 +1,44 @@
 import {
   type AccountCommand,
   type Cloud,
+  type CloudStep,
   CODEX_GITHUB,
   type GithubCheck,
   type MachineState,
+  type StepProgress,
+  triggerIn,
 } from '@machinefish/protocol'
-import { Circle, CircleCheck } from 'lucide-react'
-import { type ReactNode, useCallback, useContext, useEffect, useState } from 'react'
+import { Circle, CircleCheck, LoaderCircle } from 'lucide-react'
+import { useCallback, useContext, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { AgentLogo } from './AgentLogo'
 import c from './CloudSetup.module.css'
 import s from './Dialog.module.css'
 import { Hub, hub } from './hub'
-import type { Run } from './Machines'
+import { Terminal } from './Terminal'
 
 const PROMPT =
   'Do the task in the routine-fire-payload block. The machinefish routing rules after it (repository, branch, final commit line) win over anything the task says.'
+const WATCH_MS = 10 * 60_000
+const CLIS = {
+  claude: { name: 'Claude', cli: 'Claude Code', host: 'Anthropic', plan: 'Claude' },
+  codex: { name: 'Codex', cli: 'Codex', host: 'OpenAI', plan: 'ChatGPT' },
+}
+type Provider = keyof typeof CLIS
+const STATUS = {
+  checking: 'Checking…',
+  ready: 'Ready',
+  off: 'Not set up',
+  busy: 'Setting up…',
+  needs: 'Needs you',
+}
+const app = window.machinefish
+const open = (url: string) => (app ? app.openIn(url) : window.open(url, '_blank', 'noopener'))
 
+type Told = Cloud & { error?: string }
 /** Each provider's cloud, as the hub last told; never for another computer's hub, which keeps it to its own user. */
 export function useCloud() {
   const hub = useContext(Hub)
-  const [cloud, setCloud] = useState<Cloud & { error?: string }>()
+  const [cloud, setCloud] = useState<Told>()
   useEffect(() => {
     const off = hub.on(msg => {
       if (msg.t === 'cloud') setCloud(msg)
@@ -29,242 +49,474 @@ export function useCloud() {
   return cloud
 }
 
-/** `done`: unset while there's no telling. */
-function Step({
-  done,
-  title,
-  detail,
-  children,
-}: {
-  done?: boolean
-  title: string
-  detail: string
-  children?: ReactNode
-}) {
+/** A CLI's own sign-in, until `check` or what it shows tells it's done. */
+function SignIn(props: { machineId: string; command: AccountCommand; check: () => void; onConnected: () => void }) {
+  const { machineId, command, check, onConnected } = props
+  const [key] = useState(() => `cloud:${crypto.randomUUID()}`)
+  useEffect(() => {
+    const poll = setInterval(check, 3000)
+    return () => {
+      clearInterval(poll)
+      // Signed in, a CLI may still be saving that (gh then sets git up), so it gets a moment to end by itself.
+      setTimeout(() => hub.send({ t: 'term.kill', machineId, key }), 10_000)
+    }
+  }, [check, machineId, key])
+  const connects = command === 'claude /web-setup'
   return (
-    <li data-done={!!done}>
-      {done ? <CircleCheck aria-label="Done" /> : <Circle aria-label="To do" />}
-      <span className={c.what}>
-        {title}
-        <small>{detail}</small>
-      </span>
-      {children}
-    </li>
+    <>
+      <div className={c.terminal}>
+        <Terminal
+          machineId={machineId}
+          shellKey={key}
+          command={command}
+          focus
+          onScreen={text => connects && /^\W*Connected as /m.test(text) && onConnected()}
+        />
+      </div>
+      {/* Where the CLI connects in the browser instead, or it was connected before, nothing here tells. */}
+      {connects && (
+        <div className={c.actions}>
+          <button type="button" className={c.quiet} onClick={onConnected}>
+            It&apos;s already connected
+          </button>
+        </div>
+      )}
+    </>
   )
 }
 
-const Open = ({ url, children }: { url: string; children: string }) => (
-  <a href={url} target="_blank" rel="noreferrer">
-    {children}
-  </a>
-)
-
-/** Takes the trigger's Fire URL and token out of whatever is pasted, together or one after the other, and saves them
- * once it has both; the token alone where a trigger is set, as a regenerated one keeps its URL. */
-function TriggerBox({ cloud }: { cloud?: Cloud & { error?: string } }) {
-  const [found, setFound] = useState<{ url?: string; token?: string }>({})
+/** Takes Claude's trigger from what the user copies (the desktop app sees it) or pastes, and saves it once it has the
+ * URL and the token; the token alone where one is `set`, as a regenerated one keeps its URL. */
+function Trigger({ set, error }: { set?: boolean; error?: string }) {
+  const [found, setFound] = useState<ReturnType<typeof triggerIn>>({ url: undefined, token: undefined })
   const [unknown, setUnknown] = useState(false)
-  function take(text: string) {
-    const url = /https:\/\/api\.anthropic\.com\/v1\/claude_code\/routines\/trig_\w+\/fire/.exec(text)?.[0] ?? found.url
-    const token = /sk-ant-oat[\w-]+/.exec(text)?.[0] ?? found.token
-    setUnknown(url === found.url && token === found.token)
-    const ready = token && (url || cloud?.claude)
-    if (ready) hub.send({ t: 'cloud.trigger', url, token })
-    setFound(ready ? {} : { url, token })
+  const [watching, setWatching] = useState(!set && !!app)
+  function take(text: { url?: string; token?: string }) {
+    const [url, token] = [text.url ?? found.url, text.token ?? found.token]
+    if (token && (url || set) && hub.send({ t: 'cloud.trigger', url, token })) {
+      app?.clearTrigger()
+      setFound({ url: undefined, token: undefined })
+    } else if (url !== found.url || token !== found.token) setFound({ url, token })
   }
-  const label = found.url
-    ? 'Got the Fire URL; now paste the token'
-    : found.token
-      ? 'Got the token; now paste the Fire URL'
-      : cloud?.claude
-        ? 'Paste a new token, or another Fire URL and its token'
-        : 'Paste the Fire URL and token, together or one at a time'
+  const begin = () => {
+    if (app) app.copy(PROMPT)
+    else navigator.clipboard.writeText(PROMPT)
+    open('https://claude.ai/code/routines')
+  }
+  const look = useEffectEvent(() => app?.readTrigger().then(take))
+  const start = useEffectEvent(begin)
+  useEffect(() => {
+    if (!watching) return
+    start()
+    const poll = setInterval(() => look(), 1000)
+    const end = setTimeout(() => setWatching(false), WATCH_MS)
+    return () => {
+      clearInterval(poll)
+      clearTimeout(end)
+    }
+  }, [watching])
   return (
-    <form action={form => take(String(form.get('trigger')))} className={s.form}>
-      <label>
-        {label}
-        <span className={c.paste}>
-          <input
-            type="password"
-            name="trigger"
-            autoComplete="off"
-            onPaste={e => {
-              e.preventDefault()
-              take(e.clipboardData.getData('text'))
-            }}
-          />
-          {cloud?.claude && (
-            <button type="button" onClick={() => hub.send({ t: 'cloud.trigger' })}>
-              Remove trigger
+    <>
+      {!set && (
+        <>
+          <ol className={c.hints}>
+            <li>Press New task, name it, paste the prompt and pick your repositories.</li>
+            <li>Set its trigger to API and press Create.</li>
+            <li data-done={!!found.token}>Copy the token it shows.</li>
+            <li data-done={!!found.url}>Open the task&apos;s menu, press Edit and copy the URL.</li>
+          </ol>
+          <div className={c.actions}>
+            <button type="button" className={s.primary} onClick={begin}>
+              Copy prompt and open Claude
             </button>
-          )}
-        </span>
-      </label>
-      {(unknown || cloud?.error) && (
+            {watching && <p>This picks up what you copy.</p>}
+          </div>
+        </>
+      )}
+      {!watching && (
+        <form
+          className={s.form}
+          action={form => {
+            const text = triggerIn(String(form.get('trigger')))
+            setUnknown(!text.url && !text.token)
+            take(text)
+          }}
+        >
+          <label>
+            {set
+              ? 'Replace the token'
+              : found.token
+                ? 'Now paste the URL'
+                : found.url
+                  ? 'Now paste the token'
+                  : 'Paste the token and the URL, one at a time'}
+            <input
+              type="password"
+              name="trigger"
+              autoComplete="off"
+              onPaste={e => {
+                e.preventDefault()
+                const text = triggerIn(e.clipboardData.getData('text'))
+                setUnknown(!text.url && !text.token)
+                take(text)
+              }}
+            />
+          </label>
+        </form>
+      )}
+      {(unknown || error) && (
         <span role="alert" className={s.error}>
-          {unknown ? `That has no Fire URL (https://api.anthropic.com/…/fire) or token (sk-ant-oat…)` : cloud?.error}
+          {unknown ? "That isn't the token (sk-ant-oat…) or the URL (https://api.anthropic.com/…/fire)." : error}
         </span>
       )}
-      <span className={s.muted}>
-        The token stays on this computer, and paired computers can&apos;t use it. It&apos;s checked on first use, as
-        trying it starts a session.
-      </span>
-    </form>
+    </>
   )
 }
 
-/** What cloud chats need, each step with its status as the CLIs and past runs tell it, and what does it. */
-export function CloudSetup({ machines, onRun }: { machines: MachineState[]; onRun: Run }) {
+/** Codex's last step, which only a cloud task can tell is done. */
+function Connect({ error, busy, onVerify }: { error?: string; busy: boolean; onVerify: () => void }) {
+  const show = () => open('https://chatgpt.com/codex')
+  const start = useEffectEvent(show)
+  useEffect(() => {
+    if (app) start()
+  }, [])
+  return (
+    <>
+      {error && (
+        <span role="alert" className={s.error}>
+          {error === CODEX_GITHUB
+            ? "Codex can't reach your repository yet. Connect GitHub in Codex, then verify again."
+            : error}
+        </span>
+      )}
+      <div className={c.actions}>
+        <button type="button" className={s.primary} disabled={busy} onClick={onVerify}>
+          Verify
+        </button>
+        <button type="button" className={c.quiet} onClick={show}>
+          Open Codex
+        </button>
+        <p>Verifying runs one tiny cloud task.</p>
+      </div>
+    </>
+  )
+}
+
+type Step = { id: CloudStep | AccountCommand | 'trigger'; label: string; now: string; done?: boolean }
+
+function Card(props: {
+  provider: Provider
+  machine: MachineState
+  repo?: string
+  cloud?: Told
+  github?: GithubCheck
+  check: () => void
+  /** The provider being set up, one at a time. */
+  active?: Provider
+  onActive: (provider?: Provider) => void
+}) {
+  const { provider, machine, repo, cloud, github, check, onActive } = props
+  const { id: machineId, runtimes, accounts } = machine
+  const { name, cli, host, plan } = CLIS[provider]
+  const claude = provider === 'claude'
+  const active = props.active === provider
+  const [details, setDetails] = useState(false)
+  // Nothing tells whether Claude has GitHub connected before the trigger is made, so what was done here is kept.
+  const [connected, setConnected] = useState(() => localStorage.getItem('claude-github') === 'on')
+  function connect(on: boolean) {
+    localStorage.setItem('claude-github', on ? 'on' : 'off')
+    setConnected(on)
+  }
+
+  // Set up or pushing over SSH, the cloud needs nothing of gh.
+  const pushes = github?.push && (!claude || cloud?.claude)
+  const steps: Step[] = [
+    {
+      id: 'gh',
+      label: 'Install GitHub CLI',
+      now: `Installing GitHub CLI on ${machineId}.`,
+      done: pushes || (github && github.gh !== 'missing'),
+    },
+    {
+      id: provider,
+      label: `Install ${cli}`,
+      now: `Installing ${cli} on ${machineId}.`,
+      done: runtimes?.clis.includes(provider),
+    },
+    {
+      id: 'gh auth login --web',
+      label: 'Sign in to GitHub',
+      now: 'Sign in to GitHub below.',
+      done: pushes || github?.gh === 'in',
+    },
+    {
+      id: claude ? 'claude auth login' : 'codex login',
+      label: `Sign in to ${name}`,
+      now: `Sign in with your ${plan} plan below.`,
+      done: accounts?.[provider]?.method === 'subscription',
+    },
+    ...(claude
+      ? ([
+          {
+            id: 'claude /web-setup',
+            label: 'Connect GitHub to Claude',
+            now: 'Confirm below to let Claude use your GitHub.',
+            done: cloud?.claude || connected,
+          },
+          {
+            id: 'trigger',
+            label: 'Create the cloud task',
+            now: 'Create one task on claude.ai, just this once.',
+            done: cloud?.claude,
+          },
+        ] satisfies Step[])
+      : ([
+          {
+            id: 'verify',
+            label: 'Connect GitHub to Codex',
+            now: 'Connect GitHub in Codex, then verify.',
+            done: cloud?.codex,
+          },
+        ] satisfies Step[])),
+  ]
+  const known = cloud && github && runtimes && accounts
+  const step = known && steps.find(i => !i.done)
+
+  const [work, setWork] = useState<StepProgress & { step: CloudStep }>()
+  const start = useCallback(
+    (step: CloudStep) => {
+      setWork({ step })
+      hub.send({ t: 'cloud.step', machineId, step, repo })
+    },
+    [machineId, repo],
+  )
+  useEffect(
+    () =>
+      hub.on(msg => {
+        if (msg.t !== 'cloud.step' || msg.machineId !== machineId) return
+        setWork(w => (w?.step === msg.step ? msg : w))
+        if (msg.progress === undefined && !msg.error) check()
+      }),
+    [machineId, check],
+  )
+  const installs = active && (step?.id === 'gh' || step?.id === provider) ? step.id : undefined
+  useEffect(() => {
+    if (installs) start(installs)
+  }, [installs, start])
+  const finished = active && known && !step
+  useEffect(() => {
+    if (finished) onActive()
+  }, [finished, onActive])
+
+  // Each step may need more room than the last.
+  const card = useRef<HTMLElement>(null)
+  const at = active && step?.id
+  useEffect(() => {
+    if (at) card.current?.scrollIntoView({ block: 'nearest' })
+  }, [at])
+
+  const job = work?.step === step?.id ? work : undefined
+  const busy = !!job && !job.error
+  const status = !known ? 'checking' : !step ? 'ready' : !active ? 'off' : busy || installs ? 'busy' : 'needs'
+  const failed = !!installs && !!job?.error
+  const list = (
+    <ol className={c.steps}>
+      {steps.map(i => {
+        const current = active && i === step
+        return (
+          <li key={i.id} aria-current={current ? 'step' : undefined}>
+            {i.done ? (
+              <CircleCheck className={c.done} aria-label="Done" />
+            ) : current && busy ? (
+              <LoaderCircle className={c.busy} aria-label="In progress" />
+            ) : (
+              <Circle aria-label="To do" />
+            )}
+            {i.label}
+            {current && job?.progress && <small>{job.progress}</small>}
+          </li>
+        )
+      })}
+    </ol>
+  )
+  return (
+    <section ref={card} className={c.card} aria-label={`${name} cloud`}>
+      <div className={c.head}>
+        <AgentLogo agent={provider} />
+        <div className={c.about}>
+          <h3>
+            {name} cloud
+            <span className={c.pill} data-status={failed ? 'needs' : status} role="status">
+              {STATUS[failed ? 'needs' : status]}
+            </span>
+          </h3>
+          <p>
+            {status === 'ready'
+              ? `Cloud chats run on your ${plan} plan.`
+              : failed
+                ? "That didn't work. Try again, or install it yourself."
+                : active && step
+                  ? step.now
+                  : `Run ${name} chats on ${host}'s computers instead of yours.`}
+          </p>
+        </div>
+        {status === 'ready' ? (
+          <button type="button" className={c.quiet} aria-expanded={details} onClick={() => setDetails(!details)}>
+            Details
+          </button>
+        ) : active ? (
+          <button type="button" className={c.quiet} onClick={() => onActive()}>
+            Stop
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={s.primary}
+            disabled={!known || !!props.active}
+            onClick={() => {
+              setWork(undefined)
+              onActive(provider)
+            }}
+          >
+            Set up
+          </button>
+        )}
+      </div>
+      {active && step && (
+        <>
+          {list}
+          {failed && (
+            <div className={c.actions}>
+              <button type="button" className={s.primary} onClick={() => start(installs)}>
+                Try again
+              </button>
+              <span role="alert" className={s.error}>
+                {job.error}
+              </span>
+            </div>
+          )}
+          {step.id === 'trigger' ? (
+            <Trigger error={cloud.error} />
+          ) : step.id === 'verify' ? (
+            <Connect error={job?.error} busy={busy} onVerify={() => start('verify')} />
+          ) : (
+            step.id.includes(' ') && (
+              <SignIn
+                key={step.id}
+                machineId={machineId}
+                command={step.id as AccountCommand}
+                check={check}
+                onConnected={() => connect(true)}
+              />
+            )
+          )}
+        </>
+      )}
+      {status === 'ready' && details && (
+        <>
+          {list}
+          {claude && (
+            <>
+              <Trigger set error={cloud?.error} />
+              <div className={c.actions}>
+                <button
+                  type="button"
+                  className={c.quiet}
+                  onClick={() => {
+                    connect(false)
+                    hub.send({ t: 'cloud.trigger' })
+                  }}
+                >
+                  Remove trigger
+                </button>
+                <p>Its token stays on this computer.</p>
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
+/** Sets each provider's cloud up on a machine: what it can do by itself it does, and it waits for the user on the rest.
+ * `added`: the folders in the sidebar, by machine. */
+export function CloudSetup({ machines, added }: { machines: MachineState[]; added?: Record<string, string[]> }) {
   const cloud = useCloud()
   const own = machines.filter(m => m.online && !m.peer)
-  const [picked, setPicked] = useState<{ machine?: string; repo?: string }>({})
-  const machine = own.find(m => m.id === picked.machine) ?? own[0]
-  const repos = machine?.repos ?? []
-  const repo = repos.find(r => r.path === picked.repo) ?? repos.find(r => r.origin) ?? repos[0]
-  const [id, path] = [machine?.id, repo?.path]
-  const [github, setGithub] = useState<GithubCheck>()
-  const check = useCallback(() => {
-    setGithub(undefined)
-    hub.send({ t: 'cloud' })
-    if (id) hub.send({ t: 'cloud.check', machineId: id, repo: path })
-  }, [id, path])
+  const [picked, setPicked] = useState<string>()
+  const machine = own.find(m => m.id === picked) ?? own[0]
+  const id = machine?.id
+  const repo = machine?.repos?.find(r => r.origin)?.path ?? added?.[id]?.[0]
+  const [active, setActive] = useState<Provider>()
+  // A setup stays on the machine it started on, and ends if that one goes offline.
+  const current = useRef(id)
+  current.current = id
+  const start = useCallback((provider?: Provider) => {
+    if (provider) setPicked(current.current)
+    setActive(provider)
+  }, [])
+  const gone = !!active && !own.some(m => m.id === picked)
   useEffect(() => {
+    if (gone) setActive(undefined)
+  }, [gone])
+  const section = useRef<HTMLElement>(null)
+  // Linked to as #cloud, or #cloud-<provider> to start its setup; the hash goes, so the next click is a change too.
+  useEffect(() => {
+    const go = () => {
+      const [link, provider] = /^#cloud(?:-(claude|codex))?$/.exec(location.hash) ?? []
+      if (!link) return
+      history.replaceState(null, '', location.pathname + location.search)
+      section.current?.scrollIntoView()
+      if (provider) start(provider as Provider)
+    }
+    go()
+    window.addEventListener('hashchange', go)
+    return () => window.removeEventListener('hashchange', go)
+  }, [start])
+  const [github, setGithub] = useState<GithubCheck>()
+  useEffect(() => {
+    setGithub(undefined)
+    if (!id) return setActive(undefined)
     const off = hub.on(msg => {
-      if (msg.t === 'cloud.check' && msg.machineId === id && msg.repo === path) setGithub(msg)
+      if (msg.t !== 'cloud.check' || msg.machineId !== id) return
+      // Only a check with a repository tells whether it takes pushes.
+      setGithub(last => (msg.repo ? msg : { gh: msg.gh, push: !!last?.push }))
     })
-    check()
+    hub.send({ t: 'cloud.check', machineId: id, repo })
     return off
-  }, [id, path, check])
-  const run = (command: AccountCommand, label: string, disabled = false) => (
-    <button type="button" disabled={!machine || disabled} onClick={() => machine && onRun(machine.id, command)}>
-      {label}
-    </button>
-  )
-  const { claude, codex } = machine?.accounts ?? {}
-  const signedIn = { claude: claude?.method === 'subscription', codex: codex?.method === 'subscription' }
-  const account = (cli: 'claude' | 'codex', plan: string) =>
-    signedIn[cli]
-      ? 'Signed in'
-      : !machine?.accounts?.[cli]
-        ? `Not installed on ${id ?? 'this machine'}`
-        : `Needs your ${plan} subscription`
+  }, [id, repo])
+  const check = useCallback(() => id && hub.send({ t: 'cloud.check', machineId: id }), [id])
 
   return (
-    <section id="cloud" className={`${s.form} ${c.cloud}`}>
-      <h2>Cloud</h2>
-      <p className={s.muted}>Once per account, then cloud chats and workers need no setup.</p>
-      {own.length > 1 && (
-        <label>
-          Machine
-          <select value={id} onChange={e => setPicked({ machine: e.target.value })}>
+    <section ref={section} className={s.form}>
+      <div className={c.heading}>
+        <h2>Cloud</h2>
+        {own.length > 1 && (
+          <select
+            aria-label="Machine to set up"
+            value={id}
+            disabled={!!active}
+            onChange={e => setPicked(e.target.value)}
+          >
             {own.map(m => (
               <option key={m.id}>{m.id}</option>
             ))}
           </select>
-        </label>
+        )}
+      </div>
+      {machine ? (
+        (Object.keys(CLIS) as Provider[]).map(provider => (
+          <Card
+            key={`${provider} ${id}`}
+            {...{ provider, machine, repo, cloud, github, check }}
+            active={gone ? undefined : active}
+            onActive={start}
+          />
+        ))
+      ) : (
+        <span className={s.muted}>No machine connected.</span>
       )}
-      {repos.length > 1 && (
-        <label>
-          Repository to check
-          <select value={path} onChange={e => setPicked({ machine: id, repo: e.target.value })}>
-            {repos.map(r => (
-              <option key={r.path}>{r.path}</option>
-            ))}
-          </select>
-        </label>
-      )}
-
-      <h3>GitHub</h3>
-      <ul className={c.steps}>
-        <Step
-          done={github?.gh === 'in'}
-          title="Sign in to GitHub"
-          detail={
-            !github
-              ? 'Checking…'
-              : { in: 'Signed in', out: 'Not signed in', missing: 'GitHub CLI (gh) not installed' }[github.gh]
-          }
-        >
-          {github?.gh === 'out' && run('gh auth login --web', 'Sign in to GitHub')}
-          {github?.gh === 'missing' && <Open url="https://cli.github.com">Install gh</Open>}
-        </Step>
-        <Step
-          done={github?.push}
-          title={`Push branches${repo?.origin ? ` to ${repo.origin}` : ''}`}
-          detail={
-            !path
-              ? 'Open a repository first'
-              : !github
-                ? 'Checking…'
-                : github.push
-                  ? 'Works'
-                  : github.origin
-                    ? `${id} can't push to it: sign in to an account that can`
-                    : `${path} has no origin on GitHub`
-          }
-        >
-          <button type="button" onClick={check}>
-            Check
-          </button>
-        </Step>
-      </ul>
-
-      <h3>Claude</h3>
-      <ul className={c.steps}>
-        <Step done={signedIn.claude} title="Sign in" detail={account('claude', 'Claude')}>
-          {claude && !signedIn.claude && run('claude auth login', 'Sign in')}
-        </Step>
-        <Step
-          done={cloud?.claudeRan}
-          title="Connect GitHub to Claude"
-          detail={
-            cloud?.claudeRan
-              ? 'Works'
-              : 'Runs /web-setup, which sends your gh token to Anthropic once you confirm there. Shows as done after a first cloud run'
-          }
-        >
-          {run('claude /web-setup', 'Connect', !signedIn.claude)}
-        </Step>
-        <Step
-          done={cloud?.claude}
-          title="Create trigger"
-          detail={
-            cloud?.claude
-              ? 'Set'
-              : 'Create a scheduled task with your repositories, the model to run and the prompt below. Edit it to add an API trigger, then generate its token'
-          }
-        >
-          <button type="button" onClick={() => navigator.clipboard.writeText(PROMPT)}>
-            Copy prompt
-          </button>
-          <Open url="https://claude.ai/code/routines">Open</Open>
-        </Step>
-      </ul>
-      <q className={s.muted}>{PROMPT}</q>
-      <TriggerBox cloud={cloud} />
-
-      <h3>Codex</h3>
-      <ul className={c.steps}>
-        <Step done={signedIn.codex} title="Sign in" detail={account('codex', 'ChatGPT')}>
-          {codex && !signedIn.codex && run('codex login', 'Sign in')}
-        </Step>
-        <Step
-          done={cloud?.codex}
-          title="Connect GitHub to Codex"
-          detail={
-            cloud?.codex
-              ? 'Works'
-              : cloud?.codex === false
-                ? `Last run: ${CODEX_GITHUB}`
-                : "Shows as done after a first cloud run; one that can't reach your repository says so here"
-          }
-        >
-          <button type="button" onClick={check}>
-            Check
-          </button>
-          <Open url="https://chatgpt.com/codex">Open</Open>
-        </Step>
-      </ul>
     </section>
   )
 }

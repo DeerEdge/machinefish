@@ -12,13 +12,25 @@ const CODEX = path.join(process.env.CODEX_HOME ?? path.join(os.homedir(), '.code
 
 type Row = Omit<TokenDay, 'day'> & { at: number; id?: string }
 type Reading = Omit<ToolUsage, 'days'>
-type Parsed = { rows: Row[]; limits?: Reading }
+/** `end`: where its last whole line ends; `model` and `total`: Codex's as of there. */
+type Parsed = { end: number; rows: Row[]; limits?: Reading; model?: string; total?: Record<string, number> }
 
-const lines = (file: string) => createInterface({ input: createReadStream(file), crlfDelay: Number.POSITIVE_INFINITY })
+/** The whole lines of a file's first `size` bytes from `from.end` on, counted in `to.end`; one still being written
+ * waits for the next read. */
+async function* lines(file: string, size: number, from: Parsed, to: Parsed) {
+  const input = createReadStream(file, { start: from.end, end: size - 1 })
+  for await (const line of createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY })) {
+    const end = to.end + Buffer.byteLength(line) + 1
+    if (end > size) return
+    to.end = end
+    yield line
+  }
+}
 
-async function claudeFile(file: string): Promise<Parsed> {
-  const rows: Row[] = []
-  for await (const line of lines(file)) {
+async function claudeFile(file: string, size: number, from: Parsed): Promise<Parsed> {
+  const rows = [...from.rows]
+  const to = { ...from, rows }
+  for await (const line of lines(file, size, from, to)) {
     // Only assistant messages carry usage; everything else is skipped unparsed.
     if (!line.includes('"usage"')) continue
     try {
@@ -34,9 +46,9 @@ async function claudeFile(file: string): Promise<Parsed> {
         cacheRead: u.cache_read_input_tokens ?? 0,
         cacheWrite: u.cache_creation_input_tokens ?? 0,
       })
-    } catch {} // a line still being written
+    } catch {} // not JSON
   }
-  return { rows }
+  return to
 }
 
 type CodexWindow = { used_percent: number; window_minutes: number; resets_at?: number; resets_in_seconds?: number }
@@ -51,21 +63,19 @@ const codexLimit = (w: CodexWindow, at: number): Limit => ({
       : undefined,
 })
 
-async function codexFile(file: string): Promise<Parsed> {
-  const rows: Row[] = []
-  let model = 'unknown'
-  let prev: Record<string, number> = {}
-  let limits: Reading | undefined
-  for await (const line of lines(file)) {
+async function codexFile(file: string, size: number, from: Parsed): Promise<Parsed> {
+  const rows = [...from.rows]
+  const to: Parsed = { ...from, rows }
+  for await (const line of lines(file, size, from, to)) {
     if (!line.includes('"turn_context"') && !line.includes('"token_count"')) continue
     try {
       const { type, timestamp, payload: p } = JSON.parse(line)
-      if (type === 'turn_context') model = p.model ?? model
+      if (type === 'turn_context') to.model = p.model ?? to.model
       if (p?.type !== 'token_count') continue
       const at = Date.parse(timestamp)
       const rl = p.rate_limits
       if (rl)
-        limits = {
+        to.limits = {
           plan: rl.plan_type ?? undefined,
           limitsAt: at,
           limits: [rl.primary, rl.secondary].filter(Boolean).map(w => codexLimit(w, at)),
@@ -73,31 +83,31 @@ async function codexFile(file: string): Promise<Parsed> {
       const total = p.info?.total_token_usage
       if (!total) continue
       // Codex repeats token_count when only the limits change, so count the growth of the running total.
-      const grew = (k: string) => (total[k] ?? 0) - (prev[k] ?? 0)
+      const grew = (k: string) => (total[k] ?? 0) - (to.total?.[k] ?? 0)
       // Codex's input includes the cached part.
       const cacheRead = grew('cached_input_tokens')
       rows.push({
         at,
-        model,
+        model: to.model ?? 'unknown',
         input: grew('input_tokens') - cacheRead,
         output: grew('output_tokens'),
         cacheRead,
         cacheWrite: 0,
       })
-      prev = total
+      to.total = total
     } catch {}
   }
-  return { rows, limits }
+  return to
 }
 
-// Transcripts are large and only grow, so a file is read again only when its size or mtime changes.
+// Transcripts are large and only grow, so one that grew is read on from where the last read ended.
 const cache = new Map<string, { size: number; mtimeMs: number; parsed: Parsed }>()
 
 /** Parsed files under `dir` changed since `cutoff`; older ones can't hold rows we'd show. */
 async function scan(
   dir: string,
   match: (name: string) => boolean,
-  parse: (file: string) => Promise<Parsed>,
+  parse: (file: string, size: number, from: Parsed) => Promise<Parsed>,
   cutoff: number,
 ) {
   const out: Parsed[] = []
@@ -111,7 +121,8 @@ async function scan(
     }
     let hit = cache.get(file)
     if (hit?.size !== st.size || hit.mtimeMs !== st.mtimeMs) {
-      hit = { size: st.size, mtimeMs: st.mtimeMs, parsed: await parse(file) }
+      const from = hit && st.size > hit.size ? hit.parsed : { end: 0, rows: [] }
+      hit = { size: st.size, mtimeMs: st.mtimeMs, parsed: await parse(file, st.size, from) }
       cache.set(file, hit)
     }
     out.push(hit.parsed)

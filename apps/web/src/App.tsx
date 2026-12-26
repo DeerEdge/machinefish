@@ -136,14 +136,9 @@ export function App() {
     for (const b of gone) layout.close(b.id)
   }, [gone, layout.close])
 
-  // A start form's "Set up" link, wherever it shows; the hash goes, so the next click counts as a change too.
+  // A "Set up" button's link, in a start form or a chat; CloudSetup takes it from there.
   useEffect(() => {
-    const go = () => {
-      if (location.hash !== '#cloud') return
-      history.replaceState(null, '', location.pathname + location.search)
-      setView('Settings')
-      requestAnimationFrame(() => document.getElementById('cloud')?.scrollIntoView())
-    }
+    const go = () => location.hash.startsWith('#cloud') && setView('Settings')
     window.addEventListener('hashchange', go)
     return () => window.removeEventListener('hashchange', go)
   }, [])
@@ -289,7 +284,7 @@ export function App() {
         ) : view === 'Plugins' ? (
           <Plugins machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
         ) : view === 'Settings' ? (
-          <Settings settings={settings} machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
+          <Settings settings={settings} machines={machines} tasks={tasks} />
         ) : view === 'Ports' ? (
           <Ports
             machines={machines}

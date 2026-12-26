@@ -85,8 +85,17 @@ export type MachineState = MachineInfo & {
 
 /** A task's branch `machinefish/<id>` in a repository on the machine (`repo`, home as `~`): the commits it has that
  * `base`, the branch the repository has checked out, lacks; `worktree`: its task's worktree is still there, holding
- * uncommitted `changes` or not. */
-export type Branch = { id: string; repo: string; base: string; ahead: number; worktree: boolean; changes: boolean }
+ * uncommitted `changes` or not; `merged`: it has commits of its own, and what it started from or a main branch has
+ * them all, squashed or not. */
+export type Branch = {
+  id: string
+  repo: string
+  base: string
+  ahead: number
+  worktree: boolean
+  changes: boolean
+  merged?: boolean
+}
 /** A repository the machine's `branches` were read from, as git knows it, so the same one is found on other machines:
  * the owner/name its `origin` remote's URL ends in, and its first commit. `pool`: its Claude cloud runs go to a
  * self-hosted pool, so they need no trigger. */
@@ -203,12 +212,23 @@ export const CODEX_GITHUB =
   "Codex cloud can't reach this repository: connect GitHub in Codex (Settings › Cloud) and try again."
 /** What a chat or orchestrator is told when its Claude cloud run has nothing to start it. */
 export const CLAUDE_TRIGGER =
-  "Claude cloud's trigger is missing: the user can create it in Settings › Cloud. Chats a paired computer started or prompted can't use it."
+  "Claude cloud isn't set up: the user can press Set up in Settings › Cloud. Chats a paired computer started or prompted can't use it."
+/** The clouds' names. */
+export const CLOUDS: Record<Cli, string> = { claude: 'Claude cloud', codex: 'Codex cloud' }
 /** Whether each provider's cloud can take work. `claude`: its trigger is set; `codex`: whether its last run reached
- * the repository, unset before one; `claudeRan`: whether a run of Claude's has pushed its work. */
-export type Cloud = { claude: boolean; claudeRan?: boolean; codex?: boolean }
-/** Whether a machine's GitHub CLI is signed in, and a repository's `origin` is on GitHub and takes its `push`es. */
-export type GithubCheck = { gh: 'in' | 'out' | 'missing'; origin: boolean; push: boolean }
+ * the repository, unset before one. */
+export type Cloud = { claude: boolean; codex?: boolean }
+/** Whether a machine's GitHub CLI is signed in, and a repository's `origin` is on GitHub and takes `push`es. */
+export type GithubCheck = { gh: 'in' | 'out' | 'missing'; push: boolean }
+/** What a machine does by itself to set the cloud up: install a CLI, or try Codex's cloud on a tiny task. */
+export type CloudStep = 'gh' | 'claude' | 'codex' | 'verify'
+/** How that goes; with neither value it's done. */
+export type StepProgress = { progress?: string; error?: string }
+/** The URL and token of a Claude scheduled task's API trigger, where `text` has them. */
+export const triggerIn = (text: string) => ({
+  url: /https:\/\/api\.anthropic\.com\/v1\/claude_code\/routines\/trig_\w+\/fire/.exec(text)?.[0],
+  token: /sk-ant-oat[\w-]+/.exec(text)?.[0],
+})
 
 /** Interactive CLI terminals. A restored block only attaches to its existing pty. */
 export type CloudCommand = {
@@ -281,8 +301,11 @@ export type Task = {
   /** Removed from the sidebar, until its folder is opened again; its chat and worktree stay. False, not unset, once
    * shown again, as browsers merge a task's changes into what they have. */
   hidden?: boolean
-  /** Closed by its orchestrator's `wait`: its worktree is gone, but its chat stays, read-only, until that closes. */
+  /** Closed by its orchestrator's `wait`, or by the hub once it's done with: its worktree is gone, but its chat stays, read-only, until that closes. */
   closed?: boolean
+  /** An agent's result its orchestrator hasn't been given yet (by wait, read or a wake), so wait still returns it even
+   * once it's closed. */
+  unread?: true
   /** The last of its agent's reports (TaskReport) the hub stored, so one resent after a reconnect is dropped. */
   seq?: number
   /** Its latest goal list, which the hub keeps from its events. */
@@ -331,7 +354,8 @@ export type Spend = {
  * (`images`: each attached file's `name`, and the `file` the hub keeps it in if it's an image; `label`: what to call
  * one the hub sent by itself, a loop's run or its agents' reports), or the
  * agent's `{ type: 'partial', text, thinking }`: the reply being written, which browsers get but the hub keeps only
- * when its run ends first, as an `assistant` event marked `interrupted: true`. */
+ * when its run ends first, as an `assistant` event marked `interrupted: true`, or the hub's `{ type: 'cloud', cli }`
+ * where a chat needs that provider's cloud set up, and the same with `ready: true` once it is. */
 export type TaskEvent = {
   type: string
   /** When the hub received it, in ms since the epoch; absent from events recorded before hubs stamped them. */
@@ -372,6 +396,9 @@ export function summary({ events, ...task }: TaskState): TaskState {
     step: step?.type === 'assistant' || step?.type === 'partial' ? step : step && { type: step.type },
   }
 }
+
+/** What cleaning up a task's worktree would free, in bytes, or why it couldn't be. */
+export type Reclaimable = { task?: string; size?: number; error?: string }
 
 /** An orchestrator asking to act on another machine; the user allows it once, always (for that pair, or where it
  * sends code to a paired computer's machine, only from its repository to the repository `repo` there), or not. */
@@ -549,6 +576,7 @@ export type AgentMessage =
   /** Asks the hub, which alone has the trigger, to start a Claude cloud session on `text` for a chat's run. */
   | { t: 'cloud.fire'; id: string; text: string }
   | ({ t: 'cloud.check'; id: number } & GithubCheck)
+  | ({ t: 'cloud.step'; id: number } & StepProgress)
   /** The machine's task branches, on connecting and after anything that may change them. */
   | { t: 'branches'; branches: Branch[]; repos?: Repo[] }
   /** Answers a `git.have` with `have`, the repository's `root` and `origin` (see Repo; neither for a folder that
@@ -593,6 +621,8 @@ export type AgentMessage =
   | { t: 'session.events'; id: number; events: TaskEvent[] }
   /** Its newest sessions, answering `sessions.list`. */
   | { t: 'sessions.list'; id: number; sessions: PastSession[] }
+  /** Answers `worktrees`: a task's worktree at a time, then one without `task` once it's through them all. */
+  | ({ t: 'worktrees'; id: number } & Reclaimable)
   /** How a clone goes: git's latest progress line, then the new folder (`path`, home as `~`) or why it failed. */
   | { t: 'repo.clone'; id: number; progress?: string; path?: string; error?: string }
   /** The ports listening, answering `ports` or, after it, `port.stop`, with why that failed. */
@@ -614,8 +644,8 @@ export type HubMessage =
   | { t: 'term.close'; stream: number }
   | { t: 'term.kill'; key: string }
   /** `token` lets an orchestrator call the hub's MCP tools as itself; `trigger`: the hub would answer its
-   * `cloud.fire`. */
-  | { t: 'task.start'; task: Task; token?: string; trigger?: boolean }
+   * `cloud.fire`; `hub`: the hub's own id, which marks its agents' worktrees for its `sweep`. */
+  | { t: 'task.start'; task: Task; token?: string; trigger?: boolean; hub?: string }
   | { t: 'task.follow'; task: Task; completed?: boolean }
   | { t: 'task.diff'; id: string }
   | { t: 'task.pr'; task: Task }
@@ -624,6 +654,8 @@ export type HubMessage =
   | { t: 'cloud.fired'; id: string; url?: string; error?: string }
   /** Checks what cloud runs need of the machine, its accounts too; `id` is the hub's, as for `folder`. */
   | { t: 'cloud.check'; id: number; repo?: string }
+  /** `repo`: the one to verify Codex with. */
+  | { t: 'cloud.step'; id: number; step: CloudStep; repo?: string }
   /** A task as it now is, to the agent that ran it: while the hub is away, that sends its queue as each run ends,
    * telling each message as a `prompt` event that carries its id as `key`. */
   | { t: 'task'; task: Task }
@@ -638,6 +670,8 @@ export type HubMessage =
   /** Removes its worktree, and its branch once merged into the repo's HEAD or its parent's branch; `discard`: the
    * worktree's changes and the branch go, merged or not. */
   | { t: 'task.close'; task: Task; discard?: true }
+  /** On connecting: removes the worktrees marked as this `hub`'s agents' that aren't of its `open` tasks. */
+  | { t: 'sweep'; hub: string; open: string[] }
   /** Moves a chat's worktree into the repository at `repo`, or one it clones (see cloneTarget) into `parent`. */
   | { t: 'task.move'; task: Task; repo: string; parent: string }
   /** Acknowledges a move's result, which the agent otherwise sends again with its next hello. */
@@ -670,6 +704,9 @@ export type HubMessage =
   | { t: 'session.answer'; key: string; id: string; answers: Answers }
   /** Lists the machine's Claude Code and Codex sessions; `id` is the hub's, as for `folder`. */
   | { t: 'sessions.list'; id: number }
+  /** Measures the folders git ignores and a build or install makes again (node_modules, dist…) in the worktrees of
+   * `tasks`, or (`clean`) removes them; `id` is the hub's, as for `folder`. */
+  | { t: 'worktrees'; id: number; tasks: string[]; clean: boolean }
   /** Clones `url` (as typed; see cloneTarget) into a new folder in `parent`; `id` is the hub's, as for `folder`. */
   | { t: 'repo.clone'; id: number; url: string; parent: string }
   /** Lists the ports listening; `id` is the hub's, as for `folder`. */
@@ -763,6 +800,8 @@ export type ClientRequest =
   | { t: 'cloud.trigger'; url?: string; token?: string }
   /** Answered with `cloud.check` to this browser only. */
   | { t: 'cloud.check'; machineId: string; repo?: string }
+  /** Answered with `cloud.step` to this browser only, as it goes and once it ends. */
+  | { t: 'cloud.step'; machineId: string; step: CloudStep; repo?: string }
   | { t: 'join' }
   /** The computers paired with this hub and the hubs it joined; answered with `peers`. */
   | { t: 'peers' }
@@ -799,6 +838,9 @@ export type ClientRequest =
   | { t: 'search'; q: string }
   /** Every online machine's past CLI sessions, answered per machine with `sessions.list` to this browser only. */
   | { t: 'sessions.list' }
+  /** Measures what the machine's finished chats' worktrees could free, or frees it in those of the chats in `clean`;
+   * answered with `worktrees` to this browser only. */
+  | { t: 'worktrees'; machineId: string; clean?: string[] }
   /** Opens one of them as a chat on its machine, in the folder it ran in. */
   | { t: 'session.import'; machineId: string; cli: Cli; session: string; repo: string; title: string }
   /** Answered with `repo.clone` to this browser only; the new folder is added to the machine's `added`. */
@@ -823,6 +865,7 @@ export type ClientMessage =
   /** `error`: why the trigger wasn't saved. */
   | ({ t: 'cloud'; error?: string } & Cloud)
   | ({ t: 'cloud.check'; machineId: string; repo?: string } & GithubCheck)
+  | ({ t: 'cloud.step'; machineId: string; step: CloudStep } & StepProgress)
   /** `self`: this hub's own public key (hex), which its machines go by in other hubs' sidebars. */
   | { t: 'peers'; peers: Peer[]; networks: Peer[]; nearby: Nearby[]; pairing: Pairing[]; self?: string }
   /** `expires`: in ms since the epoch. */
@@ -857,6 +900,7 @@ export type ClientMessage =
   /** The task chats that mention `q`, most recently active first, with a bit of the latest message that does. */
   | { t: 'search'; q: string; hits: { id: string; snippet: string }[] }
   | { t: 'sessions.list'; machineId: string; sessions: PastSession[] }
+  | ({ t: 'worktrees'; machineId: string } & Reclaimable)
   /** `url` as asked. */
   | { t: 'repo.clone'; machineId: string; url: string; progress?: string; path?: string; error?: string }
   /** `host`: where this browser reaches the machine's servers, if it can (`localhost` for the hub's own computer). */

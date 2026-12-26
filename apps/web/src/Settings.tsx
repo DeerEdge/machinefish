@@ -5,12 +5,13 @@ import {
   DEFAULT_FOLDER,
   type MachineState,
   type Settings as SettingsType,
+  type TaskState,
 } from '@machinefish/protocol'
 import { Fragment, useEffect, useState } from 'react'
+import { CleanUp } from './CleanUp'
 import { CloudSetup } from './CloudSetup'
 import s from './Dialog.module.css'
 import { hub } from './hub'
-import type { Run } from './Machines'
 import { checkUpdate, installUpdate, restartLater, running, useUpdate } from './UpdateNotice'
 
 /** Whether this browser or app shows system notifications for chats (on unless turned off): its own setting, not the
@@ -92,15 +93,15 @@ function KeepAwake() {
 
 /** Retention: how long finished chats are kept, here and (opted in) in Claude Code on every machine; whether restored
  * terminals resume their Claude sessions; notifications; how much of a chat loads at a time; and the folder the start
- * form begins with and what chats may do on each machine. Then the cloud's setup. */
+ * form begins with and what chats may do on each machine. Then cleaning up worktrees, and the cloud's setup. */
 export function Settings({
   settings,
   machines,
-  onRun,
+  tasks,
 }: {
   settings: SettingsType
   machines: MachineState[]
-  onRun: Run
+  tasks: TaskState[]
 }) {
   // Only the desktop app knows its version; a browser on the hub has none to show.
   const [version, setVersion] = useState('')
@@ -239,7 +240,8 @@ export function Settings({
           </button>
         </footer>
       </form>
-      <CloudSetup machines={machines} onRun={onRun} />
+      <CleanUp machines={machines} tasks={tasks} />
+      <CloudSetup machines={machines} added={settings.added} />
     </section>
   )
 }

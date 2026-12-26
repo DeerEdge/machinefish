@@ -22,6 +22,12 @@ declare global {
       pathForFile(file: File): string
       /** The system's folder picker, when `machine` is this computer: the folder picked, if any; else undefined. */
       pickFolder(machine: string): Promise<{ path?: string } | undefined>
+      /** Copies text even while another app has the keyboard, which a page can't. */
+      copy(text: string): Promise<void>
+      /** What the clipboard has of a Claude scheduled task's API trigger, and nothing else it may hold. */
+      readTrigger(): Promise<{ url?: string; token?: string }>
+      /** Empties the clipboard if it holds that trigger's token. */
+      clearTrigger(): Promise<void>
       /** Brings the app's window to the front. */
       focus(): Promise<void>
       /** This app's version. */

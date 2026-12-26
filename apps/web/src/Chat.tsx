@@ -1,6 +1,8 @@
 import {
   type Answers,
   CATALOG,
+  CLOUDS,
+  type Cli,
   findModel,
   type Image,
   type MachineState,
@@ -27,6 +29,7 @@ import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import 'katex/dist/katex.min.css'
+import { AgentLogo } from './AgentLogo'
 import {
   type Content,
   contentOf,
@@ -55,7 +58,7 @@ import {
   Thumb,
 } from './ChatImage'
 import { useDictation } from './dictation'
-import { Hub } from './hub'
+import { Hub, hub } from './hub'
 import { ModelOptions } from './ModelOptions'
 import { MAC } from './Search'
 import { STARTS, Subagent, Workspace } from './Subagent'
@@ -67,6 +70,7 @@ type Row =
   | { kind: 'prompt' | 'text' | 'note' | 'error'; key: string; text: string; label?: string }
   | { kind: 'group'; key: string; tools: Tool[] }
   | { kind: 'images'; key: string; images: Picture[]; mine?: boolean }
+  | { kind: 'cloud'; key: string; cli: Cli }
 
 // Runs of these collapse into one row, since each on its own says little.
 type Phrase = [verb: string, one: string, many: string]
@@ -272,7 +276,12 @@ function transcript(events: TaskEvent[]) {
       else if (e.type === 'pr') out.push({ kind: 'note', key, text: `Opened ${e.url}` })
       // The agent's `note`: what /clear did.
       else if (e.type === 'closed' || e.type === 'note') out.push({ kind: 'note', key, text: String(e.text) })
-      else if (e.subtype === 'compact_boundary') out.push({ kind: 'note', key, text: 'Compacted the conversation' })
+      else if (e.type === 'cloud') {
+        const cli = e.cli as Cli
+        if (e.ready) out.push({ kind: 'note', key, text: `${CLOUDS[cli]} is ready` })
+        // The note takes the card's place.
+        else if (events.findLast(o => o.type === 'cloud' && o.cli === cli) === e) out.push({ kind: 'cloud', key, cli })
+      } else if (e.subtype === 'compact_boundary') out.push({ kind: 'note', key, text: 'Compacted the conversation' })
       // One key for all of a reply's partials, so each just updates the row.
       else if (e.type === 'partial' && e.text) out.push({ kind: 'text', key: 'partial', text: String(e.text) })
       // The hub's: the reply so far when its run ended.
@@ -529,6 +538,22 @@ function Prompt({ task, text }: { task: TaskState; text: string }) {
   )
 }
 
+/** Offers to set up a cloud the chat's agent wanted to use; only on this computer's own hub, whose Settings it opens. */
+function CloudCard({ cli }: { cli: Cli }) {
+  const own = useContext(Hub) === hub
+  return (
+    <section className={s.cloud} aria-label={CLOUDS[cli]}>
+      <AgentLogo agent={cli} />
+      <span>{CLOUDS[cli]} isn&apos;t set up</span>
+      {own && (
+        <button type="button" onClick={() => (location.hash = `cloud-${cli}`)}>
+          Set up cloud
+        </button>
+      )}
+    </section>
+  )
+}
+
 /** `task`: the chat's, when its messages may be edited and forked. */
 function Rows({ rows, running, task }: { rows: Row[]; running: boolean; task?: TaskState }) {
   return rows.map(r =>
@@ -551,6 +576,8 @@ function Rows({ rows, running, task }: { rows: Row[]; running: boolean; task?: T
       </div>
     ) : r.kind === 'images' ? (
       <Pictures key={r.key} list={r.images} mine={r.mine} />
+    ) : r.kind === 'cloud' ? (
+      <CloudCard key={r.key} cli={r.cli} />
     ) : r.kind !== 'group' ? (
       <p key={r.key} className={s[r.kind]}>
         {r.text}

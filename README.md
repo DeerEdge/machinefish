@@ -33,13 +33,13 @@ pnpm start
 
 ## Cloud runs
 
-Choose Cloud from a trusted machine with a GitHub checkout. Set each provider up once per account: Settings › Cloud
-lists the steps, each with its status and a button.
+Choose Cloud from a trusted machine with a GitHub checkout. Set each provider up once per account: press Set up in
+Settings › Cloud. It installs the CLIs you're missing, signs you in and shows what's left to do.
 
-- For Codex, connect GitHub in Codex. To use a saved environment in a repository, set
+- For Codex, that is connecting GitHub in Codex. To use a saved environment in a repository, set
   `git config machinefish.codexenv <environment-id>`.
-- For Claude, sign in with claude.ai and follow Settings › Cloud to add a scheduled task's
-  [API trigger](https://code.claude.com/docs/en/routines#add-an-api-trigger). Its scheduled task sets the model and the
+- For Claude, it is creating a scheduled task with an
+  [API trigger](https://code.claude.com/docs/en/routines#add-an-api-trigger). The task sets the model and the
   repositories allowed. Each message starts a new session on the chat's branch. Paired computers can't use the trigger.
 - To run Claude on your own machines instead, set `git config machinefish.claudeenv ccpool_…` in the repository to your
   [self-hosted environment](https://code.claude.com/docs/en/self-hosted-environments) ID. Follow-ups use the same session.

@@ -11,12 +11,24 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { copyFile, lstat, mkdir, open, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { promisify } from 'node:util'
+import { promisify, stripVTControlCharacters } from 'node:util'
 import {
   type Account,
   type AccountCommand,
@@ -29,6 +41,7 @@ import {
   type ChatAccess,
   CLAUDE_TRIGGER,
   type Cli,
+  type CloudStep,
   CODEX_GITHUB,
   type Config,
   cloneTarget,
@@ -99,6 +112,9 @@ const SHELL = process.env.SHELL ?? (process.platform === 'win32' ? 'powershell.e
 for (const key of Object.keys(process.env))
   if (/^(WAVETERM|VSCODE|ITERM|KITTY|WEZTERM|GHOSTTY|ALACRITTY|TERM_SESSION_ID|LC_TERMINAL)/.test(key))
     delete process.env[key]
+// Where the CLIs machinefish installs go; the user's own come first.
+const BIN = path.join(os.homedir(), '.machinefish/bin')
+process.env.PATH = [process.env.PATH, BIN, path.join(os.homedir(), '.local/bin')].join(path.delimiter)
 Object.assign(process.env, { TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'machinefish' })
 // Shells outlive the hub connection and the page, so a reload or hub restart reattaches to them by key; each keeps
 // its recent output to replay. Detached shells beyond MAX_DETACHED are closed, oldest first. `command`: a CLI run
@@ -536,12 +552,27 @@ function shellDir(dir = '') {
   return os.homedir()
 }
 
-/** `input`: what the command reads. */
-function run(cmd: string, args: string[], cwd?: string, timeout?: number, input?: string | Buffer) {
+/** `input`: what the command reads; `onLine` gets the last line of its output as it grows. */
+function run(
+  cmd: string,
+  args: string[],
+  cwd?: string,
+  timeout?: number,
+  input?: string | Buffer,
+  onLine?: (line: string) => void,
+) {
   const done = promisify(execFile)(cmd, args, { cwd, timeout, killSignal: 'SIGKILL', maxBuffer: 64 << 20 })
   // One that exits without reading it all tells why by how it ends, not by breaking the pipe.
   done.child.stdin?.on('error', () => {})
   if (input !== undefined) done.child.stdin?.end(input)
+  if (onLine)
+    done.child.stdout?.on('data', d => {
+      const line = stripVTControlCharacters(`${d}`)
+        .trim()
+        .split(/[\r\n]+/)
+        .at(-1)
+      if (line) onLine(line)
+    })
   return done.then(r => r.stdout.trim())
 }
 const errorText = (e: unknown) => String((e as { stderr?: string }).stderr || e).trim()
@@ -567,6 +598,9 @@ function gitWrite(args: string[], cwd: string) {
 
 // Recorded at creation: the branch the task forked from, or the commit if HEAD was detached.
 const baseKey = (id: string) => `branch.machinefish/${id}.machinefishbase`
+// The id of the hub that started an orchestrator's agent, since several can run agents on one computer: each sweeps up
+// only its own.
+const ownerKey = (id: string) => `branch.machinefish/${id}.machinefishowner`
 // Kept with the branch rather than in memory so follow-ups still resume the conversation after an agent restart.
 const sessionKey = (id: string) => `branch.machinefish/${id}.machinefishsession`
 const cloudKey = (id: string) => `branch.machinefish/${id}.machinefishrun`
@@ -574,6 +608,17 @@ const cloudKey = (id: string) => `branch.machinefish/${id}.machinefishrun`
 const firedKey = (id: string) => `branch.machinefish/${id}.machinefishfired`
 const FIRE_WAIT = 2 * 3_600_000
 const children = new Map<string, ChildProcess>()
+// Each run's process id, for any other agent on this computer, or this one restarted, to see it's still going.
+const RUNS = path.join(os.homedir(), '.machinefish', 'runs')
+mkdirSync(RUNS, { recursive: true })
+const pidFile = (id: string) => path.join(RUNS, id)
+function alive(id: string) {
+  try {
+    return process.kill(Number(readFileSync(pidFile(id), 'utf8')) || Number.NaN, 0)
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM' // it's another user's
+  }
+}
 // Runs stopped while their worktree was still being prepared, which then end before they spawn.
 const stopped = new Set<string>()
 // Runs still being prepared, which a hello names as running too so the hub doesn't count them out.
@@ -848,6 +893,8 @@ function spawnRun(
   const stderr = cloud ? 'pipe' : 'inherit'
   const child = spawnProcess(cmd, args, { cwd: path.join(WORKTREES, id), env, stdio: [stdin, 'pipe', stderr] })
   children.set(id, child)
+  if (child.pid) writeFileSync(pidFile(id), String(child.pid))
+  child.on('exit', () => rmSync(pidFile(id), { force: true }))
   let told = ''
   let remote: 'running' | 'done' | 'failed' | undefined
   let saved: Promise<unknown> | undefined
@@ -1237,7 +1284,7 @@ async function firstCommit(repo: string, name: string) {
   await gitWrite([...author, 'commit', '--allow-empty', '-m', 'Initial commit'], repo)
 }
 
-async function runTask(task: Task, token?: string, trigger?: boolean) {
+async function runTask(task: Task, token?: string, trigger?: boolean, hubId?: string) {
   // A stop that came after this task's last run ended isn't for this one.
   stopped.delete(task.id)
   preparing.add(task.id)
@@ -1275,6 +1322,7 @@ async function runTask(task: Task, token?: string, trigger?: boolean) {
     const start = sent ? [dir, branch] : ['-b', branch, ...(task.ref ? ['--end-of-options', dir, task.ref] : [dir])]
     await gitWrite(['worktree', 'add', ...start], repo)
     await gitWrite(['config', baseKey(task.id), base], repo)
+    if (task.parentId && hubId) await gitWrite(['config', ownerKey(task.id), hubId], repo)
     reportBranches()
     if (task.session && transcript) {
       // Claude Code resumes only the sessions of the folder it runs in, so the worktree gets a copy to carry on.
@@ -1525,7 +1573,7 @@ async function closeTask(
   if (!TASK_ID.test(id)) throw new Error('not a task id')
   // A terminal's agents have the terminal for a parent, which has no branch.
   const parent = parentId && TASK_ID.test(parentId) ? parentId : undefined
-  if (children.has(id)) throw new Error('still running')
+  if (children.has(id) || preparing.has(id) || alive(id)) throw new Error('still running')
   const dir = path.join(WORKTREES, id)
   const cwd = expandHome(repo)
   shells.get(id)?.pty.kill()
@@ -1535,24 +1583,135 @@ async function closeTask(
   if (!existsSync(cwd)) throw new Error(`There's no folder ${repo} on this machine`)
   if (await stat(dir).catch(() => undefined)) {
     if (!discard) await commitAll(dir, prompt)
-    await gitWrite(['worktree', 'remove', '--force', dir], cwd)
+    // Not in turn with git's other writes: deleting a large node_modules would hold up the tasks starting meanwhile.
+    await run('git', ['worktree', 'remove', '--force', dir], cwd)
   }
   await gitWrite(['worktree', 'prune'], cwd)
   await rm(path.join(IMAGES, id), { recursive: true, force: true })
   const branch = `machinefish/${id}`
-  const merged = (into: string) =>
-    run('git', ['merge-base', '--is-ancestor', branch, into], cwd)
-      .then(() => true)
-      .catch(() => false)
   // Where it started, too: on another machine than its parent, that is all of the parent's branch there is.
   const base = await run('git', ['config', baseKey(id)], cwd).catch(() => '')
-  const into = ['HEAD', ...(parent ? [`machinefish/${parent}`] : []), ...(base ? [base] : [])]
-  if (!discard && !(await Promise.all(into.map(merged))).includes(true)) {
+  const into = [...MAINS, ...(parent ? [`machinefish/${parent}`] : []), ...(base ? [base] : [])]
+  if (!discard && !(await mergedInto(branch, into, cwd))) {
     keepRepo(repo)
     return true
   }
   await gitWrite(['branch', '-D', branch], cwd)
   return false
+}
+
+// What a build or install makes again; only where git ignores it, so nothing committed or worth committing goes.
+const REBUILT = new Set(
+  'node_modules dist build out target release coverage .next .nuxt .turbo .vite .cache __pycache__'.split(' '),
+)
+/** Measures, or (`clean`) removes, those folders in finished tasks' worktrees, one at a time to go easy on the disk. */
+async function cleanUp(id: number, tasks: string[], clean: boolean) {
+  for (const task of tasks) {
+    // Another computer's hub has no say over what's in this one's worktrees.
+    if (SHARED || !TASK_ID.test(task) || children.has(task) || preparing.has(task)) continue
+    const dir = path.join(WORKTREES, task)
+    if (!existsSync(path.join(dir, '.git'))) continue
+    try {
+      const args = ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']
+      const dirs = (await run('git', args, dir))
+        .split('\0')
+        .filter(f => f.endsWith('/') && REBUILT.has(path.basename(f)))
+        .map(f => path.join(dir, f))
+      if (clean) for (const d of dirs) await rm(d, { recursive: true, force: true })
+      const sizes = clean || !dirs.length ? '' : await run('du', ['-sk', ...dirs])
+      const size = sizes.split('\n').reduce((sum, l) => sum + (Number.parseInt(l, 10) || 0) * 1024, 0)
+      send({ t: 'worktrees', id, task, size })
+    } catch (e) {
+      send({ t: 'worktrees', id, task, error: errorText(e) })
+    }
+  }
+  send({ t: 'worktrees', id })
+}
+
+// What a branch counts as merged into, besides what it started from; a repository may lack some.
+const MAINS = ['HEAD', 'main', 'master', 'origin/HEAD']
+/** How `branch` is merged into any of `into`: whole, or squashed, when merging it would change nothing. */
+async function mergedInto(branch: string, into: string[], cwd: string) {
+  for (const ref of into)
+    if (
+      await run('git', ['merge-base', '--is-ancestor', branch, ref], cwd).then(
+        () => true,
+        () => false,
+      )
+    )
+      return 'whole'
+  for (const ref of into) {
+    const tree = await run('git', ['rev-parse', '--verify', '-q', `${ref}^{tree}`], cwd).catch(() => '')
+    // Fails on a conflict, and in a git before 2.38.
+    if (tree && (await run('git', ['merge-tree', '--write-tree', ref, branch], cwd).catch(() => '')) === tree)
+      return 'squashed'
+  }
+}
+/** The commit each ref names, or '' for one there isn't: asked apart, as git stops at the first it lacks. */
+const commitsOf = (refs: string[], cwd: string) =>
+  Promise.all(refs.map(ref => run('git', ['rev-parse', '--verify', '-q', `${ref}^{commit}`], cwd).catch(() => '')))
+// Whether each branch was merged when last looked, by its repository and name, and the commits that was of.
+const mergedAt = new Map<string, { of: string; merged: Promise<boolean> }>()
+/** Whether a task's branch has commits of its own that are all merged; looked at again only once a branch moves. */
+async function isMerged(id: string, cwd: string, mains: string[]) {
+  const branch = `machinefish/${id}`
+  const base = await run('git', ['config', baseKey(id)], cwd).catch(() => '')
+  const into = [...MAINS, ...(base ? [base] : [])]
+  const of = [...mains, ...(await commitsOf([branch, base], cwd))].join()
+  const key = `${cwd}:${id}`
+  const known = mergedAt.get(key)
+  if (known?.of === of) return known.merged
+  const look = async () => {
+    const how = await mergedInto(branch, into, cwd)
+    // One with no start recorded is a finished agent's, brought from another machine.
+    if (how !== 'whole' || !base) return !!how
+    // One without commits yet is in what it started from, but not done: its log has only where it began.
+    const log = await run('git', ['log', '-g', '--format=%H', branch, '--'], cwd).catch(() => '')
+    return new Set(log.split('\n')).size > 1
+  }
+  const merged = look()
+  mergedAt.set(key, { of, merged })
+  return merged
+}
+
+// Worktrees are removed one at a time, so many at once don't swamp the disk; `cleanups` counts those still to go.
+let cleaning = Promise.resolve()
+let cleanups = 0
+/** Closes a task once those before it are, then tells the hub the branches left when none remain. */
+function closeInTurn(...args: Parameters<typeof closeTask>) {
+  cleanups++
+  const done = cleaning.then(() => closeTask(...args))
+  cleaning = done
+    .then(
+      () => {},
+      () => {},
+    )
+    .then(() => {
+      if (!--cleanups) reportBranches()
+    })
+  return done
+}
+/** Removes the worktrees left of agents `hubId` started and closed, or no longer has (see the `sweep` message), as
+ * closing them would, and git's records of worktrees that are gone. */
+async function sweep(hubId: string, open: string[]) {
+  for (const id of await readdir(WORKTREES).catch(() => [])) {
+    // One the hub started since it listed them is in `chats`.
+    if (!TASK_ID.test(id) || open.includes(id) || chats.has(id)) continue
+    const dir = path.join(WORKTREES, id)
+    const paths = await run('git', ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], dir)
+      .then(out => out.split('\n'))
+      .catch(() => [])
+    // Half removed, it's no worktree, and git would take the repository around it, if any, for its own.
+    if (paths[0] !== (await realpath(dir).catch(() => '')) || path.basename(paths[1]) !== '.git') continue
+    const owner = await run('git', ['config', ownerKey(id)], dir).catch(() => '')
+    if (!hubId || owner !== hubId) continue
+    await closeInTurn({ id, repo: shown(path.dirname(paths[1])), prompt: 'Work in progress' }).then(
+      () => console.log(`removed the worktree left of ${id}`),
+      e => console.error(`couldn't remove the worktree left of ${id}:`, errorText(e)),
+    )
+  }
+  for (const { path: repo } of (await readBranches()).repos)
+    await gitWrite(['worktree', 'prune'], expandHome(repo)).catch(e => console.error('prune:', errorText(e)))
 }
 
 // Repositories that kept a closed task's branch, so it's still listed once no worktree leads to it.
@@ -1584,6 +1743,13 @@ async function identity(cwd: string) {
   if (!roots.get(cwd)) roots.set(cwd, await run('git', ['rev-list', '--max-parents=0', 'HEAD'], cwd).catch(() => ''))
   return { origin: origin || undefined, root: roots.get(cwd)?.split('\n')[0] || undefined }
 }
+/** The .git folder of the repository `dir` is in. A worktree's own .git file names it, which saves a git process for
+ * each of what may be hundreds. */
+const gitDirOf = async (dir: string) =>
+  /^gitdir: (.*)\/worktrees\/[^/]+$/m.exec(await readFile(path.join(dir, '.git'), 'utf8').catch(() => ''))?.[1] ??
+  run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], dir).catch(() => '')
+// How far each branch is ahead, by the commits compared, which never changes.
+let aheads = new Map<string, number>()
 /** The task branches in the repositories of the open worktrees, of closed tasks' kept branches, the default folders
  * and those the user added, with how far each is ahead of what its repository has checked out. */
 async function readBranches() {
@@ -1594,40 +1760,59 @@ async function readBranches() {
     settings.folders?.[info.id] ?? DEFAULT_FOLDER,
     ...(settings.added?.[info.id] ?? []),
   ]
-  const gitDirs = await Promise.all(
-    dirs.map(d =>
-      run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], expandHome(d)).catch(() => ''),
-    ),
-  )
+  const gitDirs = await Promise.all(dirs.map(d => gitDirOf(expandHome(d))))
+  const counted = new Map<string, number>()
   const branches: Branch[] = []
   const repos: Repo[] = []
-  for (const gitDir of new Set(gitDirs.filter(d => path.basename(d) === '.git'))) {
+  for (const gitDir of new Set(gitDirs.filter(d => path.basename(d) === '.git' && existsSync(d)))) {
     const cwd = path.dirname(gitDir)
     const pool = await run('git', ['config', 'machinefish.claudeenv'], cwd).catch(() => '')
     repos.push({ path: shown(cwd), ...(await identity(cwd)), pool: !!pool || undefined })
     const base = await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], cwd).catch(() => 'HEAD')
+    const head = await run('git', ['rev-parse', '-q', '--verify', 'HEAD'], cwd).catch(() => '')
     // A repository git can't read (a broken .git) has none to list, and mustn't hide the others'.
     const refs = await run(
       'git',
-      ['for-each-ref', '--format=%(refname:lstrip=3)', 'refs/heads/machinefish/'],
+      ['for-each-ref', '--format=%(refname:lstrip=3) %(objectname)', 'refs/heads/machinefish/'],
       cwd,
     ).catch(() => '')
-    for (const id of refs.split('\n').filter(id => TASK_ID.test(id))) {
-      const ahead = Number(await run('git', ['rev-list', '--count', `HEAD..machinefish/${id}`], cwd))
+    const mains = await commitsOf(MAINS, cwd)
+    for (const [id, sha] of refs.split('\n').map(r => r.split(' '))) {
+      if (!TASK_ID.test(id)) continue
+      const range = `${head}..${sha}`
+      const ahead =
+        aheads.get(range) ?? Number(await run('git', ['rev-list', '--count', range], cwd).catch(() => Number.NaN))
+      // Deleted since they were listed, as its agent closed.
+      if (Number.isNaN(ahead)) continue
+      counted.set(range, ahead)
       const dir = path.join(WORKTREES, id)
       const worktree = existsSync(dir)
       const changes =
         worktree && !!(await run('git', ['--no-optional-locks', 'status', '--porcelain'], dir).catch(() => ''))
-      branches.push({ id, repo: shown(cwd), base, ahead, worktree, changes })
+      branches.push({ id, repo: shown(cwd), base, ahead, worktree, changes, merged: await isMerged(id, cwd, mains) })
     }
   }
+  aheads = counted
   return { branches, repos }
 }
-const reportBranches = () =>
-  readBranches().then(
-    ({ branches, repos }) => send({ t: 'branches', branches, repos }),
-    e => console.error('branches:', errorText(e)),
-  )
+let reporting: Promise<void> | undefined
+let stale = false
+/** Reads take seconds with many worktrees, so changes that come during one share a single read after it. */
+function reportBranches(): Promise<void> {
+  if (reporting) stale = true
+  reporting ??= readBranches()
+    .then(
+      ({ branches, repos }) => void send({ t: 'branches', branches, repos }),
+      e => console.error('branches:', errorText(e)),
+    )
+    .then(() => {
+      reporting = undefined
+      if (!stale) return
+      stale = false
+      return reportBranches()
+    })
+  return reporting
+}
 
 // A commit, by its SHA-1 or SHA-256 name.
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/
@@ -1990,7 +2175,7 @@ const ACCOUNT_COMMANDS: Record<AccountCommand, string[]> = {
   'codex logout': ['codex', 'logout'],
   // Claude Code runs a command it's started with, which asks before it sends anything.
   'claude /web-setup': ['claude', '/web-setup'],
-  'gh auth login --web': ['gh', 'auth', 'login', '--web'],
+  'gh auth login --web': ['gh', 'auth', 'login', '--web', '--hostname', 'github.com', '--git-protocol', 'https'],
 }
 // Not starting with a hyphen, so a name can't pass as a flag; plugins' servers are `plugin:<plugin>:<server>` and
 // claude.ai connectors `claude.ai <name>`, which only sign in.
@@ -2030,7 +2215,131 @@ async function checkGithub(repo?: string): Promise<GithubCheck> {
     repo ? githubOrigin(dir).then(...ok) : false,
   ])
   const dry = [...NO_HOOKS, 'push', '--dry-run', 'origin', 'HEAD:refs/heads/machinefish/check']
-  return { gh, origin, push: origin && (await run('git', dry, dir, 60_000).then(...ok)) }
+  return { gh, push: origin && (await run('git', dry, dir, 60_000).then(...ok)) }
+}
+
+type Tell = (progress: string) => void
+const INSTALL_MS = 15 * 60_000
+async function download(url: string) {
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`Couldn't download ${url} (HTTP ${res.status})`)
+  return res
+}
+const installer =
+  (cmd: string, ...args: string[]) =>
+  (tell: Tell) =>
+    run(cmd, args, os.homedir(), INSTALL_MS, '', tell)
+/** A provider's own install script, run as its docs do; it checks what it downloads. */
+const script = (url: string) => async (tell: Tell) =>
+  process.platform === 'win32'
+    ? installer('powershell', '-ExecutionPolicy', 'ByPass', '-c', `irm ${url}.ps1 | iex`)(tell)
+    : run(
+        'env',
+        ['CODEX_NON_INTERACTIVE=1', 'bash'],
+        os.homedir(),
+        INSTALL_MS,
+        await (await download(`${url}.sh`)).text(),
+        tell,
+      )
+/** GitHub CLI's latest release for this machine, into BIN. */
+async function ghRelease(tell: Tell) {
+  const release = await (await download('https://api.github.com/repos/cli/cli/releases/latest')).json()
+  const system = { darwin: 'macOS', linux: 'linux', win32: 'windows' }[process.platform as string]
+  const name = new RegExp(`_${system}_${process.arch === 'x64' ? 'amd64' : process.arch}\\.(zip|tar\\.gz)$`)
+  const asset = release.assets.find((a: { name: string }) => name.test(a.name))
+  if (!asset) throw new Error('GitHub CLI has no release for this computer')
+  const parts: Uint8Array[] = []
+  let size = 0
+  for await (const part of (await download(asset.browser_download_url)).body ?? []) {
+    parts.push(part)
+    size += part.length
+    tell(`${Math.floor((size / asset.size) * 100)}%`)
+  }
+  const file = Buffer.concat(parts)
+  if (asset.digest !== `sha256:${createHash('sha256').update(file).digest('hex')}`)
+    throw new Error("GitHub CLI's download doesn't match its checksum")
+  await mkdir(BIN, { recursive: true })
+  const dir = await mkdtemp(path.join(BIN, '.gh-'))
+  try {
+    await writeFile(path.join(dir, asset.name), file)
+    await run('tar', ['-xf', asset.name], dir)
+    const gh = (await readdir(dir, { recursive: true })).find(f => /(^|[\\/])bin[\\/]gh(\.exe)?$/.test(f))
+    if (!gh) throw new Error("GitHub CLI's download has no gh in it")
+    renameSync(path.join(dir, gh), path.join(BIN, path.basename(gh)))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+// Each CLI's official installs, the next tried when one isn't there or fails.
+const INSTALLS: Record<Exclude<CloudStep, 'verify'>, ((tell: Tell) => Promise<unknown>)[]> = {
+  gh: [installer('brew', 'install', 'gh'), ghRelease],
+  claude: [script('https://claude.ai/install')],
+  codex: [
+    installer('brew', 'install', '--cask', 'codex'),
+    installer('npm', 'install', '-g', '@openai/codex'),
+    script('https://chatgpt.com/codex/install'),
+  ],
+}
+async function install(tool: keyof typeof INSTALLS, tell: Tell) {
+  let failed: unknown
+  for (const attempt of INSTALLS[tool])
+    try {
+      await attempt(tell)
+      return await run(WHICH, [tool]).catch(() => {
+        throw new Error(`Installed, but ${tool} isn't on this machine's PATH`)
+      })
+    } catch (e) {
+      failed = e
+    }
+  throw failed
+}
+
+/** Runs a tiny Codex cloud task, which alone tells whether it can read the repository. */
+async function verifyCodex(repo = '') {
+  if (!repo) throw new Error('Add a GitHub repository in the sidebar first')
+  const dir = expandHome(repo)
+  await githubOrigin(dir)
+  const env = await run('git', ['config', 'machinefish.codexenv'], dir).catch(() => '')
+  const args = ['exec', '--cloud', '--json', ...(env ? ['--env', env] : []), '--']
+  const out = await run(
+    'codex',
+    [...args, 'machinefish setup check: reply OK and change nothing.'],
+    dir,
+    INSTALL_MS,
+    '',
+  )
+    // Codex tells why on either stream.
+    .catch(e => {
+      throw cloudError(`${e.stdout}${e.stderr}`) === CODEX_GITHUB ? new Error(CODEX_GITHUB) : e
+    })
+  if (cloudError(out) === CODEX_GITHUB) throw new Error(CODEX_GITHUB)
+  if (!out.includes('"turn.completed"')) throw new Error("Codex's cloud task didn't finish")
+}
+
+// Each setup step under way and the request it answers: the latest, as a page opened again asks again.
+const steps = new Map<CloudStep, number>()
+async function cloudStep(id: number, step: CloudStep, repo?: string) {
+  const underway = steps.has(step)
+  steps.set(step, id)
+  if (underway) return
+  let last = ''
+  const tell = (progress: string) => {
+    if (progress === last) return
+    last = progress
+    send({ t: 'cloud.step', id: steps.get(step) ?? id, progress: progress.slice(0, 200) })
+  }
+  const error = await (step === 'verify' ? verifyCodex(repo) : install(step, tell)).then(
+    () => undefined,
+    e =>
+      errorText(e)
+        .split('\n')
+        .at(-1)
+        ?.replace(/^Error: /, '')
+        .slice(0, 300),
+  )
+  await reportAccounts()
+  send({ t: 'cloud.step', id: steps.get(step) ?? id, error })
+  steps.delete(step)
 }
 
 // The local model servers Codex can use, and where each lists its models.
@@ -2038,12 +2347,12 @@ const SERVERS = {
   ollama: ['http://127.0.0.1:11434/api/tags', 'models', 'name'],
   lmstudio: ['http://127.0.0.1:1234/v1/models', 'data', 'id'],
 } as const
+const WHICH = process.platform === 'win32' ? 'where' : 'which'
 /** What the machine has to run models with; API keys only as whether their env var is set. */
 async function readRuntimes(): Promise<Runtimes> {
-  const which = process.platform === 'win32' ? 'where' : 'which'
   const found = await Promise.all(
     ['claude', 'codex', 'gemini'].map(cli =>
-      run(which, [cli]).then(
+      run(WHICH, [cli]).then(
         () => cli,
         () => '',
       ),
@@ -2429,6 +2738,7 @@ function connect(attempt = 0) {
         found => send({ t: 'sessions.list', id: msg.id, sessions: found.map(s => ({ ...s, cwd: shown(s.cwd) })) }),
         () => send({ t: 'sessions.list', id: msg.id, sessions: [] }),
       )
+    else if (msg.t === 'worktrees') cleanUp(msg.id, msg.tasks, msg.clean)
     else if (msg.t === 'repo.clone') {
       const { id } = msg
       cloneRepo(msg.url, msg.parent, progress => send({ t: 'repo.clone', id, progress })).then(
@@ -2489,7 +2799,7 @@ function connect(attempt = 0) {
       early.set(id, [])
       const started =
         msg.t === 'task.start'
-          ? runTask(msg.task, msg.token, msg.trigger)
+          ? runTask(msg.task, msg.token, msg.trigger, msg.hub)
           : continueTask(msg.task, msg.prompt, msg.token, msg.images, msg.trigger)
       // Its Claude has its prompt by now; without one (it failed, or ran Codex) they go back to the hub.
       started.finally(() => {
@@ -2503,8 +2813,10 @@ function connect(attempt = 0) {
     else if (msg.t === 'cloud.check') {
       if (SHARED) return
       reportAccounts()
-      reportBranches()
+      if (msg.repo) reportBranches()
       checkGithub(msg.repo).then(found => send({ t: 'cloud.check', id: msg.id, ...found }))
+    } else if (msg.t === 'cloud.step') {
+      if (!SHARED && (msg.step === 'verify' || Object.hasOwn(INSTALLS, msg.step))) cloudStep(msg.id, msg.step, msg.repo)
     } else if (msg.t === 'task.stop') {
       const child = children.get(msg.id)
       if (child) {
@@ -2523,12 +2835,11 @@ function connect(attempt = 0) {
       }
     } else if (msg.t === 'task.pr') openPr(msg.task)
     else if (msg.t === 'task.close')
-      closeTask(msg.task, msg.discard)
-        .then(
-          kept => send({ t: 'task.closed', id: msg.task.id, kept }),
-          e => send({ t: 'task.closed', id: msg.task.id, kept: true, error: errorText(e) }),
-        )
-        .then(reportBranches)
+      closeInTurn(msg.task, msg.discard).then(
+        kept => send({ t: 'task.closed', id: msg.task.id, kept }),
+        e => send({ t: 'task.closed', id: msg.task.id, kept: true, error: errorText(e) }),
+      )
+    else if (msg.t === 'sweep') sweep(msg.hub, msg.open).catch(e => console.error('sweep:', errorText(e)))
     else if (msg.t === 'branch.merge' || msg.t === 'branch.delete')
       (msg.t === 'branch.merge'
         ? mergeBranch(msg.repo, msg.id, msg.prompt)

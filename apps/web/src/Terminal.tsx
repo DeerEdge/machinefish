@@ -4,7 +4,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal as XTerm } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import d from './Dialog.module.css'
 import { hub } from './hub'
@@ -23,14 +23,22 @@ const themeFromTokens = () => ({
 // Bare when safe, else single-quoted, like the paths other terminals type for dropped files.
 const shellQuote = (path: string) => (/^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`)
 
-type Props = { machineId: string; shellKey: string; cwd?: string; command?: TerminalCommand; focus?: boolean }
+type Props = {
+  machineId: string
+  shellKey: string
+  cwd?: string
+  command?: TerminalCommand
+  focus?: boolean
+  onScreen?: (text: string) => void
+}
 // Terminals whose command was started: a block mounted again, as when switching back to the
 // workspace, reattaches instead of running it a second time.
 const started = new Set<string>()
 
 /** A shell on `machineId` (or `command` in place of one), named by `shellKey`: it survives reloads and hub restarts
- * until killed with that key. `focus`: it takes the keyboard as it opens. */
-export function Terminal({ machineId, shellKey, cwd, command, focus }: Props) {
+ * until killed with that key. `focus`: it takes the keyboard as it opens; `onScreen` gets what it shows as that
+ * changes. */
+export function Terminal({ machineId, shellKey, cwd, command, focus, onScreen }: Props) {
   const el = useRef<HTMLDivElement>(null)
   const term = useRef<XTerm>(null)
   // Only as it opens: after a reload every terminal opens at once, and only the focused block's may take the keyboard.
@@ -41,6 +49,11 @@ export function Terminal({ machineId, shellKey, cwd, command, focus }: Props) {
   const [dropping, setDropping] = useState(false)
   // Only the desktop app can tell a dropped file's path; a browser keeps its default.
   const pathForFile = window.machinefish?.pathForFile
+  const drawn = useEffectEvent((xterm: XTerm) => {
+    const { active } = xterm.buffer
+    const line = (_: unknown, i: number) => active.getLine(active.baseY + i)?.translateToString(true)
+    onScreen?.(Array.from({ length: xterm.rows }, line).join('\n'))
+  })
 
   useEffect(() => {
     const xterm = new XTerm({
@@ -104,7 +117,7 @@ export function Terminal({ machineId, shellKey, cwd, command, focus }: Props) {
         if (lost && msg.machines.some(m => m.id === machineId && m.online)) reattach()
       } else if (msg.t === 'machine' && lost && msg.machine.id === machineId && msg.machine.online) reattach()
     })
-    const offBytes = hub.onBytes((id, data) => id === stream && xterm.write(data))
+    const offBytes = hub.onBytes((id, data) => id === stream && xterm.write(data, () => drawn(xterm)))
     const input = xterm.onData(d => stream && hub.sendBytes(stream, encoder.encode(d)))
     const resize = new ResizeObserver(() => {
       fit.fit()
