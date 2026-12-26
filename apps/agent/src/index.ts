@@ -2443,9 +2443,42 @@ let sessions: TerminalSession[] = []
 let settings: Settings = {}
 /** This machine's access level for a run as it starts, so a change applies from the next run on; anything else the
  * hub might send counts as sandboxed, as do another computer's chats. */
-function access(task: Task): ChatAccess {
+function access(task?: Task): ChatAccess {
   const level = settings.access?.[info.id]
-  return !SHARED && !task.peer && (level === 'tools' || level === 'full') ? level : 'sandboxed'
+  return !SHARED && !task?.peer && (level === 'tools' || level === 'full') ? level : 'sandboxed'
+}
+
+/** An orchestrator's `run`: a shell command, answered with its exit code and the last of its output. */
+function runCommand({ id, command, cwd, timeout }: Extract<HubMessage, { t: 'run' }>) {
+  // A relative folder is from home, not from wherever the agent started.
+  const dir = path.resolve(os.homedir(), expandHome(cwd))
+  const fail = (error: string) => send({ t: 'run', id, error })
+  if (access() !== 'full') return fail("chat access here isn't Full access")
+  if (!existsSync(dir)) return fail(`there's no folder ${cwd}`)
+  // Detached, so a timeout stops all it started; Windows has no process groups.
+  const child = spawnProcess(SHELL, ['-c', command], {
+    cwd: dir,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: process.platform !== 'win32',
+  })
+  let output = ''
+  for (const stream of [child.stdout, child.stderr])
+    stream?.setEncoding('utf8').on('data', chunk => (output = (output + chunk).slice(-4096)))
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    try {
+      if (child.pid) process.kill(-child.pid, 'SIGKILL')
+    } catch {
+      child.kill('SIGKILL')
+    }
+  }, timeout * 1000)
+  child.on('error', e => fail(e.message))
+  child.on('close', code => {
+    clearTimeout(timer)
+    const note = timedOut ? `\n[killed after ${timeout} s]` : ''
+    send({ t: 'run', id, code: code ?? (timedOut ? 124 : 1), output: output + note })
+  })
 }
 // The hub's session.watch requests by its id, which end with its connection, and the file each follows: from when its
 // session is listed (a restored terminal's shows up a moment later) and anew when the terminal starts another session.
@@ -2819,7 +2852,10 @@ function connect(attempt = 0) {
       if (msg.repo) reportBranches()
       checkGithub(msg.repo).then(found => send({ t: 'cloud.check', id: msg.id, ...found }))
     } else if (msg.t === 'cloud.step') {
-      if (!SHARED && (msg.step === 'verify' || Object.hasOwn(INSTALLS, msg.step))) cloudStep(msg.id, msg.step, msg.repo)
+      // A paired hub may have installs made, as its terminals here could; the hub decides for whom.
+      if (msg.step === 'verify' ? !SHARED : Object.hasOwn(INSTALLS, msg.step)) cloudStep(msg.id, msg.step, msg.repo)
+    } else if (msg.t === 'run') {
+      runCommand(msg)
     } else if (msg.t === 'task.stop') {
       const child = children.get(msg.id)
       if (child) {

@@ -598,6 +598,8 @@ export type AgentMessage =
       size?: number
       error?: string
     }
+  /** Answers `run`: the command's exit code and last output, or why it didn't run; `id` is the hub's. */
+  | { t: 'run'; id: number; code?: number; output?: string; error?: string }
   /** How merging or deleting a branch went, for the user. */
   | { t: 'notice'; text: string }
   | { t: 'task.diff'; id: string; diff: string; error?: string }
@@ -657,6 +659,8 @@ export type HubMessage =
   | { t: 'cloud.fired'; id: string; url?: string; error?: string }
   /** Checks what cloud runs need of the machine, its accounts too; `id` is the hub's, as for `folder`. */
   | { t: 'cloud.check'; id: number; repo?: string }
+  /** An orchestrator's shell command, run only where chats have full access; `timeout`: in seconds. */
+  | { t: 'run'; id: number; command: string; cwd: string; timeout: number }
   /** `repo`: the one to verify Codex with. */
   | { t: 'cloud.step'; id: number; step: CloudStep; repo?: string }
   /** A task as it now is, to the agent that ran it: while the hub is away, that sends its queue as each run ends,

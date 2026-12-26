@@ -36,7 +36,8 @@ work in parallel right away, and follow up with read and send. Wait with wait, n
 any: true returns at each finish, so you can merge that one or start what it unblocks. Check machines first: other \
 chats share them, so spread work over those with free slots; its recommended list \
 weighs free slots, whether a machine has your repository and plan limits (shared by machines on one subscription), \
-but the choice is yours. Machine "cloud" runs a worker in its provider's cloud, taking no machine's slot: \
+but the choice is yours. run runs a shell command on a \
+machine with Full access, e.g. to install what's missing there. Machine "cloud" runs a worker in its provider's cloud, taking no machine's slot: \
 where the machines tool says a provider's is ready, prefer it for development work in parallel, and keep browser and \
 computer use, posting, and what needs local files or accounts on machines. When a tool says a provider's cloud isn't \
 set up, the user already has a Set up cloud button for it in this chat: say in one sentence that it isn't set up and \
