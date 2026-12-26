@@ -572,6 +572,7 @@ function startTask({ role, ...fields }: StartFields) {
     // Its id, unless a branch another machine sent already waits for it under one.
     id: crypto.randomUUID().slice(0, 8),
     ...fields,
+    ...(fields.cloud && { cloudRun: crypto.randomUUID() }),
     role,
     // Its model's, or an imported session's; Claude's (unset) for its default.
     cli: (fields.session ? fields.cli : findModel(fields.model)?.cli) === 'codex' ? 'codex' : undefined,
@@ -593,6 +594,7 @@ function sendPrompt(task: TaskState, prompt: string, images: Image[] = [], key?:
   const agent = agentSockets.get(task.machineId)
   if (agent?.readyState !== WebSocket.OPEN || task.status === 'running' || moving.has(task.id)) return false
   task.status = 'running'
+  if (task.cloud) task.cloudRun = crypto.randomUUID()
   bump(task.id)
   // Images are kept in the task's folder, so its chat can show them after a reload and they go with the task; other
   // files only by name.
@@ -631,6 +633,7 @@ function steer(task: TaskState, prompt: string) {
   const ready =
     !prompt.trimStart().startsWith('/') &&
     task.status === 'running' &&
+    !task.cloud &&
     task.cli !== 'codex' &&
     !task.queue?.length &&
     !moving.has(task.id) &&
@@ -1356,6 +1359,7 @@ agents.on('connection', (ws, req: IncomingMessage) => {
         netTx: [],
         ...prev,
         ...msg.machine,
+        cloud: msg.machine.cloud,
         online: true,
         remote: remote.has(ws) || undefined,
         peer: key,
@@ -1369,11 +1373,20 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       const ran = [...tasks.values()].filter(t => t.machineId === id && t.status === 'running' && !stopping.has(t.id))
       // What happened while it was away first: a run that ended meanwhile ends as it did.
       for (const report of msg.outbox ?? []) onReport(report, true)
-      // Runs the agent no longer has (it restarted) will never finish, so stop showing them as running.
+      // Only local runs end with their agent. A cloud turn can still push its result after a restart.
       const own = [...tasks.values()].filter(t => t.machineId === machine?.id)
       for (const task of own) {
         const runs = msg.running.includes(task.id)
-        if (task.status === 'running' && !runs) runEnded(task, false, true)
+        if (task.status === 'running' && !runs) {
+          if (!task.cloud || stopping.has(task.id)) {
+            if (task.cloud) note(task, 'Stopped following. Check the cloud session to cancel the run.')
+            runEnded(task, false, true)
+          } else if (!key && machine.cloud === 'both') {
+            // A Codex result can reach us just before its machine loses the connection during the pull.
+            const last = task.events.findLast(e => e.type === 'prompt' || e.type === 'result')
+            json(ws, { t: 'task.follow', task: taskOnly(task), completed: last?.type === 'result' && !last.is_error })
+          }
+        }
         // One it went on to from the chat's queue while this hub was away.
         else if (runs && task.status !== 'running') {
           task.status = 'running'

@@ -793,7 +793,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
   const queue = onSend ? [] : (task.queue ?? [])
   const offline = !onSend && machine?.online === false
   // A running Claude reads a message between its steps, unless others wait to go first; Codex's runs take none.
-  const steers = running && task.cli !== 'codex' && !queue.length && !!machine?.steers
+  const steers = running && !task.cloud && task.cli !== 'codex' && !queue.length && !!machine?.steers
   // `now`: into a running Claude's turn rather than the queue, which shows what waits.
   const send = (typed = text, now = false) => {
     const [, name = '', arg = ''] = /^\/(\w+)\s*(.*)$/s.exec(typed.trim()) ?? []
@@ -1111,7 +1111,8 @@ export function Chat({
         </ChatTask>
         {task.status === 'running' && !live?.text && (
           <p className={s.working} aria-live="polite">
-            <i className={s.dot} data-status="running" /> {live?.thinking ? 'Thinking…' : 'Working…'}
+            <i className={s.dot} data-status="running" />{' '}
+            {task.cloud ? 'Running in the cloud…' : live?.thinking ? 'Thinking…' : 'Working…'}
           </p>
         )}
         <div ref={end} />

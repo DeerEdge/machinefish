@@ -119,7 +119,7 @@ const tools = {
     "The models each online machine can run now, to pick a worker's: what each is best for, what it takes in, how it's paid for there (subscription, api or local), how much of its subscription's plan limits are used (where the machine knows) or of its provider's monthly budget is left in USD (where it's paid by API key and has one), its price in USD per million input and output tokens (null: unknown or free) and the efforts it takes, then the models each local server has. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
   ),
   start_worker: tool(
-    'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, from the last commit on your branch (so commit what it needs first), on this machine and repo unless you name others; another machine asks the user first, and needs its own clone of the repo, which gets your branch. Machine "cloud" runs it in Codex cloud instead, on an OpenAI model you name, at its default effort: best for running a lot of development work and tests in parallel, not for browser or computer use, local files or accounts. It needs a GitHub origin, where your branch is pushed for it. Returns its id.',
+    'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, from the last commit on your branch (so commit what it needs first), on this machine and repo unless you name others; another machine asks the user first, and needs its own clone of the repo, which gets your branch. Machine "cloud" runs it in Codex cloud (OpenAI) or a self-hosted Claude pool (Claude), at default effort: best for running a lot of development work and tests in parallel, not for browser or computer use, local files or accounts. It needs a GitHub origin, where your branch is pushed for it. Returns its id.',
     {
       prompt: { ...str, description: 'Everything the worker needs to know; it sees nothing else.' },
       machine: { ...str, description: 'An id the machines tool lists, or "cloud". Unset: yours.' },
@@ -296,7 +296,7 @@ export function root(hub: Pick<Hub, 'tasks'>, id: string): string {
  * can't swamp the machines, or its provider's budget (unset, its model is its CLI's default). */
 export function runRefused(
   hub: Pick<Hub, 'budget' | 'machines' | 'tasks'>,
-  task: Pick<Task, 'machineId' | 'model' | 'cli' | 'parentId'>,
+  task: Pick<Task, 'machineId' | 'model' | 'cli' | 'parentId' | 'cloud'>,
 ) {
   const { parentId } = task
   const running = [...hub.tasks.values()].filter(t => t.parentId && t.status === 'running')
@@ -308,6 +308,8 @@ export function runRefused(
     return 'Too many agents running (at most 8 per orchestrator, 16 per chat); wait for your agents first.'
   const machine = hub.machines.get(task.machineId)
   const m = findModel(task.model) ?? CATALOG.find(m => m.cli === (task.cli ?? 'claude'))
+  if (task.cloud && machine && (!machine.cloud || (m?.cli === 'claude' && machine.cloud !== 'both')))
+    return 'Update machinefish on this machine to continue the cloud chat.'
   return machine && overBudget(hub, m, machine)
 }
 
@@ -456,7 +458,8 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
       goodFor: 'development work and tests, many in parallel',
       notFor: 'browser or computer use, local files or accounts',
       models: CATALOG.filter(m => [...hub.machines.values()].some(o => o.online && !cloudless(m, o))).map(m => m.id),
-      limits: "shares the Codex plan's limits with the machines signed in to it",
+      limits:
+        'requires machinefish.codexenv or a self-hosted machinefish.claudeenv pool in git config. Claude returns commits only',
       agents: [...hub.tasks.values()].filter(t => t.cloud && t.status === 'running').map(t => t.id),
     }
     return { recommended: recommend(hub, caller, machines), machines, cloud }

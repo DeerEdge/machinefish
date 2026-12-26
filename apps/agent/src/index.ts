@@ -355,8 +355,8 @@ const info: MachineInfo = {
   home: os.homedir(),
   steers: true,
   bundles: true,
-  // A paired computer's code mustn't go out on this machine's GitHub and Codex accounts.
-  cloud: SHARED ? undefined : true,
+  // A paired computer's code mustn't go out on this machine's accounts.
+  cloud: SHARED ? undefined : 'both',
 }
 
 // CPU % is busy time over total time since the previous sample, per core and across all of them.
@@ -562,6 +562,7 @@ function gitWrite(args: string[], cwd: string) {
 const baseKey = (id: string) => `branch.machinefish/${id}.machinefishbase`
 // Kept with the branch rather than in memory so follow-ups still resume the conversation after an agent restart.
 const sessionKey = (id: string) => `branch.machinefish/${id}.machinefishsession`
+const cloudKey = (id: string) => `branch.machinefish/${id}.machinefishrun`
 const children = new Map<string, ChildProcess>()
 // Runs stopped while their worktree was still being prepared, which then end before they spawn.
 const stopped = new Set<string>()
@@ -813,13 +814,14 @@ const saveSession = (id: string, session: unknown) =>
 /** Runs an agent CLI in the task's worktree, handing each JSON line it prints to `onEvent`; `after` runs once it
  * exits cleanly, and the task counts as done only if that succeeds too. */
 function spawnRun(
-  id: string,
+  task: Task,
   cmd: Cli,
   args: string[],
-  onEvent: (event: TaskEvent) => void,
+  onEvent?: (event: TaskEvent) => undefined | Promise<unknown>,
   after?: () => Promise<unknown>,
   extraEnv: Record<string, string> = {},
 ) {
+  const { id, cloud } = task
   preparing.delete(id)
   // Like a stopped run's, its exit has no code, so it counts as failed.
   if (stopped.delete(id)) {
@@ -829,12 +831,14 @@ function spawnRun(
   // Codex's sandbox can't write the repository's .git, so its `git status` mustn't try to lock the index there.
   const env = cmd === 'codex' ? { ...process.env, GIT_OPTIONAL_LOCKS: '0', ...extraEnv } : process.env
   // Claude takes its messages on stdin (see claude()).
-  const stdin = cmd === 'claude' ? 'pipe' : 'ignore'
+  const stdin = cmd === 'claude' && !cloud ? 'pipe' : 'ignore'
   // Why a cloud run can't start (its environment is wrong, say) is told only there.
-  const stderr = args.includes('--cloud') ? 'pipe' : 'inherit'
+  const stderr = cloud ? 'pipe' : 'inherit'
   const child = spawnProcess(cmd, args, { cwd: path.join(WORKTREES, id), env, stdio: [stdin, 'pipe', stderr] })
   children.set(id, child)
   let told = ''
+  let remote: 'running' | 'done' | 'failed' | undefined
+  let saved: Promise<unknown> | undefined
   child.stderr?.on('data', chunk => (told = (told + chunk).slice(-4096)))
   createInterface({ input: child.stdout as NodeJS.ReadableStream }).on('line', line => {
     let event: TaskEvent
@@ -843,13 +847,34 @@ function spawnRun(
     } catch {
       return // not JSON: nothing to show
     }
-    onEvent(event)
+    if (cloud && cmd === 'claude') {
+      if (event.ok && typeof event.session_id === 'string' && /^(session|cse)_[\w-]+$/.test(event.session_id)) {
+        remote = 'running'
+        saved = saveSession(id, event.session_id)
+        report(id, { type: 'note', text: `Follow or cancel in Claude: ${event.url ?? event.session_id}` })
+      } else if (event.error) told = String(event.error)
+      return
+    }
+    if (cloud) {
+      if (event.type === 'thread.started' || event.type === 'turn.started') remote = 'running'
+      if (event.type === 'turn.completed') remote = 'done'
+      if (event.type === 'turn.failed') remote = 'failed'
+    }
+    saved = onEvent?.(event)
   })
   child.on('error', e => report(id, { type: 'error', message: e.message })) // 'close' still follows
-  // A stopped run has no exit code, so it counts as failed.
   child.on('close', async code => {
-    let ok = code === 0
-    if (code && told) report(id, { type: 'error', message: told.trim().split('\n').at(-1) })
+    if (saved) await saved
+    // A lost stream says nothing about the remote outcome. Claude exits as soon as it queues the turn.
+    if (remote === 'done' || (cloud && !child.killed && (remote === 'running' || (!remote && code === null)))) {
+      children.delete(id)
+      if (code && told.trim()) report(id, { type: 'note', text: told.trim().split('\n').at(-1) })
+      return followCloud(task, remote === 'done')
+    }
+    let ok = !cloud && code === 0
+    if (cloud && child.killed)
+      report(id, { type: 'note', text: 'Check the cloud session if cancellation was not confirmed.' })
+    if (!ok && told) report(id, { type: 'error', message: told.trim().split('\n').at(-1) })
     if (ok && after)
       ok = await after().then(
         () => true,
@@ -912,7 +937,7 @@ function claude(task: Task, prompt: string, args: string[]) {
   }
   const flags = ['--output-format', 'stream-json', '--verbose', '--include-partial-messages']
   const input = ['-p', '--input-format', 'stream-json', '--replay-user-messages']
-  const onEvent = (event: TaskEvent) => {
+  const onEvent = (event: TaskEvent): undefined => {
     // Claude has read a message: the hub shows its prompt already, and a steer's now.
     if (event.type === 'user' && event.isReplay) {
       const s = unread.get(String(event.uuid))
@@ -955,7 +980,7 @@ function claude(task: Task, prompt: string, args: string[]) {
     if (event.type === 'result') child?.stdin?.end()
     deliver({ t: 'task.event', id, event })
   }
-  const child = spawnRun(id, 'claude', [...args, ...input, ...flags], onEvent, keep)
+  const child = spawnRun(task, 'claude', [...args, ...input, ...flags], onEvent, keep)
   child?.stdin?.on('error', () => {}) // it ended without reading; 'close' reports how
   child?.stdin?.write(userMessage(prompt))
   child?.on('close', () => {
@@ -963,14 +988,8 @@ function claude(task: Task, prompt: string, args: string[]) {
   })
 }
 
-/** Takes what a cloud run pushed to the task's branch into its worktree. */
-async function pullCloud(id: string, dir: string) {
-  await run('git', ['fetch', 'origin', `refs/heads/machinefish/${id}`], dir)
-  await gitWrite([...NO_HOOKS, 'merge', '--ff-only', 'FETCH_HEAD'], dir)
-}
-/** Pushes the task's branch for a cloud run to start from; resolves to the run's arguments. */
-async function toCloud(task: Task, prompt: string, dir: string, session?: string) {
-  if (SHARED || task.peer) throw new Error("A paired computer's chats can't run in the cloud")
+async function githubOrigin(dir: string) {
+  if (!existsSync(dir)) throw new Error('Missing cloud worktree')
   const urls = (await run('git', ['remote', 'get-url', '--all', 'origin'], dir).catch(() => ''))
     .concat('\n', await run('git', ['remote', 'get-url', '--all', '--push', 'origin'], dir).catch(() => ''))
     .split('\n')
@@ -978,23 +997,111 @@ async function toCloud(task: Task, prompt: string, dir: string, session?: string
   const github = /^(https:\/\/([^@/?#]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/
   if (!urls.length || !urls.every(u => github.test(u)))
     throw new Error('Cloud chats need a repository whose origin is on GitHub')
-  const env = await run('git', ['config', 'machinefish.codexenv'], dir).catch(() => '')
-  if (!env)
+}
+
+class FetchUnavailable extends Error {}
+
+/** A turn may push several times. Only its last commit carries this run's marker. Merge exactly what we checked. */
+async function pullCloud(id: string, dir: string, runId?: string) {
+  await githubOrigin(dir)
+  try {
+    await run('git', [...NO_HOOKS, 'fetch', '--no-tags', 'origin', `refs/heads/machinefish/${id}`], dir, 60_000)
+  } catch (e) {
+    const network =
+      /could not resolve|failed to connect|connection (reset|refused|closed)|network is (down|unreachable)|no route to host|timed? ?out|early EOF|returned error: (429|5\d\d)/i
+    const message = errorText(e)
+    if ((e as { killed?: boolean }).killed || network.test(message)) throw new FetchUnavailable(message)
+    throw e
+  }
+  const head = await run('git', ['rev-parse', 'FETCH_HEAD'], dir)
+  if (runId) {
+    // Keep whitespace at both ends. The marker may precede another paragraph.
+    const { stdout } = await promisify(execFile)('git', ['log', '-1', '--format=%B', head], { cwd: dir })
+    if (!stdout.split(/\r?\n/).includes(`Machinefish-Run: ${runId}`)) return
+  }
+  if (stopped.has(id)) return
+  await gitWrite([...NO_HOOKS, 'merge', '--ff-only', head], dir)
+  return head
+}
+
+// A passive follower counts as running on hello and holds the queue. Never resubmit a prompt to probe for completion.
+const following = new Map<string, AbortController>()
+async function followCloud({ id, cli, cloudRun }: Task, completed = false, recovering = false) {
+  preparing.add(id)
+  const controller = new AbortController()
+  following.set(id, controller)
+  const { signal } = controller
+  const dir = path.join(WORKTREES, id)
+  if (recovering) {
+    const started = await run('git', ['config', cloudKey(id)], dir).catch(() => '')
+    if (!started || started !== cloudRun) {
+      following.delete(id)
+      const reason = existsSync(dir) ? 'Cloud run' : 'Missing worktree. Cloud run'
+      return fail(id, `${reason} never started, send again`)
+    }
+  }
+  if (!completed) {
+    const session = await run('git', ['config', sessionKey(id)], dir).catch(() => '')
+    const where = cli === 'codex' && UUID.test(session) ? `codex resume --cloud ${session}` : 'the provider'
+    report(id, {
+      type: 'note',
+      text: `Waiting for the final push. Check ${where} for the full reply. Stop ends tracking only.`,
+    })
+  }
+  let warned = false
+  while (!signal.aborted) {
+    try {
+      if (completed) {
+        const before = await run('git', ['rev-parse', 'HEAD'], dir)
+        if ((await pullCloud(id, dir)) === before) report(id, { type: 'note', text: 'The cloud run pushed no commits' })
+        break
+      }
+      const head = await pullCloud(id, dir, cloudRun)
+      if (head) {
+        const subject = await run('git', ['log', '-1', '--format=%s', head], dir)
+        const text = `Cloud push received (${head.slice(0, 8)}): ${subject}`
+        report(id, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } })
+        break
+      }
+    } catch (e) {
+      if (!(e instanceof FetchUnavailable)) {
+        following.delete(id)
+        return fail(id, errorText(e))
+      }
+      if (!warned) report(id, { type: 'note', text: `Will retry the cloud pull: ${e.message}` })
+      warned = true
+    }
+    await sleep(30_000, undefined, { signal }).catch(() => {})
+  }
+  following.delete(id)
+  if (stopped.delete(id)) report(id, { type: 'note', text: 'Stopped following. The cloud run may still be active.' })
+  deliver({ t: 'task.exit', id, ok: !signal.aborted })
+  reportBranches()
+}
+
+async function toCloud(task: Task, prompt: string, dir: string, session?: string) {
+  if (SHARED || task.peer) throw new Error("A paired computer's chats can't run in the cloud")
+  await githubOrigin(dir)
+  const codexRun = task.cli === 'codex'
+  const key = codexRun ? 'machinefish.codexenv' : 'machinefish.claudeenv'
+  const env = await run('git', ['config', key], dir).catch(() => '')
+  if (codexRun ? !env : !/^ccpool_[\w-]+$/.test(env))
     throw new Error(
-      "Set this repository's Codex cloud environment first, in its folder: git config machinefish.codexenv <environment id>",
+      `Set this repository's cloud environment first: git config ${key} ${codexRun ? '<environment id>' : 'ccpool_…'}`,
     )
   await commitAll(dir, prompt)
   // What a run cut off here (stopped, or its connection lost) pushed since.
   if (session) await pullCloud(task.id, dir)
   await run('git', [...NO_HOOKS, 'push', '-u', 'origin', `machinefish/${task.id}`], dir)
+  task.cloudRun ??= crypto.randomUUID()
+  // The hub marks the turn running before it sends it. Only record it once we're ready to spawn.
+  await gitWrite(['config', cloudKey(task.id), task.cloudRun], dir)
   return cloudArgs(task, prompt, env, session)
 }
 
 /** A Codex run, new or resumed; what a worker or orchestrator leaves uncommitted is committed when it finishes. */
 async function codex(task: Task, prompt: string, token?: string, session?: string, images: string[] = []) {
   const dir = path.join(WORKTREES, task.id)
-  const cloud = task.cloud && (await toCloud(task, prompt, dir, session))
-  const before = cloud && (await run('git', ['rev-parse', 'HEAD'], dir))
   // What Codex looked at with view_image, if it's where its sandbox writes: its worktree, images folder or temp dirs.
   const roots = [dir, path.join(IMAGES, task.id), os.tmpdir(), '/tmp']
   const translate = codexEvents(
@@ -1012,8 +1119,9 @@ async function codex(task: Task, prompt: string, token?: string, session?: strin
     orchestrator?.gitDir || task.role === 'verifier' || access(task) === 'sandboxed'
       ? await run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], dir)
       : ''
+  const cloud = task.cloud && (await toCloud(task, prompt, dir, session))
   spawnRun(
-    task.id,
+    task,
     'codex',
     cloud || codexArgs(task, prompt, commonDir, session, images, orchestrator, access(task)),
     e => {
@@ -1022,16 +1130,9 @@ async function codex(task: Task, prompt: string, token?: string, session?: strin
           for (const event of await translate(e)) report(task.id, event)
         })
         .catch(e => report(task.id, { type: 'error', message: errorText(e) }))
+      return translated
     },
-    // A verifier's worktree only checks a branch.
-    async () => {
-      await translated
-      if (cloud) {
-        await pullCloud(task.id, dir)
-        if ((await run('git', ['rev-parse', 'HEAD'], dir)) === before)
-          report(task.id, { type: 'note', text: 'The cloud run pushed no commits' })
-      } else if (task.role !== 'verifier') await commitAll(dir, prompt)
-    },
+    task.role === 'verifier' || cloud ? undefined : () => commitAll(dir, prompt),
     token && !cloud ? { MACHINEFISH_MCP_TOKEN: token } : {},
   )
 }
@@ -1127,6 +1228,7 @@ async function runTask(task: Task, token?: string) {
       return deliver({ t: 'task.exit', id: task.id, ok: true })
     }
     if (task.cli === 'codex') await codex(task, task.prompt, token)
+    else if (task.cloud) spawnRun(task, 'claude', await toCloud(task, task.prompt, dir))
     else claude(task, task.prompt, await claudeArgs(task, token))
   } catch (e) {
     fail(task.id, errorText(e))
@@ -1161,6 +1263,7 @@ async function continueTask(task: Task, prompt: string, token?: string, attached
     }
     if (task.cloud && attached?.length) throw new Error("Cloud chats can't take attached files")
     const session = await run('git', ['config', sessionKey(task.id)], dir).catch(() => undefined)
+    if (task.cloud && task.cli !== 'codex') return spawnRun(task, 'claude', await toCloud(task, prompt, dir, session))
     const files = await saveFiles(task.id, attached)
     // Codex is given images to look at, and reads other files by path in its sandbox.
     const images = files.filter(f => IMAGE_FILE.test(f))
@@ -2275,6 +2378,13 @@ function connect(attempt = 0) {
       if (!chat) return
       chat.task = msg.task
       tellHost(chat.task.id)
+    } else if (msg.t === 'task.follow') {
+      const { id, seq } = msg.task
+      if (SHARED || msg.task.peer || !msg.task.cloud || !TASK_ID.test(id) || preparing.has(id) || children.has(id))
+        return
+      // Hello's full acknowledgment can arrive after the first recovered event.
+      trim(id, seq ?? 0)
+      followCloud(msg.task, msg.completed, true)
     } else if (msg.t === 'task.start' || msg.t === 'task.send') {
       const { id } = msg.task
       // Its queue only as a `task` told it: an older hub tells none, so none is sent for it.
@@ -2295,8 +2405,20 @@ function connect(attempt = 0) {
     else if (msg.t === 'task.unsteered') bounced.delete(msg.key)
     else if (msg.t === 'task.stop') {
       const child = children.get(msg.id)
-      if (child) child.kill()
-      else stopped.add(msg.id)
+      if (child) {
+        // Cloud exec forwards Ctrl-C to turn/interrupt. SIGTERM only drops the follower.
+        const task = chats.get(msg.id)?.task
+        const cloud = task?.cloud && task.cli === 'codex'
+        if (cloud && !child.killed) {
+          child.kill('SIGINT')
+          setTimeout(() => {
+            if (children.get(msg.id) === child) child.kill('SIGTERM')
+          }, 10_000).unref()
+        } else child.kill('SIGTERM')
+      } else {
+        stopped.add(msg.id)
+        following.get(msg.id)?.abort()
+      }
     } else if (msg.t === 'task.pr') openPr(msg.task)
     else if (msg.t === 'task.close')
       closeTask(msg.task, msg.discard)

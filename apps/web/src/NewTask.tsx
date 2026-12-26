@@ -278,7 +278,11 @@ function TaskForm({
         />
       </label>
       {cloud && (
-        <p className={f.note}>Cloud chats run at the model&apos;s default effort and speed, and keep their model</p>
+        <p className={f.note}>
+          Cloud chats keep their model and use default effort and speed.
+          {(model.cli === 'claude' || rivalModel?.cli === 'claude') &&
+            ' Claude needs a self-hosted pool (git config machinefish.claudeenv ccpool_…). Follow replies and cancel in Claude.'}
+        </p>
       )}
       {off && (
         <p className={f.problem}>

@@ -23,8 +23,8 @@ export type MachineInfo = {
   /** Its agent tells of its repositories (`repos`) and carries branches between machines as bundles; an older one's
    * agents start from whatever its checkout has. */
   bundles?: true
-  /** Its agent can run chats in the cloud; an older one would run them on the machine. */
-  cloud?: true
+  /** True for Codex cloud alone, 'both' when the agent can also dispatch to a self-hosted Claude pool. */
+  cloud?: true | 'both'
 }
 
 /** A process on the machine. `cpu` is percent of one core (can exceed 100); `mem` is resident bytes. */
@@ -228,6 +228,8 @@ export type Task = {
   fast?: boolean
   /** Its runs are in the provider's cloud, on its branch as pushed to GitHub; its machine starts and follows them. */
   cloud?: boolean
+  /** Unique to this turn, so a returning machine can recognize its final push. */
+  cloudRun?: string
   /** Shown before its prompt: the model, for one of two chats comparing models. */
   title?: string
   /** What the user renamed it to, shown instead of its prompt unless empty. */
@@ -566,6 +568,7 @@ export type HubMessage =
   | { t: 'term.kill'; key: string }
   /** `token` lets an orchestrator call the hub's MCP tools as itself. */
   | { t: 'task.start'; task: Task; token?: string }
+  | { t: 'task.follow'; task: Task; completed?: boolean }
   | { t: 'task.diff'; id: string }
   | { t: 'task.pr'; task: Task }
   | { t: 'task.send'; task: Task; prompt: string; token?: string; images?: Image[] }

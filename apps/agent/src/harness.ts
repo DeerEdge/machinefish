@@ -33,7 +33,7 @@ branch, on this machine or another one, on any model the models tool lists for i
 Codex, local or hosted open models): pick by what each is best for and what it costs. Use wait, read and send to \
 follow up. Check machines first: other chats share them, so place work where there's room; its recommended list \
 weighs free slots, whether a machine has your repository and plan limits (shared by machines on one subscription), \
-but the choice is yours. Machine "cloud" runs a worker on an OpenAI model in Codex cloud, taking no machine's slot: use it \
+but the choice is yours. Machine "cloud" runs a worker in Codex cloud or a configured self-hosted Claude pool, taking no machine's slot: use it \
 for development work in parallel, never for browser or computer use or what needs local files or accounts. When the user asks for subagents, workers, agents or work in parallel, that means start_worker (and \
 start_verifier for checks): they run as separate agents the user sees and can open, and they are the only agents you \
 can start${cli === 'claude' ? ' besides your web-fetch agent, which reads web pages' : ''}. Workers commit to their \
@@ -542,18 +542,25 @@ changes it, even if the task asks you to commit; git status, diff and log work.`
   return ['exec', ...(session ? ['resume', ...args, session, prompt] : [...args, `${role}\n\n${prompt}`])]
 }
 
-/** `codex exec` for a run in Codex cloud environment `env`, new or resumed. It refuses local config (effort, speed,
- * sandbox, MCP servers), and a resumed one keeps its model and environment; only what it pushes comes back. */
+/** Only a final push identifies the finished turn after a disconnect. Neither CLI can passively follow by id. */
 export function cloudArgs(task: Task, prompt: string, env: string, session?: string) {
   const branch = `machinefish/${task.id}`
-  if (session) return ['exec', 'resume', '--cloud', '--json', '--', session, prompt]
   const m = findModel(task.model)
   const model = m ? ['--model', m.slug ?? m.id] : []
-  const role = `You work for machinefish in a cloud clone of the user's repository. First fetch the branch ${branch} \
-from origin and check it out. Work only on it, commit your changes with clear messages and push them to ${branch} on \
-origin, never to another branch: only what you push there reaches the user. Do so after every follow-up too. End with \
-a short summary of what you did and anything left undone, such as a push that failed.`
-  return ['exec', '--cloud', '--json', ...model, '--env', env, '--', `${role}\n\n${prompt}`]
+  const role = `You work for machinefish in a cloud clone of the user's repository. Fetch ${branch} from origin \
+and check it out. Work only on it and commit your changes with clear messages. In your final commit message, include \
+"Machinefish-Run: ${task.cloudRun}" on its own line (use an empty commit if nothing changed). Push it to \
+${branch} on origin, never to another branch. This push signals completion. End with a short summary including any \
+push failure.`
+  const message = `${role}\n\n${prompt}`
+  if (task.cli !== 'codex') {
+    const target = session ? ['--cloud', session] : ['--environment', env, '--ref', branch, ...model]
+    return [...target, '--output-format', 'json', '-p', '--', message]
+  }
+  const target = session
+    ? ['resume', '--cloud', '--json', '--', session]
+    : ['--cloud', '--json', ...model, '--env', env, '--']
+  return ['exec', ...target, message]
 }
 
 type CodexItem = {
@@ -611,7 +618,10 @@ function unwrap(command: string) {
 /** Translates one Codex run's events into Claude's stream-json shape, which the chat and the hub's tools read;
  * `onThread` gets the thread id to resume later, `look` an image file Codex viewed, for its base64 data if the
  * chat may show it. */
-export function codexEvents(onThread: (id: unknown) => void, look: (file: string) => Promise<string | undefined>) {
+export function codexEvents(
+  onThread: (id: unknown) => Promise<unknown>,
+  look: (file: string) => Promise<string | undefined>,
+) {
   const runId = crypto.randomUUID() // item ids restart with each run, but the chat matches results to calls by id
   let answer = ''
   let thread = ''
@@ -625,7 +635,7 @@ export function codexEvents(onThread: (id: unknown) => void, look: (file: string
     const item = e.item as CodexItem | undefined
     if (e.type === 'thread.started') {
       thread = String(e.thread_id)
-      onThread(thread)
+      await onThread(thread)
     } else if (e.type === 'turn.started') {
       turn = true
       viewsLogged = imagesViewed(thread).length
