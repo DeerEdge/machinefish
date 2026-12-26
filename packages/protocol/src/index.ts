@@ -85,8 +85,17 @@ export type MachineState = MachineInfo & {
 
 /** A task's branch `machinefish/<id>` in a repository on the machine (`repo`, home as `~`): the commits it has that
  * `base`, the branch the repository has checked out, lacks; `worktree`: its task's worktree is still there, holding
- * uncommitted `changes` or not. */
-export type Branch = { id: string; repo: string; base: string; ahead: number; worktree: boolean; changes: boolean }
+ * uncommitted `changes` or not; `merged`: it has commits of its own, and what it started from or a main branch has
+ * them all, squashed or not. */
+export type Branch = {
+  id: string
+  repo: string
+  base: string
+  ahead: number
+  worktree: boolean
+  changes: boolean
+  merged?: boolean
+}
 /** A repository the machine's `branches` were read from, as git knows it, so the same one is found on other machines:
  * the owner/name its `origin` remote's URL ends in, and its first commit. `pool`: its Claude cloud runs go to a
  * self-hosted pool, so they need no trigger. */
@@ -281,8 +290,11 @@ export type Task = {
   /** Removed from the sidebar, until its folder is opened again; its chat and worktree stay. False, not unset, once
    * shown again, as browsers merge a task's changes into what they have. */
   hidden?: boolean
-  /** Closed by its orchestrator's `wait`: its worktree is gone, but its chat stays, read-only, until that closes. */
+  /** Closed by its orchestrator's `wait`, or by the hub once it's done with: its worktree is gone, but its chat stays, read-only, until that closes. */
   closed?: boolean
+  /** An agent's result its orchestrator hasn't been given yet (by wait, read or a wake), so wait still returns it even
+   * once it's closed. */
+  unread?: true
   /** The last of its agent's reports (TaskReport) the hub stored, so one resent after a reconnect is dropped. */
   seq?: number
   /** Its latest goal list, which the hub keeps from its events. */
@@ -638,6 +650,9 @@ export type HubMessage =
   /** Removes its worktree, and its branch once merged into the repo's HEAD or its parent's branch; `discard`: the
    * worktree's changes and the branch go, merged or not. */
   | { t: 'task.close'; task: Task; discard?: true }
+  /** On connecting: removes the worktrees left of `closed` tasks, and of agents this hub started that are neither
+   * those nor `open`. */
+  | { t: 'sweep'; open: string[]; closed: string[] }
   /** Moves a chat's worktree into the repository at `repo`, or one it clones (see cloneTarget) into `parent`. */
   | { t: 'task.move'; task: Task; repo: string; parent: string }
   /** Acknowledges a move's result, which the agent otherwise sends again with its next hello. */

@@ -33,6 +33,8 @@ export type Hub = {
   /** Closes a finished task and the agents it started: their worktrees go, and their branches once merged; their
    * chats stay, read-only, until the caller is closed. */
   close: (task: TaskState) => void
+  /** Notes that a finished agent's result reached its caller. */
+  markRead: (task: TaskState) => void
   /** Moves a general chat into a repository, cloning it first when given a URL; resolves to what to tell its agent. */
   move: (task: TaskState, repo: string) => Promise<string>
   /** Resolves once the user lets `caller` act on another machine; rejects if they don't. `code`: what it sends
@@ -79,6 +81,7 @@ const summary = (t: Task) => ({
   repo: t.repo,
   branch: `machinefish/${t.id}`,
   status: t.status,
+  closed: t.closed,
 })
 
 /** The run's final answer, or while it runs, the latest thing it said. */
@@ -92,17 +95,29 @@ export function output(t: TaskState) {
   return ''
 }
 
+const verdictOf = (t: TaskState) =>
+  t.role === 'verifier' && t.status !== 'running' ? output(t).match(/VERDICT: (PASS|FAIL)/)?.[1] : undefined
 /** A run's status and answer, and for a failed one its last error; a verifier's answer ends in a verdict line,
  * pulled out here. */
 export function report(t: TaskState) {
   if (t.status === 'running') return summary(t)
   const text = output(t)
-  const verdict = t.role === 'verifier' ? text.match(/VERDICT: (PASS|FAIL)/)?.[1] : undefined
   // Of this run only: an earlier one's isn't why this one failed.
   const run = t.events.slice(t.events.findLastIndex(e => e.type === 'prompt') + 1)
   const error = t.status === 'failed' ? run.findLast(e => e.type === 'error')?.message : undefined
-  return { ...summary(t), verdict, output: text, error }
+  return { ...summary(t), verdict: verdictOf(t), output: text, error }
 }
+
+const MAX_BRIEF = 1500
+/** Its report with a long answer cut (a verifier's from its verdict on), so many agents' fit in one result. */
+export function brief(t: TaskState) {
+  const r = report(t)
+  if (!('output' in r) || r.output.length <= MAX_BRIEF) return r
+  const text = r.verdict ? r.output.slice(r.output.indexOf('VERDICT: ')) : r.output
+  return { ...r, output: `${text.slice(0, MAX_BRIEF)}…\n[cut; read ${t.id} for the rest]` }
+}
+/** Closed, with nothing left to tell its caller. */
+export const settled = (t: Task) => !!t.closed && !t.unread
 
 const str = { type: 'string' } as const
 const model = {
@@ -134,7 +149,7 @@ const tools = {
     ['prompt'],
   ),
   start_verifier: tool(
-    "Start a read-only verifier on a committed branch (yours by default): it runs type checks, lint and tests, checks the repo rules and reviews security, and answers PASS or FAIL with findings. Unless you pick its model, it's one from the other family than the branch author's (Claude or OpenAI), for a second opinion. Commit before verifying.",
+    "Start a read-only verifier on a committed branch (yours by default): it runs type checks, lint and tests, checks the repo rules and reviews security, and answers PASS or FAIL with findings. Its worktree goes once it finishes. Unless you pick its model, it's one from the other family than the branch author's (Claude or OpenAI), for a second opinion. Commit before verifying.",
     {
       ref: { ...str, description: 'Branch or commit to check; HEAD is your branch.' },
       focus: str,
@@ -148,11 +163,19 @@ const tools = {
     { prompt: str, machine: str, repo: str, ...model },
     ['prompt', 'machine'],
   ),
-  agents: tool('List the workers and verifiers you started, with their status.'),
-  read: tool("A worker's final answer, or what it last said while it is still running.", { id: str }, ['id']),
+  agents: tool('List the workers and verifiers you started, with their status, closed ones too.'),
+  read: tool(
+    "A worker's final answer, or what it last said while it is still running; closed ones' too.",
+    { id: str },
+    ['id'],
+  ),
   wait: tool(
-    'Wait until workers finish (all of yours by default), up to a timeout; returns their status and answers, then closes the finished ones: their worktrees go, and their branches once merged, so merge or verify what they committed.',
-    { ids: { type: 'array', items: str }, timeout_seconds: { type: 'number', description: 'Default 300, max 600.' } },
+    'Wait until workers finish (all of yours by default), up to a timeout; returns their status and answers (long ones cut; read has the rest), then closes the finished ones: their worktrees go, and their branches once merged, so merge or verify what they committed.',
+    {
+      ids: { type: 'array', items: str },
+      any: { type: 'boolean', description: 'Return as soon as one of them finishes; the rest keep running.' },
+      timeout_seconds: { type: 'number', description: 'Default 300, max 600.' },
+    },
   ),
   send: tool('Send a finished worker a follow-up message; it resumes its conversation.', { id: str, prompt: str }, [
     'id',
@@ -420,11 +443,10 @@ async function startChild(
 }
 
 async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
-  const children = () => [...hub.tasks.values()].filter(t => t.parentId === caller.id && !t.closed)
+  const children = () => [...hub.tasks.values()].filter(t => t.parentId === caller.id)
   const child = (id: unknown) => {
     const t = hub.tasks.get(String(id))
-    if (t?.parentId !== caller.id || t.closed)
-      throw new Error(`No worker ${id} of yours; wait closes those it returns finished.`)
+    if (t?.parentId !== caller.id) throw new Error(`No worker ${id} of yours.`)
     return t
   }
   if (name === 'machines') {
@@ -511,26 +533,45 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
       args.model ?? reviewer(author.cli ?? 'claude', hub.machines.get(String(args.machine ?? caller.machineId)))
     return startChild(hub, caller, { ...args, model }, { prompt, ref, role: 'verifier' })
   }
-  if (name === 'agents') return children().map(t => ({ ...summary(t), prompt: t.prompt.slice(0, 200) }))
+  if (name === 'agents')
+    return children().map(t => {
+      const { id, role, status, closed } = t
+      if (closed) return { id, role, status, closed, verdict: verdictOf(t), prompt: t.prompt.slice(0, 60) }
+      return { ...summary(t), prompt: t.prompt.slice(0, 200) }
+    })
   // A finished agent's report, once its branch is in this repository if it ran on another machine.
-  const told = async (t: TaskState) => ({
-    ...report(t),
+  const told = async (t: TaskState, tell: typeof report = brief) => ({
+    ...tell(t),
     branchError: t.status === 'running' ? undefined : await hub.landed(t),
   })
-  if (name === 'read') return told(child(args.id))
+  if (name === 'read') {
+    const t = child(args.id)
+    const full = await told(t, report)
+    if (full.status !== 'running') hub.markRead(t)
+    return full
+  }
   if (name === 'wait') {
-    const waitFor = Array.isArray(args.ids) ? args.ids.map(child) : children()
+    const asked = Array.isArray(args.ids) ? args.ids.map(child) : children().filter(t => !settled(t))
+    // Asked again with the same ids, those it already returned aren't the next to finish.
+    const fresh = asked.filter(t => !settled(t))
+    const waitFor = args.any === true && fresh.length ? fresh : asked
+    const running = (t: TaskState) => t.status === 'running'
+    const waiting = () => (args.any === true ? waitFor.every(running) : waitFor.some(running))
     const deadline = Date.now() + Math.min(Number(args.timeout_seconds) || 300, 600) * 1000
-    while (waitFor.some(t => t.status === 'running') && Date.now() < deadline)
-      await new Promise(r => setTimeout(r, 1000))
-    const reports = await Promise.all(waitFor.map(told))
+    while (waitFor.length && waiting() && Date.now() < deadline) await new Promise(r => setTimeout(r, 1000))
+    const reports = await Promise.all(waitFor.map(t => told(t)))
     // Like a CLI's subagents, they're done once their answer is in: it stays in this chat, their branches in git. One
     // that finished while a branch was on its way isn't in these reports, so it waits for the next.
-    for (const t of new Set(waitFor)) if (reports[waitFor.indexOf(t)].status !== 'running') hub.close(t)
+    for (const t of new Set(waitFor))
+      if (reports[waitFor.indexOf(t)].status !== 'running') {
+        hub.markRead(t)
+        hub.close(t)
+      }
     return reports
   }
   if (name === 'send') {
     const t = child(args.id)
+    if (t.closed) throw new Error(`Worker ${t.id} is closed, its worktree gone; start another.`)
     const over = runRefused(hub, t)
     if (over) throw new Error(over)
     if (!hub.send(t, String(args.prompt))) throw new Error(`Worker ${t.id} is still running or its machine is offline.`)
