@@ -61,7 +61,16 @@ import {
 } from '@machinefish/protocol'
 import { type IPty, spawn } from 'node-pty'
 import { WebSocket } from 'ws'
-import { type CodexOrchestrator, codexArgs, codexEvents, modelArgs, roleArgs, toml, UNSANDBOXED } from './harness.ts'
+import {
+  type CodexOrchestrator,
+  cloudArgs,
+  codexArgs,
+  codexEvents,
+  modelArgs,
+  roleArgs,
+  toml,
+  UNSANDBOXED,
+} from './harness.ts'
 import {
   follow,
   pastEvents,
@@ -346,6 +355,8 @@ const info: MachineInfo = {
   home: os.homedir(),
   steers: true,
   bundles: true,
+  // A paired computer's code mustn't go out on this machine's GitHub and Codex accounts.
+  cloud: SHARED ? undefined : true,
 }
 
 // CPU % is busy time over total time since the previous sample, per core and across all of them.
@@ -819,8 +830,12 @@ function spawnRun(
   const env = cmd === 'codex' ? { ...process.env, GIT_OPTIONAL_LOCKS: '0', ...extraEnv } : process.env
   // Claude takes its messages on stdin (see claude()).
   const stdin = cmd === 'claude' ? 'pipe' : 'ignore'
-  const child = spawnProcess(cmd, args, { cwd: path.join(WORKTREES, id), env, stdio: [stdin, 'pipe', 'inherit'] })
+  // Why a cloud run can't start (its environment is wrong, say) is told only there.
+  const stderr = args.includes('--cloud') ? 'pipe' : 'inherit'
+  const child = spawnProcess(cmd, args, { cwd: path.join(WORKTREES, id), env, stdio: [stdin, 'pipe', stderr] })
   children.set(id, child)
+  let told = ''
+  child.stderr?.on('data', chunk => (told = (told + chunk).slice(-4096)))
   createInterface({ input: child.stdout as NodeJS.ReadableStream }).on('line', line => {
     let event: TaskEvent
     try {
@@ -834,6 +849,7 @@ function spawnRun(
   // A stopped run has no exit code, so it counts as failed.
   child.on('close', async code => {
     let ok = code === 0
+    if (code && told) report(id, { type: 'error', message: told.trim().split('\n').at(-1) })
     if (ok && after)
       ok = await after().then(
         () => true,
@@ -947,9 +963,38 @@ function claude(task: Task, prompt: string, args: string[]) {
   })
 }
 
+/** Takes what a cloud run pushed to the task's branch into its worktree. */
+async function pullCloud(id: string, dir: string) {
+  await run('git', ['fetch', 'origin', `refs/heads/machinefish/${id}`], dir)
+  await gitWrite([...NO_HOOKS, 'merge', '--ff-only', 'FETCH_HEAD'], dir)
+}
+/** Pushes the task's branch for a cloud run to start from; resolves to the run's arguments. */
+async function toCloud(task: Task, prompt: string, dir: string, session?: string) {
+  if (SHARED || task.peer) throw new Error("A paired computer's chats can't run in the cloud")
+  const urls = (await run('git', ['remote', 'get-url', '--all', 'origin'], dir).catch(() => ''))
+    .concat('\n', await run('git', ['remote', 'get-url', '--all', '--push', 'origin'], dir).catch(() => ''))
+    .split('\n')
+    .filter(Boolean)
+  const github = /^(https:\/\/([^@/?#]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/
+  if (!urls.length || !urls.every(u => github.test(u)))
+    throw new Error('Cloud chats need a repository whose origin is on GitHub')
+  const env = await run('git', ['config', 'machinefish.codexenv'], dir).catch(() => '')
+  if (!env)
+    throw new Error(
+      "Set this repository's Codex cloud environment first, in its folder: git config machinefish.codexenv <environment id>",
+    )
+  await commitAll(dir, prompt)
+  // What a run cut off here (stopped, or its connection lost) pushed since.
+  if (session) await pullCloud(task.id, dir)
+  await run('git', [...NO_HOOKS, 'push', '-u', 'origin', `machinefish/${task.id}`], dir)
+  return cloudArgs(task, prompt, env, session)
+}
+
 /** A Codex run, new or resumed; what a worker or orchestrator leaves uncommitted is committed when it finishes. */
 async function codex(task: Task, prompt: string, token?: string, session?: string, images: string[] = []) {
   const dir = path.join(WORKTREES, task.id)
+  const cloud = task.cloud && (await toCloud(task, prompt, dir, session))
+  const before = cloud && (await run('git', ['rev-parse', 'HEAD'], dir))
   // What Codex looked at with view_image, if it's where its sandbox writes: its worktree, images folder or temp dirs.
   const roots = [dir, path.join(IMAGES, task.id), os.tmpdir(), '/tmp']
   const translate = codexEvents(
@@ -970,7 +1015,7 @@ async function codex(task: Task, prompt: string, token?: string, session?: strin
   spawnRun(
     task.id,
     'codex',
-    codexArgs(task, prompt, commonDir, session, images, orchestrator, access(task)),
+    cloud || codexArgs(task, prompt, commonDir, session, images, orchestrator, access(task)),
     e => {
       translated = translated
         .then(async () => {
@@ -981,9 +1026,13 @@ async function codex(task: Task, prompt: string, token?: string, session?: strin
     // A verifier's worktree only checks a branch.
     async () => {
       await translated
-      if (task.role !== 'verifier') await commitAll(dir, prompt)
+      if (cloud) {
+        await pullCloud(task.id, dir)
+        if ((await run('git', ['rev-parse', 'HEAD'], dir)) === before)
+          report(task.id, { type: 'note', text: 'The cloud run pushed no commits' })
+      } else if (task.role !== 'verifier') await commitAll(dir, prompt)
     },
-    token ? { MACHINEFISH_MCP_TOKEN: token } : {},
+    token && !cloud ? { MACHINEFISH_MCP_TOKEN: token } : {},
   )
 }
 
@@ -1110,6 +1159,7 @@ async function continueTask(task: Task, prompt: string, token?: string, attached
       report(task.id, { type: 'note', text: 'Cleared: the next message starts a new session' })
       return deliver({ t: 'task.exit', id: task.id, ok: true })
     }
+    if (task.cloud && attached?.length) throw new Error("Cloud chats can't take attached files")
     const session = await run('git', ['config', sessionKey(task.id)], dir).catch(() => undefined)
     const files = await saveFiles(task.id, attached)
     // Codex is given images to look at, and reads other files by path in its sandbox.

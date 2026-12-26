@@ -474,6 +474,7 @@ function Prompt({ task, text }: { task: TaskState; text: string }) {
       model: task.model,
       effort: task.effort,
       fast: task.fast,
+      cloud: task.cloud,
       ref: `machinefish/${task.id}`,
     }) && onStart?.()
   if (!editing)

@@ -11,6 +11,7 @@ import {
 import {
   ChevronDown,
   ChevronRight,
+  Cloud,
   Ellipsis,
   FolderGit2,
   Gauge,
@@ -164,6 +165,11 @@ function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, 
               )}
             </span>
             {from && <From n={from} />}
+            {t.cloud && (
+              <span className={s.from} role="img" aria-label="In the cloud" title="In the cloud">
+                <Cloud />
+              </span>
+            )}
             {/* One short label so the title keeps its room: where it runs if not with its parent, else what it is. */}
             <span className={s.meta}>
               {t.machineId !== host ? `@${t.machineId}` : t.role === 'orchestrator' ? t.id : t.role}

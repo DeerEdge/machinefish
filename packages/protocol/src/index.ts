@@ -23,6 +23,8 @@ export type MachineInfo = {
   /** Its agent tells of its repositories (`repos`) and carries branches between machines as bundles; an older one's
    * agents start from whatever its checkout has. */
   bundles?: true
+  /** Its agent can run chats in the cloud; an older one would run them on the machine. */
+  cloud?: true
 }
 
 /** A process on the machine. `cpu` is percent of one core (can exceed 100); `mem` is resident bytes. */
@@ -224,6 +226,8 @@ export type Task = {
   effort?: string
   /** Its next run is served faster for more, where its model takes that. */
   fast?: boolean
+  /** Its runs are in the provider's cloud, on its branch as pushed to GitHub; its machine starts and follows them. */
+  cloud?: boolean
   /** Shown before its prompt: the model, for one of two chats comparing models. */
   title?: string
   /** What the user renamed it to, shown instead of its prompt unless empty. */
@@ -655,6 +659,7 @@ export type ClientRequest =
       model?: string
       effort?: string
       fast?: boolean
+      cloud?: boolean
       title?: string
       /** What its worktree starts from: a fork starts from its chat's branch. */
       ref?: string

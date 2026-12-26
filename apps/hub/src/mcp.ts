@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   CATALOG,
   type Cli,
+  cloudless,
   costBasis,
   EFFORTS,
   findModel,
@@ -69,7 +70,7 @@ const summary = (t: Task) => ({
   role: t.role,
   agent: t.cli ?? 'claude',
   model: t.model,
-  machine: t.machineId,
+  machine: t.cloud ? 'cloud' : t.machineId,
   repo: t.repo,
   branch: `machinefish/${t.id}`,
   status: t.status,
@@ -112,16 +113,16 @@ const tool = (description: string, properties: Args = {}, required: string[] = [
 })
 const tools = {
   machines: tool(
-    "List the machines on this hub with their load and the agents running on each, other chats' too (yours: true are this chat's), their latest open chats that aren't running, busy terminal sessions, free agent slots, whether each has your repository (null: unknown) and its subscriptions' plan limits (the same numbers on machines sharing one, as sharedWith names), then a ranked recommended list of where to start an agent of yours, with why. Chats other computers' hubs started aren't included.",
+    "List the machines on this hub with their load and the agents running on each, other chats' too (yours: true are this chat's), their latest open chats that aren't running, busy terminal sessions, free agent slots, whether each has your repository (null: unknown) and its subscriptions' plan limits (the same numbers on machines sharing one, as sharedWith names), then a ranked recommended list of where to start an agent of yours, with why, and the cloud, where workers run without taking a machine's slot. Chats other computers' hubs started aren't included.",
   ),
   models: tool(
     "The models each online machine can run now, to pick a worker's: what each is best for, what it takes in, how it's paid for there (subscription, api or local), how much of its subscription's plan limits are used (where the machine knows) or of its provider's monthly budget is left in USD (where it's paid by API key and has one), its price in USD per million input and output tokens (null: unknown or free) and the efforts it takes, then the models each local server has. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
   ),
   start_worker: tool(
-    'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, from the last commit on your branch (so commit what it needs first), on this machine and repo unless you name others; another machine asks the user first, and needs its own clone of the repo, which gets your branch. Returns its id.',
+    'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, from the last commit on your branch (so commit what it needs first), on this machine and repo unless you name others; another machine asks the user first, and needs its own clone of the repo, which gets your branch. Machine "cloud" runs it in Codex cloud instead, on an OpenAI model you name, at its default effort: best for running a lot of development work and tests in parallel, not for browser or computer use, local files or accounts. It needs a GitHub origin, where your branch is pushed for it. Returns its id.',
     {
       prompt: { ...str, description: 'Everything the worker needs to know; it sees nothing else.' },
-      machine: str,
+      machine: { ...str, description: 'An id the machines tool lists, or "cloud". Unset: yours.' },
       repo: str,
       ...model,
     },
@@ -211,6 +212,16 @@ function plans(hub: Pick<Hub, 'machines'>, machine: MachineState) {
 type Identity = Pick<Repo, 'origin' | 'root'>
 export const sameRepo = (a: Identity, b: Identity) =>
   (!!a.origin && a.origin === b.origin) || (!!a.root && a.root === b.root)
+
+/** Whether a machine has `caller`'s repository, as its own machine's git knows it, found by its branch there (null:
+ * unknown). */
+function repoOn(hub: Pick<Hub, 'machines'>, caller: TaskState) {
+  const at = hub.machines.get(caller.machineId)
+  const path = at?.branches?.find(b => b.id === caller.id)?.repo ?? caller.repo
+  const repo = at?.repos?.find(r => r.path === path)
+  return (m: MachineState) =>
+    m.id === caller.machineId || (repo && m.repos ? m.repos.some(r => sameRepo(r, repo)) : null)
+}
 
 type Candidate = {
   id: string
@@ -340,10 +351,16 @@ async function startChild(
   const efforts = m?.efforts ?? EFFORTS
   if (effort && !efforts.includes(effort))
     throw new Error(`${m?.id ?? 'The default model'} takes no effort ${effort}; pick one of ${efforts.join(', ')}.`)
-  const machineId = String(args.machine ?? caller.machineId)
+  const cloud = args.machine === 'cloud' || undefined
+  if (cloud && fields.role !== 'worker') throw new Error('Only workers run in the cloud.')
+  if (cloud && effort) throw new Error('The cloud takes no effort; leave it unset.')
+  // A cloud run starts through a machine with the repository: the caller's, if it can.
+  const hosts = cloud ? [...hub.machines.values()].filter(o => o.online && !cloudless(m, o)) : []
+  const host = hosts.find(o => o.id === caller.machineId) ?? hosts.find(repoOn(hub, caller))
+  const machineId = cloud ? (host?.id ?? caller.machineId) : String(args.machine ?? caller.machineId)
   const target = hub.machines.get(machineId)
-  const why = m && target && unavailable(m, target)
-  if (why) throw new Error(`${machineId} can't run ${m.id}: ${why}.`)
+  const why = target && (cloud ? cloudless(m, target) : m && unavailable(m, target))
+  if (why) throw new Error(`${cloud ? 'The cloud' : machineId} can't run ${m?.id ?? 'your default model'}: ${why}.`)
   const refuse = () => {
     const why = runRefused(hub, { machineId, model: m?.id, cli: m?.cli, parentId: caller.id })
     if (why) throw new Error(why)
@@ -362,7 +379,7 @@ async function startChild(
   const repo = code?.repo ?? String(args.repo ?? caller.repo)
   const from = code && `${caller.repo}${code.name ? ` (${code.name})` : ''}`
   const sends = code && `, sending it ${Math.ceil((await code.size()) / 1024)} KB of code from ${from}`
-  const what = `${fields.role === 'orchestrator' ? 'an' : 'a'} ${fields.role} in ${repo}${sends ?? ''}`
+  const what = `${fields.role === 'orchestrator' ? 'an' : 'a'} ${cloud ? 'cloud ' : ''}${fields.role} in ${repo}${sends ?? ''}`
   await hub.permit(caller, machineId, `Start ${what}: ${fields.prompt.split('\n')[0].slice(0, 200)}`, code)
   // Stopped while the user decided, as a stop takes its tree; or others may have started meanwhile.
   const live = () => {
@@ -382,8 +399,9 @@ async function startChild(
     machineId,
     repo,
     parentId: caller.id,
+    cloud,
     model: m?.id,
-    effort: effort ?? (model ? undefined : caller.effort),
+    effort: effort ?? (model || cloud ? undefined : caller.effort),
   })
   if (!task) throw new Error(`Machine ${machineId} is not connected.`)
   return summary(task)
@@ -398,12 +416,9 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
     return t
   }
   if (name === 'machines') {
-    // The caller's repository as its machine's git knows it, found by its branch there.
-    const at = hub.machines.get(caller.machineId)
-    const path = at?.branches?.find(b => b.id === caller.id)?.repo ?? caller.repo
-    const repo = at?.repos?.find(r => r.path === path)
+    const hasRepo = repoOn(hub, caller)
     const machines = [...hub.machines.values()].map(m => {
-      const agents = [...hub.tasks.values()].filter(t => t.machineId === m.id && t.status === 'running')
+      const agents = [...hub.tasks.values()].filter(t => t.machineId === m.id && t.status === 'running' && !t.cloud)
       const busyTerminals = (m.online ? (m.sessions ?? []) : []).filter(s => s.status === 'busy')
       const slots = Math.min(8, Math.max(1, Math.floor(m.cores / 2)))
       return {
@@ -432,11 +447,19 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
         })),
         slots,
         freeSlots: m.online ? Math.max(0, slots - agents.length - busyTerminals.length) : 0,
-        hasRepo: m.id === caller.machineId || (repo && m.repos ? m.repos.some(r => sameRepo(r, repo)) : null),
+        hasRepo: hasRepo(m),
         plans: plans(hub, m),
       }
     })
-    return { recommended: recommend(hub, caller, machines), machines }
+    const cloud = {
+      id: 'cloud',
+      goodFor: 'development work and tests, many in parallel',
+      notFor: 'browser or computer use, local files or accounts',
+      models: CATALOG.filter(m => [...hub.machines.values()].some(o => o.online && !cloudless(m, o))).map(m => m.id),
+      limits: "shares the Codex plan's limits with the machines signed in to it",
+      agents: [...hub.tasks.values()].filter(t => t.cloud && t.status === 'running').map(t => t.id),
+    }
+    return { recommended: recommend(hub, caller, machines), machines, cloud }
   }
   if (name === 'models')
     return [...hub.machines.values()]

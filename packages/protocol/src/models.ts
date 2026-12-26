@@ -200,6 +200,13 @@ export function unavailable(m: Model, { runtimes, accounts }: Pick<MachineState,
   return `no ${key}`
 }
 
+/** Why the model (unset: Claude Code's default) can't run in the cloud through the machine, or undefined when it can. */
+export function cloudless(m: Model | undefined, machine: Pick<MachineState, 'runtimes' | 'accounts' | 'cloud'>) {
+  if (!machine.cloud) return 'the machine needs a newer machinefish'
+  if (m?.provider === 'openai') return unavailable(m, machine)
+  return 'only OpenAI models can; Claude Code starts cloud sessions only from an interactive terminal'
+}
+
 /** How a model is paid for on a machine: a subscription it's signed in with, else an API key, or nothing. Claude Code
  * bills an API key in its environment ahead of a sign-in. */
 export function costBasis(m: Model, { accounts, runtimes }: Pick<MachineState, 'accounts' | 'runtimes'>): Access {
