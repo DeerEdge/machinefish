@@ -975,7 +975,7 @@ async function toCloud(task: Task, prompt: string, dir: string, session?: string
     .concat('\n', await run('git', ['remote', 'get-url', '--all', '--push', 'origin'], dir).catch(() => ''))
     .split('\n')
     .filter(Boolean)
-  const github = /^(https:\/\/([^@/]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/
+  const github = /^(https:\/\/([^@/?#]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/
   if (!urls.length || !urls.every(u => github.test(u)))
     throw new Error('Cloud chats need a repository whose origin is on GitHub')
   const env = await run('git', ['config', 'machinefish.codexenv'], dir).catch(() => '')
