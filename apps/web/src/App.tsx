@@ -136,6 +136,18 @@ export function App() {
     for (const b of gone) layout.close(b.id)
   }, [gone, layout.close])
 
+  // A start form's "Set up" link, wherever it shows; the hash goes, so the next click counts as a change too.
+  useEffect(() => {
+    const go = () => {
+      if (location.hash !== '#cloud') return
+      history.replaceState(null, '', location.pathname + location.search)
+      setView('Settings')
+      requestAnimationFrame(() => document.getElementById('cloud')?.scrollIntoView())
+    }
+    window.addEventListener('hashchange', go)
+    return () => window.removeEventListener('hashchange', go)
+  }, [])
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     localStorage.setItem('theme', theme)
@@ -277,7 +289,7 @@ export function App() {
         ) : view === 'Plugins' ? (
           <Plugins machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
         ) : view === 'Settings' ? (
-          <Settings settings={settings} machines={machines} />
+          <Settings settings={settings} machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
         ) : view === 'Ports' ? (
           <Ports
             machines={machines}
