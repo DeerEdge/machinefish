@@ -176,7 +176,7 @@ a.row:hover,
   border: 2px solid var(--warning);
   border-right-color: transparent;
   background: none;
-  animation: spin 1s linear infinite;
+  animation: spin 1s steps(8) infinite; /* a smooth one redraws the window 60 times a second */
 }
 
 .failed {

@@ -2,6 +2,12 @@
   box-sizing: border-box;
 }
 
+/* Every animation loops, and even a small one keeps the renderer and GPU busy: they rest while the window is in the
+   background (see main.tsx). */
+:root[data-away] :is(*, *::before, *::after) {
+  animation-play-state: paused;
+}
+
 body {
   margin: 0;
   background: var(--bg);

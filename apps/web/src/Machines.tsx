@@ -6,7 +6,7 @@ import s from './Machines.module.css'
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
 
 const units = ['B', 'KB', 'MB', 'GB', 'TB']
-function bytes(n: number) {
+export function bytes(n: number) {
   const i = n < 1024 ? 0 : Math.min(units.length - 1, Math.floor(Math.log2(n) / 10))
   const v = n / 1024 ** i
   return `${v.toFixed(i && v < 10 ? 1 : 0)} ${units[i]}`

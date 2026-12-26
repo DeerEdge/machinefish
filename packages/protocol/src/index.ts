@@ -385,6 +385,9 @@ export function summary({ events, ...task }: TaskState): TaskState {
   }
 }
 
+/** What cleaning up a task's worktree would free, in bytes, or why it couldn't be. */
+export type Reclaimable = { task?: string; size?: number; error?: string }
+
 /** An orchestrator asking to act on another machine; the user allows it once, always (for that pair, or where it
  * sends code to a paired computer's machine, only from its repository to the repository `repo` there), or not. */
 export type Handshake = { id: string; from: string; to: string; taskId: string; action: string; repo?: string }
@@ -606,6 +609,8 @@ export type AgentMessage =
   | { t: 'session.events'; id: number; events: TaskEvent[] }
   /** Its newest sessions, answering `sessions.list`. */
   | { t: 'sessions.list'; id: number; sessions: PastSession[] }
+  /** Answers `worktrees`: a task's worktree at a time, then one without `task` once it's through them all. */
+  | ({ t: 'worktrees'; id: number } & Reclaimable)
   /** How a clone goes: git's latest progress line, then the new folder (`path`, home as `~`) or why it failed. */
   | { t: 'repo.clone'; id: number; progress?: string; path?: string; error?: string }
   /** The ports listening, answering `ports` or, after it, `port.stop`, with why that failed. */
@@ -685,6 +690,9 @@ export type HubMessage =
   | { t: 'session.answer'; key: string; id: string; answers: Answers }
   /** Lists the machine's Claude Code and Codex sessions; `id` is the hub's, as for `folder`. */
   | { t: 'sessions.list'; id: number }
+  /** Measures the folders git ignores and a build or install makes again (node_modules, dist…) in the worktrees of
+   * `tasks`, or (`clean`) removes them; `id` is the hub's, as for `folder`. */
+  | { t: 'worktrees'; id: number; tasks: string[]; clean: boolean }
   /** Clones `url` (as typed; see cloneTarget) into a new folder in `parent`; `id` is the hub's, as for `folder`. */
   | { t: 'repo.clone'; id: number; url: string; parent: string }
   /** Lists the ports listening; `id` is the hub's, as for `folder`. */
@@ -816,6 +824,9 @@ export type ClientRequest =
   | { t: 'search'; q: string }
   /** Every online machine's past CLI sessions, answered per machine with `sessions.list` to this browser only. */
   | { t: 'sessions.list' }
+  /** Measures what the machine's finished chats' worktrees could free, or frees it in those of the chats in `clean`;
+   * answered with `worktrees` to this browser only. */
+  | { t: 'worktrees'; machineId: string; clean?: string[] }
   /** Opens one of them as a chat on its machine, in the folder it ran in. */
   | { t: 'session.import'; machineId: string; cli: Cli; session: string; repo: string; title: string }
   /** Answered with `repo.clone` to this browser only; the new folder is added to the machine's `added`. */
@@ -875,6 +886,7 @@ export type ClientMessage =
   /** The task chats that mention `q`, most recently active first, with a bit of the latest message that does. */
   | { t: 'search'; q: string; hits: { id: string; snippet: string }[] }
   | { t: 'sessions.list'; machineId: string; sessions: PastSession[] }
+  | ({ t: 'worktrees'; machineId: string } & Reclaimable)
   /** `url` as asked. */
   | { t: 'repo.clone'; machineId: string; url: string; progress?: string; path?: string; error?: string }
   /** `host`: where this browser reaches the machine's servers, if it can (`localhost` for the hub's own computer). */

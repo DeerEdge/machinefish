@@ -1581,6 +1581,12 @@ agents.on('connection', (ws, req: IncomingMessage) => {
         .filter(s => ['claude', 'codex'].includes(s?.cli) && [s.id, s.title, s.cwd].every(v => typeof v === 'string'))
         .map(s => ({ ...s, at: past(s.at) }))
       return json(asked.client, { t: 'sessions.list', machineId: asked.machineId, sessions })
+    } else if (msg.t === 'worktrees') {
+      const asked = folderRequests.get(msg.id)
+      if (!asked || asked.machineId !== machine?.id) return
+      if (!msg.task) folderRequests.delete(msg.id)
+      const { task, size, error } = msg
+      return json(asked.client, { t: 'worktrees', machineId: asked.machineId, task, size, error })
     } else if (msg.t === 'ports') {
       const asked = folderRequests.get(msg.id)
       if (!asked || asked.machineId !== machine?.id) return
@@ -1820,6 +1826,15 @@ clients.on('connection', ws => {
         folderRequests.set(id, { client: ws, machineId, path: '' })
         json(agent, { t: 'sessions.list', id })
       }
+    } else if (msg.t === 'worktrees') {
+      const { machineId, clean } = msg
+      const agent = agentSockets.get(machineId)
+      if (!agent || via.has(agent) || (clean !== undefined && !Array.isArray(clean))) return
+      const finished = [...tasks.values()].filter(t => t.machineId === machineId && t.status !== 'running')
+      const ids = finished.map(t => t.id).filter(id => !clean || clean.includes(id))
+      const id = nextFolder++
+      folderRequests.set(id, { client: ws, machineId, path: '' })
+      json(agent, { t: 'worktrees', id, tasks: ids, clean: !!clean })
     } else if (msg.t === 'repo.clone') {
       const { machineId, url, parent } = msg
       const agent = agentSockets.get(machineId)
