@@ -64,7 +64,7 @@ export function NeedsYou(props: { requests: Handshake[]; pairing: Pairing[]; tas
                   Allow once
                 </button>
                 <button type="button" className={s.primary} onClick={() => answer(r.id, 'always')}>
-                  Always allow {r.from} → {r.to}
+                  Always allow {r.repo ? `${r.repo} on ${r.to}` : `${r.from} → ${r.to}`}
                 </button>
               </footer>
             </section>

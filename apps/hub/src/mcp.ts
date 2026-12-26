@@ -29,8 +29,16 @@ export type Hub = {
   close: (task: TaskState) => void
   /** Moves a general chat into a repository, cloning it first when given a URL; resolves to what to tell its agent. */
   move: (task: TaskState, repo: string) => Promise<string>
-  /** Resolves once the user lets `caller` act on another machine; rejects if they don't. */
-  permit: (caller: TaskState, machineId: string, action: string) => Promise<void>
+  /** Resolves once the user lets `caller` act on another machine; rejects if they don't. `code`: what it sends
+   * there. */
+  permit: (caller: TaskState, machineId: string, action: string, code?: Cargo) => Promise<void>
+  /** Readies the commit `ref` names in the repository at `repo` on machine `from` for the same repository on machine
+   * `to`, at `at` if given; nothing when there's no telling which that is, as for an older agent's, or `at` is
+   * another. */
+  carry: (from: string, repo: string, ref: string, to: string, at?: string) => Promise<Cargo | undefined>
+  /** Resolves once a finished agent's branch is in its caller's repository too, if it ran on another machine: to why
+   * it isn't, if it can't be. */
+  landed: (task: TaskState) => Promise<string | undefined>
   /** Changes each time a task's run is stopped or another starts; -1 while one is being stopped. */
   epoch: (id: string) => number
   /** A provider's monthly budget and what API keys paid it this month, when it has one. */
@@ -40,8 +48,20 @@ export type Hub = {
   wake: (task: TaskState, seconds: number | undefined, reason: string) => string
 }
 type Args = Record<string, unknown>
+/** `id`: the one its branch already has, when a bundle from another machine made it. */
 export type StartFields = Omit<Task, 'id' | 'status' | 'role'> & {
+  id?: string
   role?: Role
+}
+/** A commit ready to go to the same repository on another machine: that repository's path there, the `name` its
+ * origin gives it, the `grant` that allows this repository's code there, `size`, which measures what the machine
+ * lacks of it in bytes, and `land`, which sends that and makes it the branch of task `id` there. */
+export type Cargo = {
+  repo: string
+  name?: string
+  grant: string
+  size: () => Promise<number>
+  land: (id: string) => Promise<void>
 }
 
 const summary = (t: Task) => ({
@@ -98,7 +118,7 @@ const tools = {
     "The models each online machine can run now, to pick a worker's: what each is best for, what it takes in, how it's paid for there (subscription, api or local), how much of its subscription's plan limits are used (where the machine knows) or of its provider's monthly budget is left in USD (where it's paid by API key and has one), its price in USD per million input and output tokens (null: unknown or free) and the efforts it takes, then the models each local server has. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
   ),
   start_worker: tool(
-    'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, from the last commit on your branch (so commit what it needs first), on this machine and repo unless you name others; another machine asks the user first. Returns its id.',
+    'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, from the last commit on your branch (so commit what it needs first), on this machine and repo unless you name others; another machine asks the user first, and needs its own clone of the repo, which gets your branch. Returns its id.',
     {
       prompt: { ...str, description: 'Everything the worker needs to know; it sees nothing else.' },
       machine: str,
@@ -188,7 +208,9 @@ function plans(hub: Pick<Hub, 'machines'>, machine: MachineState) {
 }
 
 // A repository is the same on two machines if its origin names the same owner/name or it starts from the same commit.
-const sameRepo = (a: Repo, b: Repo) => (!!a.origin && a.origin === b.origin) || (!!a.root && a.root === b.root)
+type Identity = Pick<Repo, 'origin' | 'root'>
+export const sameRepo = (a: Identity, b: Identity) =>
+  (!!a.origin && a.origin === b.origin) || (!!a.root && a.root === b.root)
 
 type Candidate = {
   id: string
@@ -327,19 +349,36 @@ async function startChild(
     if (why) throw new Error(why)
   }
   refuse()
-  const repo = String(args.repo ?? caller.repo)
-  const what = `${fields.role === 'orchestrator' ? 'an' : 'a'} ${fields.role} in ${repo}`
   const epoch = hub.epoch(caller.id)
   if (epoch < 0) throw new Error('This run was stopped.')
-  await hub.permit(caller, machineId, `Start ${what}: ${fields.prompt.split('\n')[0].slice(0, 200)}`)
-  // Stopped while the user decided, as a stop takes its tree; or others may have started meanwhile.
-  if (hub.epoch(caller.id) !== epoch) throw new Error('This run was stopped.')
-  refuse()
   // A chat's agents in its own repo build on what it has committed: its branch, not the checkout.
-  const own = hub.tasks.has(caller.id) && machineId === caller.machineId && repo === caller.repo
+  const branch = hub.tasks.has(caller.id) ? `machinefish/${caller.id}` : undefined
+  // Another machine has that repo elsewhere, if at all, and without those commits, which go there as a bundle.
+  const at = args.repo === undefined ? undefined : String(args.repo)
+  const code =
+    machineId === caller.machineId
+      ? undefined
+      : await hub.carry(caller.machineId, caller.repo, fields.ref ?? branch ?? 'HEAD', machineId, at)
+  const repo = code?.repo ?? String(args.repo ?? caller.repo)
+  const from = code && `${caller.repo}${code.name ? ` (${code.name})` : ''}`
+  const sends = code && `, sending it ${Math.ceil((await code.size()) / 1024)} KB of code from ${from}`
+  const what = `${fields.role === 'orchestrator' ? 'an' : 'a'} ${fields.role} in ${repo}${sends ?? ''}`
+  await hub.permit(caller, machineId, `Start ${what}: ${fields.prompt.split('\n')[0].slice(0, 200)}`, code)
+  // Stopped while the user decided, as a stop takes its tree; or others may have started meanwhile.
+  const live = () => {
+    if (hub.epoch(caller.id) !== epoch) throw new Error('This run was stopped.')
+    refuse()
+  }
+  live()
+  // The new agent's id, whose branch the code becomes there for its worktree to take; sent only once allowed.
+  const id = code && crypto.randomUUID().slice(0, 8)
+  if (id) await code.land(id)
+  live()
+  const own = machineId === caller.machineId && repo === caller.repo
   const task = hub.start({
-    ref: own ? `machinefish/${caller.id}` : undefined,
+    ref: own ? branch : undefined,
     ...fields,
+    ...(id && { id, ref: `machinefish/${id}` }),
     machineId,
     repo,
     parentId: caller.id,
@@ -431,15 +470,21 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
     return startChild(hub, caller, { ...args, model }, { prompt, ref, role: 'verifier' })
   }
   if (name === 'agents') return children().map(t => ({ ...summary(t), prompt: t.prompt.slice(0, 200) }))
-  if (name === 'read') return report(child(args.id))
+  // A finished agent's report, once its branch is in this repository if it ran on another machine.
+  const told = async (t: TaskState) => ({
+    ...report(t),
+    branchError: t.status === 'running' ? undefined : await hub.landed(t),
+  })
+  if (name === 'read') return told(child(args.id))
   if (name === 'wait') {
     const waitFor = Array.isArray(args.ids) ? args.ids.map(child) : children()
     const deadline = Date.now() + Math.min(Number(args.timeout_seconds) || 300, 600) * 1000
     while (waitFor.some(t => t.status === 'running') && Date.now() < deadline)
       await new Promise(r => setTimeout(r, 1000))
-    const reports = waitFor.map(report)
-    // Like a CLI's subagents, they're done once their answer is in: it stays in this chat, their branches in git.
-    for (const t of new Set(waitFor)) if (t.status !== 'running') hub.close(t)
+    const reports = await Promise.all(waitFor.map(told))
+    // Like a CLI's subagents, they're done once their answer is in: it stays in this chat, their branches in git. One
+    // that finished while a branch was on its way isn't in these reports, so it waits for the next.
+    for (const t of new Set(waitFor)) if (reports[waitFor.indexOf(t)].status !== 'running') hub.close(t)
     return reports
   }
   if (name === 'send') {
