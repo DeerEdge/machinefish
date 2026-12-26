@@ -355,7 +355,8 @@ const info: MachineInfo = {
   home: os.homedir(),
   steers: true,
   bundles: true,
-  cloud: true,
+  // A paired computer's code mustn't go out on this machine's GitHub and Codex accounts.
+  cloud: SHARED ? undefined : true,
 }
 
 // CPU % is busy time over total time since the previous sample, per core and across all of them.
@@ -969,8 +970,14 @@ async function pullCloud(id: string, dir: string) {
 }
 /** Pushes the task's branch for a cloud run to start from; resolves to the run's arguments. */
 async function toCloud(task: Task, prompt: string, dir: string, session?: string) {
-  const origin = await run('git', ['remote', 'get-url', 'origin'], dir).catch(() => '')
-  if (!/github\.com/.test(origin)) throw new Error('Cloud chats need a repository whose origin is on GitHub')
+  if (SHARED || task.peer) throw new Error("A paired computer's chats can't run in the cloud")
+  const urls = (await run('git', ['remote', 'get-url', '--all', 'origin'], dir).catch(() => ''))
+    .concat('\n', await run('git', ['remote', 'get-url', '--all', '--push', 'origin'], dir).catch(() => ''))
+    .split('\n')
+    .filter(Boolean)
+  const github = /^(https:\/\/([^@/]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/
+  if (!urls.length || !urls.every(u => github.test(u)))
+    throw new Error('Cloud chats need a repository whose origin is on GitHub')
   const env = await run('git', ['config', 'machinefish.codexenv'], dir).catch(() => '')
   if (!env)
     throw new Error(
