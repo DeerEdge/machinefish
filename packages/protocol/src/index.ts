@@ -626,8 +626,8 @@ export type HubMessage =
   | { t: 'term.close'; stream: number }
   | { t: 'term.kill'; key: string }
   /** `token` lets an orchestrator call the hub's MCP tools as itself; `trigger`: the hub would answer its
-   * `cloud.fire`. */
-  | { t: 'task.start'; task: Task; token?: string; trigger?: boolean }
+   * `cloud.fire`; `hub`: the hub's own id, which marks its agents' worktrees for its `sweep`. */
+  | { t: 'task.start'; task: Task; token?: string; trigger?: boolean; hub?: string }
   | { t: 'task.follow'; task: Task; completed?: boolean }
   | { t: 'task.diff'; id: string }
   | { t: 'task.pr'; task: Task }
@@ -650,9 +650,8 @@ export type HubMessage =
   /** Removes its worktree, and its branch once merged into the repo's HEAD or its parent's branch; `discard`: the
    * worktree's changes and the branch go, merged or not. */
   | { t: 'task.close'; task: Task; discard?: true }
-  /** On connecting: removes the worktrees left of `closed` tasks, and of agents this hub started that are neither
-   * those nor `open`. */
-  | { t: 'sweep'; open: string[]; closed: string[] }
+  /** On connecting: removes the worktrees marked as this `hub`'s agents' that aren't of its `open` tasks. */
+  | { t: 'sweep'; hub: string; open: string[] }
   /** Moves a chat's worktree into the repository at `repo`, or one it clones (see cloneTarget) into `parent`. */
   | { t: 'task.move'; task: Task; repo: string; parent: string }
   /** Acknowledges a move's result, which the agent otherwise sends again with its next hello. */
