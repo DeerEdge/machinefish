@@ -2316,17 +2316,18 @@ async function verifyCodex(repo = '') {
   if (!out.includes('"turn.completed"')) throw new Error("Codex's cloud task didn't finish")
 }
 
-// Each setup step under way and the request it answers: the latest, as a page opened again asks again.
-const steps = new Map<CloudStep, number>()
+// Each setup step under way and the requests waiting on it: a page opened again, or an orchestrator, asks again.
+const steps = new Map<CloudStep, Set<number>>()
 async function cloudStep(id: number, step: CloudStep, repo?: string) {
-  const underway = steps.has(step)
-  steps.set(step, id)
-  if (underway) return
+  const waiting = steps.get(step)
+  if (waiting) return waiting.add(id)
+  const ids = new Set([id])
+  steps.set(step, ids)
   let last = ''
   const tell = (progress: string) => {
     if (progress === last) return
     last = progress
-    send({ t: 'cloud.step', id: steps.get(step) ?? id, progress: progress.slice(0, 200) })
+    for (const id of ids) send({ t: 'cloud.step', id, progress: progress.slice(0, 200) })
   }
   const error = await (step === 'verify' ? verifyCodex(repo) : install(step, tell)).then(
     () => undefined,
@@ -2338,7 +2339,7 @@ async function cloudStep(id: number, step: CloudStep, repo?: string) {
         .slice(0, 300),
   )
   await reportAccounts()
-  send({ t: 'cloud.step', id: steps.get(step) ?? id, error })
+  for (const id of ids) send({ t: 'cloud.step', id, error })
   steps.delete(step)
 }
 

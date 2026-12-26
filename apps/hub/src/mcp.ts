@@ -62,6 +62,8 @@ export type Hub = {
   install: (caller: Task, machineId: string, cli: Cli) => Promise<unknown>
   /** Whether a machine's chats have full access. */
   fullAccess: (machineId: string) => boolean
+  /** Whether a chat is the user's own: no paired computer they don't fully trust runs, started or prompted it. */
+  own: (task: Task) => boolean
   /** Runs a shell command in a folder on a machine; resolves to its exit code and last output. */
   run: (machineId: string, command: string, cwd: string, timeout: number) => Promise<{ code?: number; output?: string }>
   /** Resolves once a finished agent's branch is in its caller's repository too, if it ran on another machine: to why
@@ -193,7 +195,7 @@ const tools = {
     ['prompt', 'machine'],
   ),
   run: tool(
-    "Run a shell command on a machine, to install what's missing there or check on it; returns its exit code and last 4 KB of output. Only where the machine's chat access is Full access (never a paired computer's); another machine asks the user first.",
+    "Run a shell command on a machine, to install what's missing there or check on it; returns its exit code and last 4 KB of output. Only in the user's own chats, on their machines whose chat access is Full access (never a paired computer's).",
     {
       command: str,
       machine: { ...str, description: 'An id the machines tool lists. Unset: yours.' },
@@ -460,9 +462,13 @@ async function startChild(
       : ''
     throw new Error(`${cloud ? 'The cloud' : machineId} can't run ${m?.id ?? 'your default model'}: ${why}.${signIn}`)
   }
-  // A missing CLI is installed on the user's own machines, once they allow the start.
+  // A missing CLI is installed for the user's own chats on their machines and fully trusted computers.
   const missing =
-    !cloud && target?.runtimes && !target.runtimes.clis.includes(cli) && (!target.peer || !!trusted(target.peer))
+    !cloud &&
+    hub.own(caller) &&
+    target?.runtimes &&
+    !target.runtimes.clis.includes(cli) &&
+    (!target.peer || !!trusted(target.peer))
   if (!missing) cant(why)
   const refuse = () => {
     const why = runRefused(hub, { machineId, model: m?.id, cli: m?.cli, parentId: caller.id, cloud })
@@ -630,6 +636,8 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
     const machineId = String(args.machine ?? caller.machineId)
     const target = hub.machines.get(machineId)
     if (!target) throw new Error(`No machine ${machineId}; see machines.`)
+    // Nor by any grant the user gave for starts: commands are for their own chats only.
+    if (!hub.own(caller)) throw new Error("run is only for the user's own chats.")
     // A paired computer's agent keeps its chats sandboxed, whatever this hub's settings say.
     if (target.peer) throw new Error(`${machineId} is a paired computer, whose chats are always sandboxed.`)
     if (!hub.fullAccess(machineId))

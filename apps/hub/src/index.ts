@@ -643,9 +643,10 @@ const dropTerminals = (machineId: string) => {
 }
 
 const trigger = await openTrigger(DATA)
-/** Notes that paired computer `key` prompted a chat; one the user doesn't fully trust stays noted over any other. */
+/** Notes that paired computer `key` prompted a chat; one the user doesn't fully trust stays noted over any other, and
+ * a second computer makes it no computer's (`true`), so taking either's trust back can't miss it. */
 function relay(task: Task, key: string | true = true) {
-  if (!outsider(task)) task.relayed = key
+  if (!outsider(task)) task.relayed = task.relayed && task.relayed !== key ? true : key
 }
 /** Whether a paired computer the user doesn't fully trust (now, as trust can be taken back) prompted a chat. */
 const outsider = ({ relayed }: Task) => !!relayed && !trusted(String(relayed))
@@ -1252,13 +1253,9 @@ function inTurn<T>(lane: string, move: () => Promise<T>) {
 }
 // Longer than an agent gives git for a clone, so why it failed comes from there.
 const CLONE_WAIT = 11 * 60_000
-/** Whether a chat may have repositories cloned on machine `to`: with no paired computer without full trust behind that
- * machine, the chat or those above it. A chat such a computer prompts is its own (`peer`) or runs there. */
-function mayClone(caller: TaskState, to: string): boolean {
-  const ours = (id: string) => !named(id) || !!trusted(named(id))
-  const parent = tasks.get(caller.parentId ?? '')
-  return !caller.peer && ours(caller.machineId) && ours(to) && (!parent || mayClone(parent, to))
-}
+/** Whether a chat may have repositories cloned on machine `to`: the user's own, on their machines or fully trusted
+ * computers. */
+const mayClone = (caller: TaskState, to: string) => usersOwn(caller) && !foreign(to)
 /** Where the repository at `url` is on machine `to`, or else where its `clone`, once run, puts it: where Clone
  * repository would. Fails if `caller` may not have it cloned there. */
 async function place(caller: TaskState | undefined, to: string, url: string, name = url): Promise<Place> {
@@ -1455,6 +1452,7 @@ const hub: Hub = {
   carry,
   install,
   fullAccess: machineId => settings.access?.[machineId] === 'full',
+  own: usersOwn,
   run: async (machineId, command, cwd, timeout) => {
     // The agent enforces the timeout; the rest is for its answer to arrive.
     const wait = (timeout + 10) * 1000
