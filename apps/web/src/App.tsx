@@ -289,7 +289,7 @@ export function App() {
         ) : view === 'Plugins' ? (
           <Plugins machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
         ) : view === 'Settings' ? (
-          <Settings settings={settings} machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
+          <Settings settings={settings} machines={machines} />
         ) : view === 'Ports' ? (
           <Ports
             machines={machines}

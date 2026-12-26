@@ -11,12 +11,24 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { copyFile, lstat, mkdir, open, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { promisify } from 'node:util'
+import { promisify, stripVTControlCharacters } from 'node:util'
 import {
   type Account,
   type AccountCommand,
@@ -29,6 +41,7 @@ import {
   type ChatAccess,
   CLAUDE_TRIGGER,
   type Cli,
+  type CloudStep,
   CODEX_GITHUB,
   type Config,
   cloneTarget,
@@ -99,6 +112,9 @@ const SHELL = process.env.SHELL ?? (process.platform === 'win32' ? 'powershell.e
 for (const key of Object.keys(process.env))
   if (/^(WAVETERM|VSCODE|ITERM|KITTY|WEZTERM|GHOSTTY|ALACRITTY|TERM_SESSION_ID|LC_TERMINAL)/.test(key))
     delete process.env[key]
+// Where the CLIs machinefish installs go; the user's own come first.
+const BIN = path.join(os.homedir(), '.machinefish/bin')
+process.env.PATH = [process.env.PATH, BIN, path.join(os.homedir(), '.local/bin')].join(path.delimiter)
 Object.assign(process.env, { TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'machinefish' })
 // Shells outlive the hub connection and the page, so a reload or hub restart reattaches to them by key; each keeps
 // its recent output to replay. Detached shells beyond MAX_DETACHED are closed, oldest first. `command`: a CLI run
@@ -536,12 +552,27 @@ function shellDir(dir = '') {
   return os.homedir()
 }
 
-/** `input`: what the command reads. */
-function run(cmd: string, args: string[], cwd?: string, timeout?: number, input?: string | Buffer) {
+/** `input`: what the command reads; `onLine` gets the last line of its output as it grows. */
+function run(
+  cmd: string,
+  args: string[],
+  cwd?: string,
+  timeout?: number,
+  input?: string | Buffer,
+  onLine?: (line: string) => void,
+) {
   const done = promisify(execFile)(cmd, args, { cwd, timeout, killSignal: 'SIGKILL', maxBuffer: 64 << 20 })
   // One that exits without reading it all tells why by how it ends, not by breaking the pipe.
   done.child.stdin?.on('error', () => {})
   if (input !== undefined) done.child.stdin?.end(input)
+  if (onLine)
+    done.child.stdout?.on('data', d => {
+      const line = stripVTControlCharacters(`${d}`)
+        .trim()
+        .split(/[\r\n]+/)
+        .at(-1)
+      if (line) onLine(line)
+    })
   return done.then(r => r.stdout.trim())
 }
 const errorText = (e: unknown) => String((e as { stderr?: string }).stderr || e).trim()
@@ -1990,7 +2021,7 @@ const ACCOUNT_COMMANDS: Record<AccountCommand, string[]> = {
   'codex logout': ['codex', 'logout'],
   // Claude Code runs a command it's started with, which asks before it sends anything.
   'claude /web-setup': ['claude', '/web-setup'],
-  'gh auth login --web': ['gh', 'auth', 'login', '--web'],
+  'gh auth login --web': ['gh', 'auth', 'login', '--web', '--hostname', 'github.com', '--git-protocol', 'https'],
 }
 // Not starting with a hyphen, so a name can't pass as a flag; plugins' servers are `plugin:<plugin>:<server>` and
 // claude.ai connectors `claude.ai <name>`, which only sign in.
@@ -2030,7 +2061,131 @@ async function checkGithub(repo?: string): Promise<GithubCheck> {
     repo ? githubOrigin(dir).then(...ok) : false,
   ])
   const dry = [...NO_HOOKS, 'push', '--dry-run', 'origin', 'HEAD:refs/heads/machinefish/check']
-  return { gh, origin, push: origin && (await run('git', dry, dir, 60_000).then(...ok)) }
+  return { gh, push: origin && (await run('git', dry, dir, 60_000).then(...ok)) }
+}
+
+type Tell = (progress: string) => void
+const INSTALL_MS = 15 * 60_000
+async function download(url: string) {
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`Couldn't download ${url} (HTTP ${res.status})`)
+  return res
+}
+const installer =
+  (cmd: string, ...args: string[]) =>
+  (tell: Tell) =>
+    run(cmd, args, os.homedir(), INSTALL_MS, '', tell)
+/** A provider's own install script, run as its docs do; it checks what it downloads. */
+const script = (url: string) => async (tell: Tell) =>
+  process.platform === 'win32'
+    ? installer('powershell', '-ExecutionPolicy', 'ByPass', '-c', `irm ${url}.ps1 | iex`)(tell)
+    : run(
+        'env',
+        ['CODEX_NON_INTERACTIVE=1', 'bash'],
+        os.homedir(),
+        INSTALL_MS,
+        await (await download(`${url}.sh`)).text(),
+        tell,
+      )
+/** GitHub CLI's latest release for this machine, into BIN. */
+async function ghRelease(tell: Tell) {
+  const release = await (await download('https://api.github.com/repos/cli/cli/releases/latest')).json()
+  const system = { darwin: 'macOS', linux: 'linux', win32: 'windows' }[process.platform as string]
+  const name = new RegExp(`_${system}_${process.arch === 'x64' ? 'amd64' : process.arch}\\.(zip|tar\\.gz)$`)
+  const asset = release.assets.find((a: { name: string }) => name.test(a.name))
+  if (!asset) throw new Error('GitHub CLI has no release for this computer')
+  const parts: Uint8Array[] = []
+  let size = 0
+  for await (const part of (await download(asset.browser_download_url)).body ?? []) {
+    parts.push(part)
+    size += part.length
+    tell(`${Math.floor((size / asset.size) * 100)}%`)
+  }
+  const file = Buffer.concat(parts)
+  if (asset.digest !== `sha256:${createHash('sha256').update(file).digest('hex')}`)
+    throw new Error("GitHub CLI's download doesn't match its checksum")
+  await mkdir(BIN, { recursive: true })
+  const dir = await mkdtemp(path.join(BIN, '.gh-'))
+  try {
+    await writeFile(path.join(dir, asset.name), file)
+    await run('tar', ['-xf', asset.name], dir)
+    const gh = (await readdir(dir, { recursive: true })).find(f => /(^|[\\/])bin[\\/]gh(\.exe)?$/.test(f))
+    if (!gh) throw new Error("GitHub CLI's download has no gh in it")
+    renameSync(path.join(dir, gh), path.join(BIN, path.basename(gh)))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+// Each CLI's official installs, the next tried when one isn't there or fails.
+const INSTALLS: Record<Exclude<CloudStep, 'verify'>, ((tell: Tell) => Promise<unknown>)[]> = {
+  gh: [installer('brew', 'install', 'gh'), ghRelease],
+  claude: [script('https://claude.ai/install')],
+  codex: [
+    installer('brew', 'install', '--cask', 'codex'),
+    installer('npm', 'install', '-g', '@openai/codex'),
+    script('https://chatgpt.com/codex/install'),
+  ],
+}
+async function install(tool: keyof typeof INSTALLS, tell: Tell) {
+  let failed: unknown
+  for (const attempt of INSTALLS[tool])
+    try {
+      await attempt(tell)
+      return await run(WHICH, [tool]).catch(() => {
+        throw new Error(`Installed, but ${tool} isn't on this machine's PATH`)
+      })
+    } catch (e) {
+      failed = e
+    }
+  throw failed
+}
+
+/** Runs a tiny Codex cloud task, which alone tells whether it can read the repository. */
+async function verifyCodex(repo = '') {
+  if (!repo) throw new Error('Add a GitHub repository in the sidebar first')
+  const dir = expandHome(repo)
+  await githubOrigin(dir)
+  const env = await run('git', ['config', 'machinefish.codexenv'], dir).catch(() => '')
+  const args = ['exec', '--cloud', '--json', ...(env ? ['--env', env] : []), '--']
+  const out = await run(
+    'codex',
+    [...args, 'machinefish setup check: reply OK and change nothing.'],
+    dir,
+    INSTALL_MS,
+    '',
+  )
+    // Codex tells why on either stream.
+    .catch(e => {
+      throw cloudError(`${e.stdout}${e.stderr}`) === CODEX_GITHUB ? new Error(CODEX_GITHUB) : e
+    })
+  if (cloudError(out) === CODEX_GITHUB) throw new Error(CODEX_GITHUB)
+  if (!out.includes('"turn.completed"')) throw new Error("Codex's cloud task didn't finish")
+}
+
+// Each setup step under way and the request it answers: the latest, as a page opened again asks again.
+const steps = new Map<CloudStep, number>()
+async function cloudStep(id: number, step: CloudStep, repo?: string) {
+  const underway = steps.has(step)
+  steps.set(step, id)
+  if (underway) return
+  let last = ''
+  const tell = (progress: string) => {
+    if (progress === last) return
+    last = progress
+    send({ t: 'cloud.step', id: steps.get(step) ?? id, progress: progress.slice(0, 200) })
+  }
+  const error = await (step === 'verify' ? verifyCodex(repo) : install(step, tell)).then(
+    () => undefined,
+    e =>
+      errorText(e)
+        .split('\n')
+        .at(-1)
+        ?.replace(/^Error: /, '')
+        .slice(0, 300),
+  )
+  await reportAccounts()
+  send({ t: 'cloud.step', id: steps.get(step) ?? id, error })
+  steps.delete(step)
 }
 
 // The local model servers Codex can use, and where each lists its models.
@@ -2038,12 +2193,12 @@ const SERVERS = {
   ollama: ['http://127.0.0.1:11434/api/tags', 'models', 'name'],
   lmstudio: ['http://127.0.0.1:1234/v1/models', 'data', 'id'],
 } as const
+const WHICH = process.platform === 'win32' ? 'where' : 'which'
 /** What the machine has to run models with; API keys only as whether their env var is set. */
 async function readRuntimes(): Promise<Runtimes> {
-  const which = process.platform === 'win32' ? 'where' : 'which'
   const found = await Promise.all(
     ['claude', 'codex', 'gemini'].map(cli =>
-      run(which, [cli]).then(
+      run(WHICH, [cli]).then(
         () => cli,
         () => '',
       ),
@@ -2503,8 +2658,10 @@ function connect(attempt = 0) {
     else if (msg.t === 'cloud.check') {
       if (SHARED) return
       reportAccounts()
-      reportBranches()
+      if (msg.repo) reportBranches()
       checkGithub(msg.repo).then(found => send({ t: 'cloud.check', id: msg.id, ...found }))
+    } else if (msg.t === 'cloud.step') {
+      if (!SHARED && (msg.step === 'verify' || Object.hasOwn(INSTALLS, msg.step))) cloudStep(msg.id, msg.step, msg.repo)
     } else if (msg.t === 'task.stop') {
       const child = children.get(msg.id)
       if (child) {

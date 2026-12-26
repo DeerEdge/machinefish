@@ -205,10 +205,19 @@ export const CODEX_GITHUB =
 export const CLAUDE_TRIGGER =
   "Claude cloud's trigger is missing: the user can create it in Settings › Cloud. Chats a paired computer started or prompted can't use it."
 /** Whether each provider's cloud can take work. `claude`: its trigger is set; `codex`: whether its last run reached
- * the repository, unset before one; `claudeRan`: whether a run of Claude's has pushed its work. */
-export type Cloud = { claude: boolean; claudeRan?: boolean; codex?: boolean }
-/** Whether a machine's GitHub CLI is signed in, and a repository's `origin` is on GitHub and takes its `push`es. */
-export type GithubCheck = { gh: 'in' | 'out' | 'missing'; origin: boolean; push: boolean }
+ * the repository, unset before one. */
+export type Cloud = { claude: boolean; codex?: boolean }
+/** Whether a machine's GitHub CLI is signed in, and a repository's `origin` is on GitHub and takes `push`es. */
+export type GithubCheck = { gh: 'in' | 'out' | 'missing'; push: boolean }
+/** What a machine does by itself to set the cloud up: install a CLI, or try Codex's cloud on a tiny task. */
+export type CloudStep = 'gh' | 'claude' | 'codex' | 'verify'
+/** How that goes; with neither value it's done. */
+export type StepProgress = { progress?: string; error?: string }
+/** The URL and token of a Claude scheduled task's API trigger, where `text` has them. */
+export const triggerIn = (text: string) => ({
+  url: /https:\/\/api\.anthropic\.com\/v1\/claude_code\/routines\/trig_\w+\/fire/.exec(text)?.[0],
+  token: /sk-ant-oat[\w-]+/.exec(text)?.[0],
+})
 
 /** Interactive CLI terminals. A restored block only attaches to its existing pty. */
 export type CloudCommand = {
@@ -549,6 +558,7 @@ export type AgentMessage =
   /** Asks the hub, which alone has the trigger, to start a Claude cloud session on `text` for a chat's run. */
   | { t: 'cloud.fire'; id: string; text: string }
   | ({ t: 'cloud.check'; id: number } & GithubCheck)
+  | ({ t: 'cloud.step'; id: number } & StepProgress)
   /** The machine's task branches, on connecting and after anything that may change them. */
   | { t: 'branches'; branches: Branch[]; repos?: Repo[] }
   /** Answers a `git.have` with `have`, the repository's `root` and `origin` (see Repo; neither for a folder that
@@ -624,6 +634,8 @@ export type HubMessage =
   | { t: 'cloud.fired'; id: string; url?: string; error?: string }
   /** Checks what cloud runs need of the machine, its accounts too; `id` is the hub's, as for `folder`. */
   | { t: 'cloud.check'; id: number; repo?: string }
+  /** `repo`: the one to verify Codex with. */
+  | { t: 'cloud.step'; id: number; step: CloudStep; repo?: string }
   /** A task as it now is, to the agent that ran it: while the hub is away, that sends its queue as each run ends,
    * telling each message as a `prompt` event that carries its id as `key`. */
   | { t: 'task'; task: Task }
@@ -763,6 +775,8 @@ export type ClientRequest =
   | { t: 'cloud.trigger'; url?: string; token?: string }
   /** Answered with `cloud.check` to this browser only. */
   | { t: 'cloud.check'; machineId: string; repo?: string }
+  /** Answered with `cloud.step` to this browser only, as it goes and once it ends. */
+  | { t: 'cloud.step'; machineId: string; step: CloudStep; repo?: string }
   | { t: 'join' }
   /** The computers paired with this hub and the hubs it joined; answered with `peers`. */
   | { t: 'peers' }
@@ -823,6 +837,7 @@ export type ClientMessage =
   /** `error`: why the trigger wasn't saved. */
   | ({ t: 'cloud'; error?: string } & Cloud)
   | ({ t: 'cloud.check'; machineId: string; repo?: string } & GithubCheck)
+  | ({ t: 'cloud.step'; machineId: string; step: CloudStep } & StepProgress)
   /** `self`: this hub's own public key (hex), which its machines go by in other hubs' sidebars. */
   | { t: 'peers'; peers: Peer[]; networks: Peer[]; nearby: Nearby[]; pairing: Pairing[]; self?: string }
   /** `expires`: in ms since the epoch. */

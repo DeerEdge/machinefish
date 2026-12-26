@@ -18,6 +18,7 @@ import {
   type ClientMessage,
   type ClientRequest,
   type Cloud,
+  type CloudStep,
   CODEX_GITHUB,
   type Config,
   cloneParent,
@@ -576,18 +577,22 @@ function mayFire(task: Task): boolean {
   const above = parent ? mayFire(parent) : !/^[0-9a-f]{8}$/.test(parentId)
   return trigger.isSet() && !task.peer && !task.relayed && !named(task.machineId) && above
 }
+// How setting Codex's cloud up went when last tried, as the chat event a run would have left.
+const VERIFIED = path.join(DATA, 'codex-cloud.json')
+let verified: TaskEvent | undefined = await readFile(VERIFIED, 'utf8')
+  .then(JSON.parse)
+  .catch(() => undefined)
 /** Each provider's cloud as a chat (or without one, the user here) would find it. */
 function cloudStatus(caller?: Task): Cloud {
   // No CLI tells whether Codex has GitHub connected, but its runs do.
   const last = [...tasks.values()]
     .filter(t => t.cloud && t.cli === 'codex')
     .flatMap(t => t.events.findLast(e => e.type === 'assistant' || e.message === CODEX_GITHUB) ?? [])
+    .concat(verified ?? [])
     .toSorted((a, b) => (a.at ?? 0) - (b.at ?? 0))
     .at(-1)
   return {
     claude: caller ? mayFire(caller) : trigger.isSet(),
-    // It's done only once its push is in.
-    claudeRan: [...tasks.values()].some(t => t.cloud && t.cli !== 'codex' && t.status === 'done'),
     codex: last && last.type === 'assistant',
   }
 }
@@ -1465,9 +1470,21 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       const asked = folderRequests.get(msg.id)
       if (!asked || asked.machineId !== machine?.id) return
       folderRequests.delete(msg.id)
-      const { gh, origin, push } = msg
+      const { gh, push } = msg
       const { machineId, path: repo } = asked
-      return json(asked.client, { t: 'cloud.check', machineId, repo: repo || undefined, gh, origin, push })
+      return json(asked.client, { t: 'cloud.check', machineId, repo: repo || undefined, gh, push })
+    } else if (msg.t === 'cloud.step') {
+      const asked = folderRequests.get(msg.id)
+      if (!asked || asked.machineId !== machine?.id) return
+      const { progress, error } = msg
+      const step = asked.path as CloudStep
+      if (progress === undefined) folderRequests.delete(msg.id)
+      if (step === 'verify' && progress === undefined && (!error || error === CODEX_GITHUB)) {
+        verified = { type: error ? 'error' : 'assistant', at: Date.now() }
+        persist(() => writeFile(VERIFIED, JSON.stringify(verified)))
+        tellCloud()
+      }
+      return json(asked.client, { t: 'cloud.step', machineId: asked.machineId, step, progress, error })
     } else if (msg.t === 'cloud.fire') {
       const task = tasks.get(msg.id)
       const { id } = msg
@@ -1800,6 +1817,13 @@ clients.on('connection', ws => {
       const id = nextFolder++
       folderRequests.set(id, { client: ws, machineId, path: repo ?? '' })
       json(agent, { t: 'cloud.check', id, repo })
+    } else if (msg.t === 'cloud.step') {
+      const { machineId, step, repo } = msg
+      const agent = agentSockets.get(machineId)
+      if (!agent || via.has(agent) || (repo !== undefined && !fits(repo, MAX_PATH))) return
+      const id = nextFolder++
+      folderRequests.set(id, { client: ws, machineId, path: step })
+      json(agent, { t: 'cloud.step', id, step, repo })
     } else if (msg.t === 'peers') json(ws, { t: 'peers', ...lists() })
     else if (msg.t === 'code')
       createCode().then(

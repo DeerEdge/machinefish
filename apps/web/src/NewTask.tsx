@@ -291,7 +291,7 @@ function TaskForm({
         <p className={f.note}>
           Cloud chats keep their model and use default effort and speed.
           {claude && !known?.pool && " Claude's trigger sets the model that runs. Follow replies and cancel in Claude."}
-          {triggerless && ' Claude has no trigger yet.'}
+          {triggerless && " Claude cloud isn't set up yet."}
           {codexless && " Codex couldn't reach your repository last time."}{' '}
           {unset && (
             <button

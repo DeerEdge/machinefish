@@ -51,6 +51,7 @@
   --plugin-action-width: 84px;
   --ports-address-width: 140px;
   --ports-actions-width: 200px; /* three icon buttons and Stop */
+  --setup-terminal-height: 220px; /* a sign-in shown in Settings */
   --search-width: 600px;
   --search-height: 400px; /* its results, before they scroll */
   --search-top: 12vh;

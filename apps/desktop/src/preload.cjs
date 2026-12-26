@@ -29,6 +29,9 @@ contextBridge.exposeInMainWorld('machinefish', {
   },
   pathForFile: file => webUtils.getPathForFile(file),
   pickFolder: machine => ipcRenderer.invoke('folder.pick', machine),
+  copy: text => ipcRenderer.invoke('copy', text),
+  readTrigger: () => ipcRenderer.invoke('trigger.read'),
+  clearTrigger: () => ipcRenderer.invoke('trigger.clear'),
   focus: () => ipcRenderer.invoke('focus'),
   version: () => ipcRenderer.invoke('version'),
   ...(process.platform === 'darwin' && {
