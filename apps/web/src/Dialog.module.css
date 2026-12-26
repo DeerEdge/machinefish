@@ -41,6 +41,10 @@
   gap: var(--space-4);
 }
 
+.form + .form {
+  margin-top: var(--space-5);
+}
+
 .form label {
   display: flex;
   flex-direction: column;

@@ -11,7 +11,7 @@ An IDE for running AI coding agents across your machines.
 
 - Organize chats, workers, verifiers and terminals by machine and folder.
 - Run agents with Claude, Codex or local models, and follow their work from an orchestrator chat.
-- Send chats and workers to [Codex cloud or a self-hosted Claude pool](#cloud-runs).
+- Send chats and workers to [Codex or Claude cloud](#cloud-runs).
 - Pair computers over an encrypted peer-to-peer connection, with read, read and share, or full trust access.
 - Manage plugins, skills, usage and accounts across your setup.
 
@@ -33,12 +33,18 @@ pnpm start
 
 ## Cloud runs
 
-Choose Cloud from a trusted machine with a GitHub checkout. Configure the provider in that repository.
+Choose Cloud from a trusted machine with a GitHub checkout. Set each provider up once per account: Settings › Cloud
+lists the steps, each with its status and a button.
 
-- For Codex, set `git config machinefish.codexenv <environment-id>`.
-- For Claude, sign in with claude.ai and set `git config machinefish.claudeenv ccpool_…` to your
-  [self-hosted environment](https://code.claude.com/docs/en/self-hosted-environments) ID.
-  Open the session in Claude to read replies or cancel. Follow-ups use the same session.
+- For Codex, connect GitHub in Codex. To use a saved environment in a repository, set
+  `git config machinefish.codexenv <environment-id>`.
+- For Claude, sign in with claude.ai and follow Settings › Cloud to add a scheduled task's
+  [API trigger](https://code.claude.com/docs/en/routines#add-an-api-trigger). Its scheduled task sets the model and the
+  repositories allowed. Each message starts a new session on the chat's branch. Paired computers can't use the trigger.
+- To run Claude on your own machines instead, set `git config machinefish.claudeenv ccpool_…` in the repository to your
+  [self-hosted environment](https://code.claude.com/docs/en/self-hosted-environments) ID. Follow-ups use the same session.
+
+Open a Claude session in Claude to read replies or cancel.
 
 Both environments need permission to push the chat's `machinefish/<id>` branch. Codex streams live while connected.
 For Claude and disconnected Codex runs, the starting machine checks the branch when it comes back. Each turn asks

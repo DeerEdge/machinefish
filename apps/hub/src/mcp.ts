@@ -1,11 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   CATALOG,
+  CLAUDE_TRIGGER,
   type Cli,
+  type Cloud,
   cloudless,
   costBasis,
   EFFORTS,
   findModel,
+  folderKey,
   type Limit,
   type MachineState,
   type Model,
@@ -22,6 +25,8 @@ import {
 export type Hub = {
   machines: Map<string, MachineState>
   tasks: Map<string, TaskState>
+  /** Whether each provider's cloud can take work from `caller`. */
+  cloud: (caller: Task) => Cloud
   start: (fields: StartFields) => Task | undefined
   send: (task: TaskState, prompt: string) => boolean
   stop: (task: TaskState) => void
@@ -113,13 +118,13 @@ const tool = (description: string, properties: Args = {}, required: string[] = [
 })
 const tools = {
   machines: tool(
-    "List the machines on this hub with their load and the agents running on each, other chats' too (yours: true are this chat's), their latest open chats that aren't running, busy terminal sessions, free agent slots, whether each has your repository (null: unknown) and its subscriptions' plan limits (the same numbers on machines sharing one, as sharedWith names), then a ranked recommended list of where to start an agent of yours, with why, and the cloud, where workers run without taking a machine's slot. Chats other computers' hubs started aren't included.",
+    "List the machines on this hub with their load and the agents running on each, other chats' too (yours: true are this chat's), their latest open chats that aren't running, busy terminal sessions, free agent slots, whether each has your repository (null: unknown) and its subscriptions' plan limits (the same numbers on machines sharing one, as sharedWith names), then a ranked recommended list of where to start an agent of yours, with why, and the cloud, where workers run without taking a machine's slot, with whether each provider's is ready. Chats other computers' hubs started aren't included.",
   ),
   models: tool(
     "The models each online machine can run now, to pick a worker's: what each is best for, what it takes in, how it's paid for there (subscription, api or local), how much of its subscription's plan limits are used (where the machine knows) or of its provider's monthly budget is left in USD (where it's paid by API key and has one), its price in USD per million input and output tokens (null: unknown or free) and the efforts it takes, then the models each local server has. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
   ),
   start_worker: tool(
-    'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, from the last commit on your branch (so commit what it needs first), on this machine and repo unless you name others; another machine asks the user first, and needs its own clone of the repo, which gets your branch. Machine "cloud" runs it in Codex cloud (OpenAI) or a self-hosted Claude pool (Claude), at default effort: best for running a lot of development work and tests in parallel, not for browser or computer use, local files or accounts. It needs a GitHub origin, where your branch is pushed for it. Returns its id.',
+    'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, from the last commit on your branch (so commit what it needs first), on this machine and repo unless you name others; another machine asks the user first, and needs its own clone of the repo, which gets your branch. Machine "cloud" runs it in Codex cloud (OpenAI models) or Claude cloud (Claude models, though the scheduled task behind its trigger sets which one runs), at default effort: best for running a lot of development work and tests in parallel, not for browser or computer use, local files or accounts. It needs a GitHub origin, where your branch is pushed for it. Returns its id.',
     {
       prompt: { ...str, description: 'Everything the worker needs to know; it sees nothing else.' },
       machine: { ...str, description: 'An id the machines tool lists, or "cloud". Unset: yours.' },
@@ -362,7 +367,9 @@ async function startChild(
   const machineId = cloud ? (host?.id ?? caller.machineId) : String(args.machine ?? caller.machineId)
   const target = hub.machines.get(machineId)
   const why = target && (cloud ? cloudless(m, target) : m && unavailable(m, target))
-  if (why) throw new Error(`${cloud ? 'The cloud' : machineId} can't run ${m?.id ?? 'your default model'}: ${why}.`)
+  const fix = cloud && /sign/.test(why ?? '') ? ' The user can do that in Settings › Cloud.' : ''
+  if (why)
+    throw new Error(`${cloud ? 'The cloud' : machineId} can't run ${m?.id ?? 'your default model'}: ${why}.${fix}`)
   const refuse = () => {
     const why = runRefused(hub, { machineId, model: m?.id, cli: m?.cli, parentId: caller.id })
     if (why) throw new Error(why)
@@ -379,6 +386,9 @@ async function startChild(
       ? undefined
       : await hub.carry(caller.machineId, caller.repo, fields.ref ?? branch ?? 'HEAD', machineId, at)
   const repo = code?.repo ?? String(args.repo ?? caller.repo)
+  // Of a repository the machine hasn't told of, only its agent knows whether it has a pool, and says so in the chat.
+  const known = target?.repos?.find(r => folderKey(r.path, target.home) === folderKey(repo, target.home))
+  if (cloud && m?.cli !== 'codex' && known && !known.pool && !hub.cloud(caller).claude) throw new Error(CLAUDE_TRIGGER)
   const from = code && `${caller.repo}${code.name ? ` (${code.name})` : ''}`
   const sends = code && `, sending it ${Math.ceil((await code.size()) / 1024)} KB of code from ${from}`
   const what = `${fields.role === 'orchestrator' ? 'an' : 'a'} ${cloud ? 'cloud ' : ''}${fields.role} in ${repo}${sends ?? ''}`
@@ -453,13 +463,19 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args) {
         plans: plans(hub, m),
       }
     })
+    const ready = hub.cloud(caller)
     const cloud = {
       id: 'cloud',
       goodFor: 'development work and tests, many in parallel',
-      notFor: 'browser or computer use, local files or accounts',
+      notFor: 'browser or computer use, posting, local files or accounts',
+      codex: ready.codex
+        ? 'ready'
+        : `${ready.codex === false ? 'not ready' : 'unknown until a first run'}: needs GitHub connected in Codex (Settings › Cloud)`,
+      claude: ready.claude
+        ? 'ready'
+        : "not ready: needs a trigger in Settings › Cloud (a paired computer's chats can't use it) or a self-hosted pool in git config machinefish.claudeenv",
       models: CATALOG.filter(m => [...hub.machines.values()].some(o => o.online && !cloudless(m, o))).map(m => m.id),
-      limits:
-        'requires machinefish.codexenv or a self-hosted machinefish.claudeenv pool in git config. Claude returns commits only',
+      limits: 'needs a GitHub origin. Claude returns commits only',
       agents: [...hub.tasks.values()].filter(t => t.cloud && t.status === 'running').map(t => t.id),
     }
     return { recommended: recommend(hub, caller, machines), machines, cloud }

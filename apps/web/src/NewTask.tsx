@@ -13,6 +13,7 @@ import {
 import { FolderOpen, Plus } from 'lucide-react'
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useCloud } from './CloudSetup'
 import s from './Dialog.module.css'
 import { Hub } from './hub'
 import type { Run } from './Machines'
@@ -129,6 +130,10 @@ function TaskForm({
   const off = state && refusal(model, state)
   const rivalModel = findModel(rival?.model)
   const rivalOff = rivalModel && state && refusal(rivalModel, state)
+  // Codex's runs may work, for all its last one tells, so only a Claude run nothing can start is held back; where the
+  // machine hasn't told of the repository, it may have a pool of its own.
+  const status = useCloud()
+  const claude = cloud && [model, rivalModel].some(m => m?.cli === 'claude')
   const labelOf = (id?: string) => findModel(id)?.label ?? 'Default model'
   const recent = recentFolders(tasks, machine)
   // Until one is typed or picked: the machine's default folder, so a task can start with just a prompt.
@@ -185,7 +190,12 @@ function TaskForm({
           ? 'No commits yet; machinefish will commit the files here first'
           : checked?.root && `Tasks work on the whole repository, ${checked.root}`
   const same = rival && labelOf(rival.model) === labelOf(choice.model)
-  const ready = !problem && !off && !rivalOff && !same && (checked !== undefined || unanswered)
+  const known = state?.repos?.find(r => r.path === (checked?.root ?? checked?.path))
+  const triggerless = claude && status?.claude === false && !known?.pool
+  const codexless = cloud && status?.codex === false && [model, rivalModel].some(m => m?.cli === 'codex')
+  const unset = (cloud && (off || rivalOff)) || triggerless || codexless
+  const ready =
+    !(triggerless && known) && !problem && !off && !rivalOff && !same && (checked !== undefined || unanswered)
 
   function submit(form: FormData) {
     for (const pick of rival ? [choice, rival] : [choice])
@@ -280,8 +290,20 @@ function TaskForm({
       {cloud && (
         <p className={f.note}>
           Cloud chats keep their model and use default effort and speed.
-          {(model.cli === 'claude' || rivalModel?.cli === 'claude') &&
-            ' Claude needs a self-hosted pool (git config machinefish.claudeenv ccpool_…). Follow replies and cancel in Claude.'}
+          {claude && !known?.pool && " Claude's trigger sets the model that runs. Follow replies and cancel in Claude."}
+          {triggerless && ' Claude has no trigger yet.'}
+          {codexless && " Codex couldn't reach your repository last time."}{' '}
+          {unset && (
+            <button
+              type="button"
+              onClick={() => {
+                onCancel?.()
+                location.hash = 'cloud'
+              }}
+            >
+              Set up
+            </button>
+          )}
         </p>
       )}
       {off && (

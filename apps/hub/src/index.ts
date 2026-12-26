@@ -17,6 +17,8 @@ import {
   type Cli,
   type ClientMessage,
   type ClientRequest,
+  type Cloud,
+  CODEX_GITHUB,
   type Config,
   cloneParent,
   cloneTarget,
@@ -85,6 +87,7 @@ import {
   trusted,
   view,
 } from './p2p.ts'
+import { openTrigger } from './trigger.ts'
 
 const HISTORY = 60
 const machines = new Map<string, MachineState>()
@@ -399,6 +402,7 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
     addEvent(task, { type: 'assistant', message, interrupted: true, uuid: crypto.randomUUID() })
   }
   task.status = ok ? 'done' : 'failed'
+  if (task.cloud) tellCloud()
   const stopped = stopping.delete(task.id)
   const { loop } = task
   // A self-paced loop's run that asked for no other was its last; a failed run gets one more go, in a minute.
@@ -562,6 +566,36 @@ const dropTerminals = (machineId: string) => {
   for (const [token, caller] of terminals) if (caller.machineId === machineId) terminals.delete(token)
 }
 
+const trigger = await openTrigger(DATA)
+/** Whether Claude's trigger may start this chat's runs: never for one a paired computer runs, started or prompted, even
+ * a trusted one, nor for the agents of such a chat. By who owns the machine's name, which outlasts its connection. */
+function mayFire(task: Task): boolean {
+  const { parentId = '' } = task
+  const parent = tasks.get(parentId)
+  // A chat since forgotten may have been one; a terminal, whose id is longer, is always the user's own.
+  const above = parent ? mayFire(parent) : !/^[0-9a-f]{8}$/.test(parentId)
+  return trigger.isSet() && !task.peer && !task.relayed && !named(task.machineId) && above
+}
+/** Each provider's cloud as a chat (or without one, the user here) would find it. */
+function cloudStatus(caller?: Task): Cloud {
+  // No CLI tells whether Codex has GitHub connected, but its runs do.
+  const last = [...tasks.values()]
+    .filter(t => t.cloud && t.cli === 'codex')
+    .flatMap(t => t.events.findLast(e => e.type === 'assistant' || e.message === CODEX_GITHUB) ?? [])
+    .toSorted((a, b) => (a.at ?? 0) - (b.at ?? 0))
+    .at(-1)
+  return {
+    claude: caller ? mayFire(caller) : trigger.isSet(),
+    // It's done only once its push is in.
+    claudeRan: [...tasks.values()].some(t => t.cloud && t.cli !== 'codex' && t.status === 'done'),
+    codex: last && last.type === 'assistant',
+  }
+}
+
+const tellCloud = () => {
+  for (const ws of clients.clients) if (!via.has(ws)) json(ws, { t: 'cloud', ...cloudStatus() })
+}
+
 /** Starts an agent run: an orchestrator, or a worker or verifier when it has a parent. */
 function startTask({ role, ...fields }: StartFields) {
   const agent = agentSockets.get(fields.machineId)
@@ -581,7 +615,7 @@ function startTask({ role, ...fields }: StartFields) {
   const state = { ...task, events: [], count: 0 }
   tasks.set(task.id, state)
   const told = { ...taskFor(task, via.get(agent)), prompt: withChats(task.prompt) }
-  json(agent, { t: 'task.start', task: told, token: tokenFor(task) })
+  json(agent, { t: 'task.start', task: told, token: tokenFor(task), trigger: task.cloud && mayFire(task) })
   taskChanged(task)
   // An imported session's prompts come with its transcript.
   if (!task.session) addPrompt(state, task.prompt)
@@ -616,6 +650,7 @@ function sendPrompt(task: TaskState, prompt: string, images: Image[] = [], key?:
     prompt: withChats(prompt),
     images,
     token: tokenFor(task),
+    trigger: task.cloud && mayFire(task),
   })
   // After the send, so its agent never hears of a shorter queue without the message that left it.
   taskChanged(task)
@@ -1184,6 +1219,7 @@ async function bring(to: string, repo: string): Promise<Partial<StartFields>> {
 const hub: Hub = {
   machines,
   tasks,
+  cloud: cloudStatus,
   start: startTask,
   send: sendPrompt,
   stop: stopTask,
@@ -1425,7 +1461,25 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       if (client && tasks.get(msg.id)?.machineId === machine?.id) json(client, msg)
       return
     } else if (msg.t === 'task.steer') requeue(msg)
-    else if (msg.t === 'task.closed') {
+    else if (msg.t === 'cloud.check') {
+      const asked = folderRequests.get(msg.id)
+      if (!asked || asked.machineId !== machine?.id) return
+      folderRequests.delete(msg.id)
+      const { gh, origin, push } = msg
+      const { machineId, path: repo } = asked
+      return json(asked.client, { t: 'cloud.check', machineId, repo: repo || undefined, gh, origin, push })
+    } else if (msg.t === 'cloud.fire') {
+      const task = tasks.get(msg.id)
+      const { id } = msg
+      const runs = task?.cloud && task.machineId === machine?.id && task.status === 'running' && !stopping.has(id)
+      if (!runs || !mayFire(task))
+        return json(ws, { t: 'cloud.fired', id, error: "This chat can't start a Claude cloud session" })
+      trigger.fire(String(msg.text)).then(
+        url => json(ws, { t: 'cloud.fired', id, url }),
+        e => json(ws, { t: 'cloud.fired', id, error: e.message }),
+      )
+      return
+    } else if (msg.t === 'task.closed') {
       const task = closing.get(msg.id)
       if (!task || task.machineId !== machine?.id) return
       closing.delete(msg.id)
@@ -1548,7 +1602,7 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       if (machine && Array.isArray(msg.repos))
         machine.repos = msg.repos
           .filter(r => fits(r?.path, MAX_PATH) && [r.origin, r.root].every(v => v === undefined || fits(v, 200)))
-          .map(({ path, origin, root }) => ({ path, origin, root }))
+          .map(({ path, origin, root, pool }) => ({ path, origin, root, pool: pool === true || undefined }))
     } else if (msg.t === 'git') {
       const asked = gitRequests.get(msg.id)
       if (asked?.agent === ws) asked.take(msg)
@@ -1734,6 +1788,18 @@ clients.on('connection', ws => {
         .filter(i => i.family === 'IPv4' && !i.internal)
         .map(i => i.address)
       json(ws, { t: 'join', token: joinToken, port: HUB_PORT, addresses })
+    } else if (msg.t === 'cloud') json(ws, { t: 'cloud', ...cloudStatus() })
+    else if (msg.t === 'cloud.trigger')
+      trigger
+        .save(msg.url, msg.token)
+        .then(tellCloud, e => json(ws, { t: 'cloud', ...cloudStatus(), error: e.message }))
+    else if (msg.t === 'cloud.check') {
+      const { machineId, repo } = msg
+      const agent = agentSockets.get(machineId)
+      if (!agent || via.has(agent) || (repo !== undefined && !fits(repo, MAX_PATH))) return
+      const id = nextFolder++
+      folderRequests.set(id, { client: ws, machineId, path: repo ?? '' })
+      json(agent, { t: 'cloud.check', id, repo })
     } else if (msg.t === 'peers') json(ws, { t: 'peers', ...lists() })
     else if (msg.t === 'code')
       createCode().then(
