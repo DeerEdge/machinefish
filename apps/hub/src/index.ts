@@ -15,6 +15,7 @@ import {
   CHAT_ACCESS,
   CHAT_HISTORY,
   CHATS_FOLDER,
+  CLI_NAMES,
   CLOUDS,
   type Cli,
   type ClientMessage,
@@ -41,6 +42,7 @@ import {
   type MachineState,
   type Moved,
   nextGoals,
+  originOf,
   type Pairing,
   type PastSession,
   PLUGIN_ID,
@@ -66,6 +68,7 @@ import {
   type Hub,
   limitsReset,
   output,
+  type Place,
   root,
   runRefused,
   type StartFields,
@@ -153,8 +156,11 @@ function sendEvent(id: string, event: TaskEvent, n?: number, brief?: TaskEvent) 
 }
 /** A task as the view or agent of paired computer `to` may see it: not which computer's view started it, only whether
  * its own did; any other agent, only that one did. */
-const taskFor = <T extends Task>(task: T, to?: string): T =>
-  task.peer ? { ...task, peer: to === undefined || task.peer === to || undefined } : task
+const taskFor = <T extends Task>(task: T, to?: string): T => ({
+  ...task,
+  peer: task.peer && (to === undefined || task.peer === to || undefined),
+  relayed: task.relayed && true,
+})
 
 // Tasks live on disk so a hub restart keeps them: ~/.machinefish/tasks/<id>/ holds task.json and events.jsonl.
 // Writes go one at a time so events land in order. Tasks still running reconcile when their agent says hello.
@@ -637,14 +643,23 @@ const dropTerminals = (machineId: string) => {
 }
 
 const trigger = await openTrigger(DATA)
-/** Whether a chat is the user's own: not one a paired computer runs, started or prompted, even a trusted one, nor an
- * agent of such a chat. By who owns the machine's name, which outlasts its connection. */
+/** Notes that paired computer `key` prompted a chat; a second computer makes it no computer's (`true`), for good. */
+function relay(task: Task, key: string | true = true) {
+  task.relayed = task.relayed && task.relayed !== key ? true : key
+}
+/** Whether a paired computer the user doesn't fully trust (now, as trust can be taken back) prompted a chat. */
+const outsider = ({ relayed }: Task) => !!relayed && !trusted(String(relayed))
+/** Whether a machine is a paired computer's the user doesn't fully trust. By who owns its name, which outlasts its
+ * connection. */
+const foreign = (machineId: string) => !!named(machineId) && !trusted(named(machineId))
+/** Whether a chat is the user's own: not one a paired computer they don't fully trust runs, started or prompted, nor
+ * an agent of such a chat. */
 function usersOwn(task: Task): boolean {
   const { parentId = '' } = task
   const parent = tasks.get(parentId)
   // A chat since forgotten may have been one; a terminal, whose id is longer, is always the user's own.
   const above = parent ? usersOwn(parent) : !/^[0-9a-f]{8}$/.test(parentId)
-  return !task.peer && !task.relayed && !named(task.machineId) && above
+  return !task.peer && !outsider(task) && !foreign(task.machineId) && above
 }
 /** Whether Claude's trigger may start this chat's runs. */
 const mayFire = (task: Task) => trigger.isSet() && usersOwn(task)
@@ -679,7 +694,7 @@ const cloudEvent = (task: TaskState, cli: Cli) => task.events.findLast(e => e.ty
 /** Shows the user's chat a card that sets a provider's cloud up, once until it's ready; what to tell its agent. */
 function askCloud(caller: Task, cli: Cli) {
   if (!usersOwn(caller))
-    return `${CLOUDS[cli]} isn't available to this chat, which a paired computer runs, started or prompted.`
+    return `${CLOUDS[cli]} isn't available to this chat, which a paired computer without Full trust runs, started or prompted.`
   // The user reads the topmost chat, not a sub-orchestrator's; a terminal has nowhere to show a card.
   const chat = tasks.get(root(hub, caller.id))
   if (!chat) return `${CLOUDS[cli]} isn't set up. Ask the user to press Set up in Settings › Cloud.`
@@ -941,8 +956,10 @@ async function moveTask(task: TaskState, repo: string) {
   if (tasks.get(task.id) !== task || task.parentId || task.repo !== CHATS_FOLDER)
     throw new Error(`Only a general chat (one in ${CHATS_FOLDER}) can move into a repository.`)
   // As a paired computer's view can't clone with Add folder either.
-  if (cloneTarget(repo) && task.relayed)
-    throw new Error("A chat a paired computer prompted can't clone; the user can clone it here, then move by its path.")
+  if (cloneTarget(repo) && outsider(task))
+    throw new Error(
+      "A chat a paired computer without Full trust prompted can't clone; the user can clone it here, then move by its path.",
+    )
   // The agent's own git, unsandboxed, runs in a repository's config and hooks, which a chat could have written in a
   // folder it may write to; so only a fresh clone, or a folder the user picked: listed, their default, or their chat's.
   const home = machines.get(task.machineId)?.home
@@ -1126,9 +1143,10 @@ const offline = (machineId: string) => `${machineId} is offline; try again once 
 // Browsers with Add machine open, while which this computer shows itself on the local network.
 const looking = new Set<WebSocket>()
 
-/** Lets an orchestrator act on another machine once the user allows it; its tool call waits until then. `code`: what
- * it sends there, which for a paired computer's machine is allowed by the repository it comes from and the one it
- * goes to, not with the pair. */
+/** Lets an orchestrator act on another machine: at once from the user's own chat to their own machine or a fully
+ * trusted computer's, else once the user allows it; its tool call waits until then. `code`: what it sends there, which
+ * for a paired computer's machine is allowed by the repository it comes from and the one it goes to, not with the
+ * pair. */
 function permit(caller: TaskState, to: string, action: string, code?: Cargo) {
   const sent = named(to) ? code : undefined
   const pair = sent?.grant ?? `${caller.machineId}>${to}`
@@ -1138,6 +1156,7 @@ function permit(caller: TaskState, to: string, action: string, code?: Cargo) {
   // Not worth the user's answer when the work couldn't start there anyway.
   if (!agentSockets.has(to))
     return Promise.reject(new Error(`${machines.has(to) ? `${to} is offline` : `No machine ${to}`}; see machines.`))
+  if (usersOwn(caller) && !foreign(to)) return Promise.resolve()
   return new Promise<void>((resolve, reject) => {
     const id = crypto.randomUUID().slice(0, 8)
     const timer = setTimeout(() => decide('deny'), 10 * 60_000)
@@ -1176,7 +1195,7 @@ function shareConfig(from: WebSocket) {
 }
 
 // What agents are asked about a repository's code (see carry), by the hub's id: the agent, and who takes its answers.
-type GitAnswer = Extract<AgentMessage, { t: 'git' }>
+type GitAnswer = Extract<AgentMessage, { t: 'git' }> & { code?: number; output?: string }
 const gitRequests = new Map<number, { agent: WebSocket; take: (answer: GitAnswer) => void }>()
 // How long an agent has to answer; and to make or take a bundle, which may be all of MAX_BUNDLE and is checked whole.
 const GIT_WAIT = 2 * 60_000
@@ -1231,12 +1250,54 @@ function inTurn<T>(lane: string, move: () => Promise<T>) {
   )
   return mine
 }
+// Longer than an agent gives git for a clone, so why it failed comes from there.
+const CLONE_WAIT = 11 * 60_000
+/** Whether a chat may have repositories cloned on machine `to`: the user's own, on their machines or fully trusted
+ * computers. */
+const mayClone = (caller: TaskState, to: string) => usersOwn(caller) && !foreign(to)
+/** Where the repository at `url` is on machine `to`, or else where its `clone`, once run, puts it: where Clone
+ * repository would. Fails if `caller` may not have it cloned there. */
+async function place(caller: TaskState | undefined, to: string, url: string, name = url): Promise<Place> {
+  const { repos, home } = machines.get(to) ?? {}
+  if (!repos) throw new Error(`${to} is still listing its repositories; try again in a moment.`)
+  const target = cloneTarget(url)
+  const origin = target && originOf(target.url)
+  const listed = target && repos.find(r => r.origin === origin)
+  if (listed) return listed
+  if (!target || !caller || !mayClone(caller, to))
+    throw new Error(
+      `${to} doesn't have ${name}: clone it on ${to} first (or add its folder there, if it has one), or pick a machine that has it.`,
+    )
+  const parent = cloneParent(settings.folders?.[to])
+  const folder = folderKey(`${parent.replace(/\/$/, '')}/${target.name}`, home)
+  // Machines list only the repositories agents worked in or the user added.
+  const there = async () => (await askGit(to, id => [{ t: 'git.have', id, repo: folder }])).origin === origin
+  if (await there()) return { path: folder }
+  const clone = () =>
+    inTurn(`>${to}:${folder}`, async () => {
+      // Agents started together share one clone.
+      if (await there()) return
+      await askGit(to, id => [{ t: 'repo.clone', id, url: target.url, parent }], CLONE_WAIT).catch(e => {
+        throw new Error(`Couldn't clone ${target.url} on ${to}: ${e.message}`)
+      })
+      addFolder(to, folder)
+    })
+  return { path: folder, origin, url: target.url, clone }
+}
 /** Readies the commit `ref` names in the repository at `repo` on machine `from` to go to the same repository on
  * machine `to`, at `at` or else wherever that tells it has it; nothing is bundled until it's measured or sent. Nothing
  * where there's no telling which that is: for an older agent, a folder that's no repository, an `at` that is another
- * one, or machinefish's own chats folder, which each machine has its own of. Fails if `to` doesn't have the
- * repository. What `to` tells never picks what is read on `from`: only whether and where it goes. */
-async function carry(from: string, repo: string, ref: string, to: string, at?: string) {
+ * one, or machinefish's own chats folder, which each machine has its own of. If `to` doesn't have the repository, it's
+ * cloned there before the commit is sent; fails if `caller` may not have that done. What `to` tells never picks what
+ * is read on `from`: only whether and where it goes. */
+async function carry(
+  from: string,
+  repo: string,
+  ref: string,
+  to: string,
+  at?: Place,
+  caller?: TaskState,
+): Promise<Cargo | undefined> {
   const target = machines.get(to)
   if (repo === CHATS_FOLDER || !machines.get(from)?.bundles || !target?.bundles) return
   // Nor does what a paired computer's machine tells of its code pick which repository elsewhere takes it.
@@ -1246,14 +1307,27 @@ async function carry(from: string, repo: string, ref: string, to: string, at?: s
   const { sha } = source
   if (source.root !== undefined && (typeof source.root !== 'string' || !SHA.test(source.root))) return
   if (typeof sha !== 'string' || !SHA.test(sha)) throw new Error(`${from} has no commit ${ref} in ${repo}`)
-  if (!at && !target.repos) throw new Error(`${to} is still listing its repositories; try again in a moment.`)
   const same = target.repos?.filter(r => sameRepo(r, source)) ?? []
-  const dest = at ?? (same.find(r => r.root === source.root) ?? same[0])?.path
   const name = fits(source.origin, 200) ? source.origin : undefined
-  if (!dest)
-    throw new Error(
-      `${to} doesn't have ${name ?? 'this repository'}: clone it on ${to} first (or add its folder there, if it has one), or pick a machine that has it.`,
-    )
+  const spot: Place =
+    at ??
+    same.find(r => r.root === source.root) ??
+    same[0] ??
+    (await place(caller, to, String(source.url ?? ''), name ?? 'this repository'))
+  const dest = spot.path
+  // By the repository the code is from, as its path and history tell it, and the one it goes to.
+  const grant = `${from}:${repo}@${source.root ?? name}>${to}:${dest}`
+  const { clone, url } = spot
+  if (clone) {
+    if (source.origin !== spot.origin) return
+    const land = async (branch: string) => {
+      await clone()
+      const cargo = await carry(from, repo, sha, to, { path: dest })
+      if (!cargo) throw new Error(`${dest} on ${to} isn't the repository ${repo} is`)
+      await cargo.land(branch)
+    }
+    return { repo: dest, name, grant, cloning: url, land }
+  }
   const there = await askGit(to, id => [{ t: 'git.have', id, repo: dest, ref: sha }])
   if (!sameRepo(source, there)) return
   // A commit that's there already needs no bundle, and so no turn: it never waits for another's.
@@ -1273,8 +1347,7 @@ async function carry(from: string, repo: string, ref: string, to: string, at?: s
   const cargo: Cargo = {
     repo: dest,
     name,
-    // By the repository the code is from, as its path and history tell it, and the one it goes to.
-    grant: `${from}:${repo}@${source.root ?? name}>${to}:${dest}`,
+    grant,
     size: async () => (has ? 0 : Number((await bundle(true)).size) || 0),
     // Fetched once its turn into the target has come, so the hub holds one bundle per target. But a paired computer's
     // is fetched first: however slowly it comes, it keeps only that computer's own bundles waiting. Neither order
@@ -1309,7 +1382,7 @@ function land(task: TaskState, home?: Task['home']) {
   if (named(to.machineId) && task.ref !== branch) return
   // After one still on its way, which may have left before the last commit.
   const back: Promise<string | undefined> = Promise.resolve(landing.get(task.id))
-    .then(() => carry(task.machineId, task.repo, branch, to.machineId, to.repo))
+    .then(() => carry(task.machineId, task.repo, branch, to.machineId, { path: to.repo }))
     .then(cargo => {
       // Nothing to carry is no news of an agent that worked elsewhere, but is why a chat can't merge at home.
       if (!cargo && home)
@@ -1340,11 +1413,26 @@ async function bring(to: string, repo: string): Promise<Partial<StartFields>> {
   if (!here || here.id === to || !machines.get(to)?.bundles || named(to)) return {}
   const there = await askGit(to, id => [{ t: 'git.have', id, repo }])
   const from = here.repos?.find(r => sameRepo(r, there))
-  const cargo = from && (await carry(here.id, from.path, 'HEAD', to, repo))
+  const cargo = from && (await carry(here.id, from.path, 'HEAD', to, { path: repo }))
   if (!cargo) return {}
   const id = crypto.randomUUID().slice(0, 8)
   await cargo.land(id)
   return { id, ref: `machinefish/${id}`, home: { machineId: here.id, repo: from.path } }
+}
+
+// Installs under way for orchestrators, by machine and CLI, so they share one (an older agent answers only the latest ask).
+const installing = new Map<string, Promise<unknown>>()
+/** Installs a CLI on a machine with its agent's own installers, as Set up does; resolves once the machine has it. */
+function install(caller: Task, machineId: string, cli: Cli) {
+  const chat = tasks.get(caller.id)
+  if (chat) note(chat, `Installing ${CLI_NAMES[cli]} on ${machineId}…`)
+  const key = `${machineId} ${cli}`
+  // Within the MCP tools' timeout; the agent goes on installing past it.
+  const done =
+    installing.get(key) ??
+    askGit(machineId, id => [{ t: 'cloud.step', id, step: cli }], 10 * 60_000).finally(() => installing.delete(key))
+  installing.set(key, done)
+  return done
 }
 
 const hub: Hub = {
@@ -1359,7 +1447,17 @@ const hub: Hub = {
   markRead,
   move: moveTask,
   permit,
+  place,
   carry,
+  install,
+  fullAccess: machineId => settings.access?.[machineId] === 'full',
+  own: usersOwn,
+  run: async (machineId, command, cwd, timeout) => {
+    // The agent enforces the timeout; the rest is for its answer to arrive.
+    const wait = (timeout + 10) * 1000
+    const { code, output } = await askGit(machineId, id => [{ t: 'run', id, command, cwd, timeout }], wait)
+    return { code, output }
+  },
   landed: async task => landing.get(task.id) ?? land(task),
   epoch: id => (stopping.has(id) ? -1 : (epochs.get(id) ?? 0)),
   budget: (p: Provider) => {
@@ -1443,7 +1541,7 @@ agents.on('connection', (ws, req: IncomingMessage) => {
     const task = tasks.get(b.id)
     if (task && task.machineId === machine?.id && !task.closed && !requeued.has(b.key)) {
       requeued.add(b.key)
-      if (b.relayed) task.relayed = true
+      if (b.relayed) relay(task, via.get(ws))
       if (!enqueue(task, b.prompt, b.key)) addEvent(task, { type: 'note', text: QUEUE_FULL, uuid: crypto.randomUUID() })
       else if (!sendQueued(task)) taskChanged(task)
     }
@@ -1471,8 +1569,8 @@ agents.on('connection', (ws, req: IncomingMessage) => {
     else {
       if (msg.event.type === 'assistant') partials.delete(task.id)
       // Its computer's user sent it there while this hub was away, as they would through its view.
-      if (msg.event.type === 'prompt' && msg.event.relayed && !task.relayed) {
-        task.relayed = true
+      if (msg.event.type === 'prompt' && msg.event.relayed) {
+        relay(task, via.get(ws))
         taskChanged(task)
       }
       // Claude read it, so a copy a reconnect queued meanwhile mustn't go out again.
@@ -1606,6 +1704,11 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       const { machineId, path: repo } = asked
       return json(asked.client, { t: 'cloud.check', machineId, repo: repo || undefined, gh, push })
     } else if (msg.t === 'cloud.step') {
+      const awaited = gitRequests.get(msg.id)
+      if (awaited) {
+        if (awaited.agent === ws && msg.progress === undefined) awaited.take(msg as unknown as GitAnswer)
+        return
+      }
       const asked = folderRequests.get(msg.id)
       if (!asked || asked.machineId !== machine?.id) return
       const { progress, error } = msg
@@ -1697,6 +1800,9 @@ agents.on('connection', (ws, req: IncomingMessage) => {
         host: local ? host : undefined,
       })
     } else if (msg.t === 'repo.clone') {
+      const { id, path: cloned, error: why } = msg
+      const git = gitRequests.get(id)
+      if (git?.agent === ws) return void ((cloned || why) && git.take({ t: 'git', id, error: why }))
       const asked = folderRequests.get(msg.id)
       if (!asked || asked.machineId !== machine?.id) return
       const folder = typeof msg.path === 'string' && msg.path ? msg.path : undefined
@@ -1762,9 +1868,9 @@ agents.on('connection', (ws, req: IncomingMessage) => {
         machine.repos = msg.repos
           .filter(r => fits(r?.path, MAX_PATH) && [r.origin, r.root].every(v => v === undefined || fits(v, 200)))
           .map(({ path, origin, root, pool }) => ({ path, origin, root, pool: pool === true || undefined }))
-    } else if (msg.t === 'git') {
+    } else if (msg.t === 'git' || msg.t === 'run') {
       const asked = gitRequests.get(msg.id)
-      if (asked?.agent === ws) asked.take(msg)
+      if (asked?.agent === ws) asked.take(msg as GitAnswer)
       return
     } else if (msg.t === 'notice') {
       if (machine) broadcast({ t: 'notice', text: `${machine.id}: ${String(msg.text)}` })
@@ -1809,6 +1915,7 @@ agents.on('connection', (ws, req: IncomingMessage) => {
     endStreams(s => s.agent === ws, 'client')
     for (const [id, w] of watches) if (w.agent === ws) watches.delete(id)
     if (!machine) return
+    for (const [id, r] of gitRequests) if (r.agent === ws) r.take({ t: 'git', id, error: `${machine.id} went offline` })
     if (agentSockets.get(machine.id) === ws) {
       for (const [id, r] of folderRequests) if (r.machineId === machine.id) folderRequests.delete(id)
       agentSockets.delete(machine.id)
@@ -1889,7 +1996,7 @@ clients.on('connection', ws => {
           ...pick,
           ...(cloud && { cloud, effort: undefined, fast: false }),
           peer: sandboxed,
-          relayed: peer === undefined ? undefined : true,
+          relayed: peer,
           ...sent,
         })
         if (!task) json(ws, { t: 'notice', text: offline(machineId) })
@@ -2086,7 +2193,7 @@ clients.on('connection', ws => {
       } else if (msg.t === 'task.send') {
         const over = runRefused(hub, task)
         if (over) return json(ws, { t: 'notice', text: over })
-        if (peer !== undefined) task.relayed = true
+        if (peer !== undefined) relay(task, peer)
         // Its worktree is being replaced, so the message waits for the move, as one sent while running would; the
         // queue keeps only text.
         if (!sendPrompt(task, msg.prompt, images(msg.images)) && moving.has(task.id) && typeof msg.prompt === 'string')
@@ -2100,7 +2207,7 @@ clients.on('connection', ws => {
       if (msg.t === 'task.unqueue') task.queue = task.queue?.filter(q => q.id !== msg.item)
       else if (typeof msg.prompt !== 'string' || !msg.prompt.trim()) return
       else {
-        if (peer !== undefined) task.relayed = true
+        if (peer !== undefined) relay(task, peer)
         if (msg.t === 'task.steer' && steer(task, msg.prompt)) return
         if (!enqueue(task, msg.prompt)) return json(ws, { t: 'notice', text: QUEUE_FULL })
         // Its run may have ended as this was sent, or its queue be waiting for its machine or budget.
@@ -2114,7 +2221,7 @@ clients.on('connection', ws => {
       if (loop) {
         const every = typeof loop.every === 'number' && loop.every > 0 ? Math.max(LOOP_MIN, loop.every) : undefined
         if (!fits(loop.prompt, 1e5) || !loop.prompt.trim()) return
-        if (peer !== undefined) task.relayed = true
+        if (peer !== undefined) relay(task, peer)
         task.loop = { prompt: loop.prompt, every, next: Date.now(), runs: 0, max: LOOP_RUNS, since: Date.now() }
       } else if (paused !== false) return endLoop(task, '', paused)
       // Resumed, it keeps to its times; a self-paced one stopped mid-run has none, so it goes now.

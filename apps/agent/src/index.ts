@@ -61,6 +61,7 @@ import {
   type McpServer,
   type Moved,
   type OS,
+  originOf,
   PLUGIN_ID,
   type Port,
   PROVIDERS,
@@ -1461,7 +1462,9 @@ function cloneRepo(typed: string, parent: string, progress: (line: string) => vo
         }
       } else if (code === 0) tail = `${shown(dest)} already exists`
       done()
-      const error = timedOut ? `Stopped after ${CLONE_TIMEOUT / 60_000} minutes` : last()
+      // Over ssh, advice follows the line that says what went wrong.
+      const fatal = tail.split('\n').findLast(l => l.startsWith('fatal: '))
+      const error = timedOut ? `Stopped after ${CLONE_TIMEOUT / 60_000} minutes` : (fatal ?? last())
       reject(new Error(error || 'git failed'))
     }),
   )
@@ -1733,16 +1736,10 @@ function keepRepo(repo: string) {
 
 // Each repository's first commit, by folder: finding it walks the whole history, and it doesn't change.
 const roots = new Map<string, string>()
+const originUrl = (cwd: string) => run('git', ['remote', 'get-url', 'origin'], cwd).catch(() => '')
 /** What tells a repository on another machine (see Repo); neither for a folder that isn't one. */
 async function identity(cwd: string) {
-  // Only its owner/name, the same however it was cloned, and never credentials a URL may carry.
-  const url = await run('git', ['remote', 'get-url', 'origin'], cwd).catch(() => '')
-  const origin = url
-    .replace(/[?#].*$/, '')
-    .replace(/\.git\/?$/, '')
-    .split(/[:/@]/)
-    .slice(-2)
-    .join('/')
+  const origin = originOf(await originUrl(cwd))
   if (!roots.get(cwd)) roots.set(cwd, await run('git', ['rev-list', '--max-parents=0', 'HEAD'], cwd).catch(() => ''))
   return { origin: origin || undefined, root: roots.get(cwd)?.split('\n')[0] || undefined }
 }
@@ -2319,17 +2316,18 @@ async function verifyCodex(repo = '') {
   if (!out.includes('"turn.completed"')) throw new Error("Codex's cloud task didn't finish")
 }
 
-// Each setup step under way and the request it answers: the latest, as a page opened again asks again.
-const steps = new Map<CloudStep, number>()
+// Each setup step under way and the requests waiting on it: a page opened again, or an orchestrator, asks again.
+const steps = new Map<CloudStep, Set<number>>()
 async function cloudStep(id: number, step: CloudStep, repo?: string) {
-  const underway = steps.has(step)
-  steps.set(step, id)
-  if (underway) return
+  const waiting = steps.get(step)
+  if (waiting) return waiting.add(id)
+  const ids = new Set([id])
+  steps.set(step, ids)
   let last = ''
   const tell = (progress: string) => {
     if (progress === last) return
     last = progress
-    send({ t: 'cloud.step', id: steps.get(step) ?? id, progress: progress.slice(0, 200) })
+    for (const id of ids) send({ t: 'cloud.step', id, progress: progress.slice(0, 200) })
   }
   const error = await (step === 'verify' ? verifyCodex(repo) : install(step, tell)).then(
     () => undefined,
@@ -2341,7 +2339,7 @@ async function cloudStep(id: number, step: CloudStep, repo?: string) {
         .slice(0, 300),
   )
   await reportAccounts()
-  send({ t: 'cloud.step', id: steps.get(step) ?? id, error })
+  for (const id of ids) send({ t: 'cloud.step', id, error })
   steps.delete(step)
 }
 
@@ -2443,9 +2441,42 @@ let sessions: TerminalSession[] = []
 let settings: Settings = {}
 /** This machine's access level for a run as it starts, so a change applies from the next run on; anything else the
  * hub might send counts as sandboxed, as do another computer's chats. */
-function access(task: Task): ChatAccess {
+function access(task?: Task): ChatAccess {
   const level = settings.access?.[info.id]
-  return !SHARED && !task.peer && (level === 'tools' || level === 'full') ? level : 'sandboxed'
+  return !SHARED && !task?.peer && (level === 'tools' || level === 'full') ? level : 'sandboxed'
+}
+
+/** An orchestrator's `run`: a shell command, answered with its exit code and the last of its output. */
+function runCommand({ id, command, cwd, timeout }: Extract<HubMessage, { t: 'run' }>) {
+  // A relative folder is from home, not from wherever the agent started.
+  const dir = path.resolve(os.homedir(), expandHome(cwd))
+  const fail = (error: string) => send({ t: 'run', id, error })
+  if (access() !== 'full') return fail("chat access here isn't Full access")
+  if (!existsSync(dir)) return fail(`there's no folder ${cwd}`)
+  // Detached, so a timeout stops all it started; Windows has no process groups.
+  const child = spawnProcess(SHELL, ['-c', command], {
+    cwd: dir,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: process.platform !== 'win32',
+  })
+  let output = ''
+  for (const stream of [child.stdout, child.stderr])
+    stream?.setEncoding('utf8').on('data', chunk => (output = (output + chunk).slice(-4096)))
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    try {
+      if (child.pid) process.kill(-child.pid, 'SIGKILL')
+    } catch {
+      child.kill('SIGKILL')
+    }
+  }, timeout * 1000)
+  child.on('error', e => fail(e.message))
+  child.on('close', code => {
+    clearTimeout(timer)
+    const note = timedOut ? `\n[killed after ${timeout} s]` : ''
+    send({ t: 'run', id, code: code ?? (timedOut ? 124 : 1), output: output + note })
+  })
 }
 // The hub's session.watch requests by its id, which end with its connection, and the file each follows: from when its
 // session is listed (a restored terminal's shows up a moment later) and anew when the terminal starts another session.
@@ -2819,7 +2850,10 @@ function connect(attempt = 0) {
       if (msg.repo) reportBranches()
       checkGithub(msg.repo).then(found => send({ t: 'cloud.check', id: msg.id, ...found }))
     } else if (msg.t === 'cloud.step') {
-      if (!SHARED && (msg.step === 'verify' || Object.hasOwn(INSTALLS, msg.step))) cloudStep(msg.id, msg.step, msg.repo)
+      // A paired hub may have installs made, as its terminals here could; the hub decides for whom.
+      if (msg.step === 'verify' ? !SHARED : Object.hasOwn(INSTALLS, msg.step)) cloudStep(msg.id, msg.step, msg.repo)
+    } else if (msg.t === 'run') {
+      runCommand(msg)
     } else if (msg.t === 'task.stop') {
       const child = children.get(msg.id)
       if (child) {
@@ -2975,6 +3009,8 @@ function connect(attempt = 0) {
         msg.id,
         identity(cwd).then(async repo => ({
           ...repo,
+          // Without credentials it may carry: another machine clones with its own.
+          url: cloneTarget((await originUrl(cwd)).replace(/^(https:\/\/)[^/]*@/, '$1'))?.url,
           have: (await run('git', [...tips, 'refs/heads', 'refs/remotes'], cwd).catch(() => '')).split('\n'),
           sha:
             msg.ref === undefined

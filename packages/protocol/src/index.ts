@@ -323,9 +323,10 @@ export type Task = {
    * without trust (`true`, in a chat started before, is no computer's); its own view and agent get `true`, as do
    * agents that aren't a paired computer's, and other computers' nothing. */
   peer?: true | string
-  /** Whether a paired computer's view started or prompted it: its agents ask before acting on a third computer's
-   * machine, and its tools work over the DHT only while that computer is trusted. */
-  relayed?: true
+  /** The key of the paired computer whose view started or prompted it (`true`: unknown, or not told): unless that
+   * computer is fully trusted, its agents ask before acting on another machine, and it can't use Claude's cloud, clone
+   * or use its tools over the DHT. Only the hub and its own browsers are told the key. */
+  relayed?: true | string
   /** Messages sent while it ran, which the hub sends one by one as each run ends. */
   queue?: { id: string; prompt: string }[]
   loop?: Loop
@@ -506,6 +507,14 @@ export function cloneTarget(typed: string) {
   const name = url && /(\w[\w.-]*?)(\.git)?\/*$/.exec(url)?.[1]
   return url && name ? { url, name } : undefined
 }
+/** The owner/name a repository's URL ends in, the same however it was cloned, and never credentials it may carry. */
+export const originOf = (url: string) =>
+  url
+    .replace(/[?#].*$/, '')
+    .replace(/(\.git)?\/?$/, '')
+    .split(/[:/@]/)
+    .slice(-2)
+    .join('/')
 
 /** What another computer needs to join: the token its agent sends, and this hub's port and IPv4 addresses. */
 export type Join = { token: string; port: number; addresses: string[] }
@@ -583,21 +592,24 @@ export type AgentMessage =
   /** The machine's task branches, on connecting and after anything that may change them. */
   | { t: 'branches'; branches: Branch[]; repos?: Repo[] }
   /** Answers a `git.have` with `have`, the repository's `root` and `origin` (see Repo; neither for a folder that
-   * isn't one) and the commit its `ref` names there as `sha`; a `git.bundle` with the bundle as base64 `data`, a chunk
-   * at a time (none when `have` has it all, or it's `dry`), then the commit sent as `sha` and the bundle's `size` in
-   * bytes; a `git.chunk` that names a branch with nothing, once it's made. Or, any of them, with why not as `error`.
-   * `id` is the hub's, as for `folder`. */
+   * isn't one), the `url` it can be cloned from and the commit its `ref` names there as `sha`; a `git.bundle` with the
+   * bundle as base64 `data`, a chunk at a time (none when `have` has it all, or it's `dry`), then the commit sent as
+   * `sha` and the bundle's `size` in bytes; a `git.chunk` that names a branch with nothing, once it's made. Or, any of
+   * them, with why not as `error`. `id` is the hub's, as for `folder`. */
   | {
       t: 'git'
       id: number
       have?: string[]
       root?: string
       origin?: string
+      url?: string
       data?: string
       sha?: string
       size?: number
       error?: string
     }
+  /** Answers `run`: the command's exit code and last output, or why it didn't run; `id` is the hub's. */
+  | { t: 'run'; id: number; code?: number; output?: string; error?: string }
   /** How merging or deleting a branch went, for the user. */
   | { t: 'notice'; text: string }
   | { t: 'task.diff'; id: string; diff: string; error?: string }
@@ -657,6 +669,8 @@ export type HubMessage =
   | { t: 'cloud.fired'; id: string; url?: string; error?: string }
   /** Checks what cloud runs need of the machine, its accounts too; `id` is the hub's, as for `folder`. */
   | { t: 'cloud.check'; id: number; repo?: string }
+  /** An orchestrator's shell command, run only where chats have full access; `timeout`: in seconds. */
+  | { t: 'run'; id: number; command: string; cwd: string; timeout: number }
   /** `repo`: the one to verify Codex with. */
   | { t: 'cloud.step'; id: number; step: CloudStep; repo?: string }
   /** A task as it now is, to the agent that ran it: while the hub is away, that sends its queue as each run ends,
