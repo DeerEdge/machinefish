@@ -857,14 +857,18 @@ const local = (req: IncomingMessage) =>
   req.socket.remoteAddress === '127.0.0.1' &&
   /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host ?? '') &&
   !PROXIED.some(h => h in req.headers)
-// Agents that joined from another computer with the token, cut off when network mode is turned off.
-const remote = new WeakSet<WebSocket>()
+// Agents that joined from another computer with the token, cut off when network mode is turned off; with their address
+// unless it's this computer's, as through a tunnel or proxy, where it tells them apart from nothing.
+const remote = new WeakMap<WebSocket, string | undefined>()
+const loopback = (address = '') => /^(127\.|::1$|::ffff:127\.)/.test(address)
 // Agents and views of computers paired over the DHT, by the computer's key.
 const via = new WeakMap<WebSocket, string>()
 // A paired computer's view isn't told how machines reach this hub, nor which computers share with it: only that one
-// does, as its view may not start chats there.
+// does, as its view may not start chats there. Nor where their repositories come from, which placement alone needs.
 const shown = (ws: WebSocket, machine: MachineState) =>
-  via.has(ws) ? { ...machine, remote: undefined, peer: machine.peer && 'shared', history: undefined } : machine
+  via.has(ws)
+    ? { ...machine, remote: undefined, peer: machine.peer && 'shared', history: undefined, repos: undefined }
+    : machine
 // Nor how this hub's user folds the sidebar, which names other hubs' machines and folders too.
 const settingsFor = (ws: WebSocket): Settings => (via.has(ws) ? { ...settings, folded: undefined } : settings)
 const broadcastMachine = (machine: MachineState) => {
@@ -923,6 +927,7 @@ function viewMay(key: string, msg?: ClientRequest) {
   )
 }
 const NAME_TAKEN = 4009
+const offline = (machineId: string) => `${machineId} is offline; try again once it's back`
 // Browsers with Add machine open, while which this computer shows itself on the local network.
 const looking = new Set<WebSocket>()
 
@@ -932,6 +937,9 @@ function permit(caller: TaskState, to: string, action: string) {
   // A grant the user here gave for their own chats doesn't carry a paired computer's prompts to a third one's machine.
   const relayed = (caller.relayed || tasks.get(caller.parentId ?? '')?.relayed) && named(to)
   if (to === caller.machineId || (allowed.has(pair) && !relayed)) return Promise.resolve()
+  // Not worth the user's answer when the work couldn't start there anyway.
+  if (!agentSockets.has(to))
+    return Promise.reject(new Error(`${machines.has(to) ? `${to} is offline` : `No machine ${to}`}; see machines.`))
   return new Promise<void>((resolve, reject) => {
     const id = crypto.randomUUID().slice(0, 8)
     const timer = setTimeout(() => decide('deny'), 10 * 60_000)
@@ -1321,6 +1329,7 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       if (machine && msg.error) broadcast({ t: 'notice', text: `${machine.id}: ${msg.error}` })
     } else if (msg.t === 'branches') {
       if (machine && Array.isArray(msg.branches)) machine.branches = msg.branches
+      if (machine && Array.isArray(msg.repos)) machine.repos = msg.repos
     } else if (msg.t === 'notice') {
       if (machine) broadcast({ t: 'notice', text: `${machine.id}: ${String(msg.text)}` })
       return
@@ -1427,7 +1436,7 @@ clients.on('connection', ws => {
       if (over) return json(ws, { t: 'notice', text: over })
       // A trusted computer's chats are the user here's own: they run at the machine's access, with its tools.
       const sandboxed = peer && !trusted(peer) ? peer : undefined
-      startTask({
+      const task = startTask({
         machineId,
         repo,
         prompt,
@@ -1438,6 +1447,7 @@ clients.on('connection', ws => {
         peer: sandboxed,
         relayed: peer === undefined ? undefined : true,
       })
+      if (!task) json(ws, { t: 'notice', text: offline(machineId) })
     } else if (msg.t === 'session.import') {
       const { machineId, cli, session, repo } = msg
       if (!['claude', 'codex'].includes(cli) || typeof session !== 'string' || typeof repo !== 'string' || !repo) return
@@ -1554,7 +1564,8 @@ clients.on('connection', ws => {
       const { machineId, repo, id } = msg
       const agent = agentSockets.get(machineId)
       const task = tasks.get(id)
-      if (!agent || typeof repo !== 'string' || typeof id !== 'string' || (task && task.machineId !== machineId)) return
+      if (typeof repo !== 'string' || typeof id !== 'string' || (task && task.machineId !== machineId)) return
+      if (!agent) return json(ws, { t: 'notice', text: offline(machineId) })
       if (task?.status === 'running') return json(ws, { t: 'notice', text: `${task.role} ${id} is still running` })
       if (msg.t === 'branch.merge') return json(agent, { t: 'branch.merge', repo, id, prompt: task?.prompt })
       // An open task's worktree goes with its branch, so it closes; a worker's, only with its orchestrator.
@@ -1567,7 +1578,10 @@ clients.on('connection', ws => {
       if (task && msg.t === 'task.stop') return stopTask(task, peer, msg.own === true)
       // A closed task's worktree is gone.
       const agent = task && !task.closed && agentSockets.get(task.machineId)
-      if (!agent) return
+      if (!agent) {
+        if (task && !task.closed && msg.t === 'task.pr') json(ws, { t: 'notice', text: offline(task.machineId) })
+        return
+      }
       if (msg.t === 'task.diff') {
         diffRequests.set(msg.id, ws)
         json(agent, msg)
@@ -1844,10 +1858,10 @@ const types: Record<string, string> = {
 }
 
 const server = createServer(async (req, res) => {
-  // The network may only reach /agent (an upgrade, not handled here); the UI and /mcp stay on this computer, but for
-  // the chats this hub runs on a computer paired both ways.
+  // The network may only reach /agent (an upgrade, not handled here) and /mcp, the latter only for the chats this hub
+  // runs on a computer paired both ways or on a machine that joined with the token (checked below); the UI stays here.
   const peer = req.url === '/mcp' ? mutual(peerKey(req)) : undefined
-  if (!local(req) && !peer) return res.writeHead(403).end()
+  if (!local(req) && !peer && req.url !== '/mcp') return res.writeHead(403).end()
   if (req.url === '/mcp') {
     const token = req.headers.authorization?.replace(/^Bearer /, '') ?? ''
     // A terminal's agents start in the folder its CLI runs in, which claude and codex send as a header.
@@ -1860,6 +1874,16 @@ const server = createServer(async (req, res) => {
     // Over the DHT, only a chat running on that very computer, with its own token.
     const agent = caller && agentSockets.get(caller.machineId)
     if (peer && (terminal || !agent || via.get(agent) !== peer || (caller.relayed && !trusted(peer))))
+      return res.writeHead(403).end()
+    // From the network otherwise, only a chat run by an agent that joined with the token from that very address: never
+    // over the DHT (a computer paired one way) or through a tunnel or proxy, where addresses prove nothing.
+    const address = req.socket.remoteAddress
+    const proxied = PROXIED.some(h => h in req.headers)
+    if (
+      !local(req) &&
+      !peer &&
+      (peerKey(req) || proxied || terminal || !agent || !address || remote.get(agent) !== address)
+    )
       return res.writeHead(403).end()
     return caller && req.method === 'POST' ? serveMcp(hub, caller, req, res) : res.writeHead(401).end()
   }
@@ -1896,7 +1920,7 @@ server.on('upgrade', (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, ws => {
     ws.on('error', () => {}) // a bad frame closes that connection; it mustn't stop the hub
     if (peer) via.set(ws, peer)
-    else if (!local(req)) remote.add(ws)
+    else if (!local(req)) remote.set(ws, loopback(req.socket.remoteAddress) ? undefined : req.socket.remoteAddress)
     if (network)
       view(ws, network).catch(e => {
         console.error("p2p: couldn't open a view:", e)
