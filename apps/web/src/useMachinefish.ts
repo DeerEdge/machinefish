@@ -113,6 +113,12 @@ const shown = (s: State) => ({
   tasks: Object.values(s.tasks),
 })
 
+/** This computer's own machine, not one a paired computer shares or that joined from elsewhere. */
+export const ownMachine = (machines: MachineState[]) => machines.find(m => m.online && !m.remote && !m.peer)
+/** The online machine to preselect: the one `picked`, else this computer's own, else the first. */
+export const startingMachine = (machines: MachineState[], picked?: string) =>
+  machines.find(m => m.online && m.id === picked) ?? ownMachine(machines) ?? machines.find(m => m.online)
+
 /** Live machines and tasks from the hub. */
 export function useMachinefish() {
   const [state, dispatch] = useReducer(reduce, initial)

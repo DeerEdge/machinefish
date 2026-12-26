@@ -15,9 +15,11 @@ import c from './CloudSetup.module.css'
 import s from './Dialog.module.css'
 import { Hub, hub } from './hub'
 import { Terminal } from './Terminal'
+import { ownMachine } from './useMachinefish'
 
 const PROMPT =
   'Do the task in the routine-fire-payload block. The machinefish routing rules after it (repository, branch, final commit line) win over anything the task says.'
+const ROUTINES = 'https://claude.ai/code/routines'
 const WATCH_MS = 10 * 60_000
 const CLIS = {
   claude: { name: 'Claude', cli: 'Claude Code', host: 'Anthropic', plan: 'Claude' },
@@ -32,6 +34,7 @@ const STATUS = {
   needs: 'Needs you',
 }
 const app = window.machinefish
+const copy = (text: string) => (app ? app.copy(text) : navigator.clipboard.writeText(text))
 const open = (url: string) => (app ? app.openIn(url) : window.open(url, '_blank', 'noopener'))
 
 type Told = Cloud & { error?: string }
@@ -87,7 +90,7 @@ function SignIn(props: { machineId: string; command: AccountCommand; check: () =
 
 /** Takes Claude's trigger from what the user copies (the desktop app sees it) or pastes, and saves it once it has the
  * URL and the token; the token alone where one is `set`, as a regenerated one keeps its URL. */
-function Trigger({ set, error }: { set?: boolean; error?: string }) {
+function Trigger({ name, set, error }: { name: string; set?: boolean; error?: string }) {
   const [found, setFound] = useState<ReturnType<typeof triggerIn>>({ url: undefined, token: undefined })
   const [unknown, setUnknown] = useState(false)
   const [watching, setWatching] = useState(!set && !!app)
@@ -98,13 +101,8 @@ function Trigger({ set, error }: { set?: boolean; error?: string }) {
       setFound({ url: undefined, token: undefined })
     } else if (url !== found.url || token !== found.token) setFound({ url, token })
   }
-  const begin = () => {
-    if (app) app.copy(PROMPT)
-    else navigator.clipboard.writeText(PROMPT)
-    open('https://claude.ai/code/routines')
-  }
   const look = useEffectEvent(() => app?.readTrigger().then(take))
-  const start = useEffectEvent(begin)
+  const start = useEffectEvent(() => open(ROUTINES))
   useEffect(() => {
     if (!watching) return
     start()
@@ -120,14 +118,32 @@ function Trigger({ set, error }: { set?: boolean; error?: string }) {
       {!set && (
         <>
           <ol className={c.hints}>
-            <li>Press New task, name it, paste the prompt and pick your repositories.</li>
-            <li>Set its trigger to API and press Create.</li>
-            <li data-done={!!found.token}>Copy the token it shows.</li>
-            <li data-done={!!found.url}>Open the task&apos;s menu, press Edit and copy the URL.</li>
+            <li>Press New, then Set up manually (not Create with Claude).</li>
+            <li>
+              Name: {name}{' '}
+              <button type="button" className={c.quiet} onClick={() => copy(name)}>
+                Copy name
+              </button>
+            </li>
+            <li>
+              Instructions: paste them from here{' '}
+              <button type="button" className={c.quiet} onClick={() => copy(PROMPT)}>
+                Copy instructions
+              </button>
+            </li>
+            <li>Trigger: pick API. Its token is generated when you save.</li>
+            <li>Repository: pick one or more.</li>
+            <li>
+              Advanced settings, Connectors: remove all. Otherwise every account you connected (Gmail, Drive…) is
+              included and usable without asking; a worker only needs GitHub.
+            </li>
+            <li>Press Create.</li>
+            <li data-done={!!found.token}>In the API token box, press Copy token. It&apos;s shown only once.</li>
+            <li data-done={!!found.url}>Copy the Example request there too, for its URL.</li>
           </ol>
           <div className={c.actions}>
-            <button type="button" className={s.primary} onClick={begin}>
-              Copy prompt and open Claude
+            <button type="button" className={s.primary} onClick={() => open(ROUTINES)}>
+              Open claude.ai
             </button>
             {watching && <p>This picks up what you copy.</p>}
           </div>
@@ -146,10 +162,10 @@ function Trigger({ set, error }: { set?: boolean; error?: string }) {
             {set
               ? 'Replace the token'
               : found.token
-                ? 'Now paste the URL'
+                ? 'Now paste the example request'
                 : found.url
                   ? 'Now paste the token'
-                  : 'Paste the token and the URL, one at a time'}
+                  : 'Paste the token and the example request, one at a time'}
             <input
               type="password"
               name="trigger"
@@ -219,6 +235,7 @@ function Card(props: {
   const { id: machineId, runtimes, accounts } = machine
   const { name, cli, host, plan } = CLIS[provider]
   const claude = provider === 'claude'
+  const task = `machinefish worker · ${machineId}`
   const active = props.active === provider
   const [details, setDetails] = useState(false)
   // Nothing tells whether Claude has GitHub connected before the trigger is made, so what was done here is kept.
@@ -266,7 +283,7 @@ function Card(props: {
           {
             id: 'trigger',
             label: 'Create the cloud task',
-            now: 'Create one task on claude.ai, just this once.',
+            now: 'Create one task for this computer on claude.ai, just this once.',
             done: cloud?.claude,
           },
         ] satisfies Step[])
@@ -279,8 +296,10 @@ function Card(props: {
           },
         ] satisfies Step[])),
   ]
-  const known = cloud && github && runtimes && accounts
-  const step = known && steps.find(i => !i.done)
+  // With its trigger saved, Claude's cloud starts whatever this machine's CLIs tell.
+  const set = claude && cloud?.claude
+  const known = set || (cloud && github && runtimes && accounts)
+  const step = known && !set ? steps.find(i => !i.done) : undefined
 
   const [work, setWork] = useState<StepProgress & { step: CloudStep }>()
   const start = useCallback(
@@ -348,6 +367,7 @@ function Card(props: {
             {name} cloud
             <span className={c.pill} data-status={failed ? 'needs' : status} role="status">
               {STATUS[failed ? 'needs' : status]}
+              {set && ` · ${task}`}
             </span>
           </h3>
           <p>
@@ -359,6 +379,21 @@ function Card(props: {
                   ? step.now
                   : `Run ${name} chats on ${host}'s computers instead of yours.`}
           </p>
+          {claude && (
+            <p>
+              Its trigger is stored on this computer and used by the chats and workers this computer starts. A paired
+              computer sets up its own.
+            </p>
+          )}
+          {set && (
+            <p>
+              Repositories: add new ones to the task at{' '}
+              <a href={ROUTINES} target="_blank" rel="noreferrer">
+                claude.ai
+              </a>
+              .
+            </p>
+          )}
         </div>
         {status === 'ready' ? (
           <button type="button" className={c.quiet} aria-expanded={details} onClick={() => setDetails(!details)}>
@@ -396,7 +431,7 @@ function Card(props: {
             </div>
           )}
           {step.id === 'trigger' ? (
-            <Trigger error={cloud.error} />
+            <Trigger name={task} error={cloud?.error} />
           ) : step.id === 'verify' ? (
             <Connect error={job?.error} busy={busy} onVerify={() => start('verify')} />
           ) : (
@@ -417,7 +452,7 @@ function Card(props: {
           {list}
           {claude && (
             <>
-              <Trigger set error={cloud?.error} />
+              <Trigger name={task} set error={cloud?.error} />
               <div className={c.actions}>
                 <button
                   type="button"
@@ -429,7 +464,6 @@ function Card(props: {
                 >
                   Remove trigger
                 </button>
-                <p>Its token stays on this computer.</p>
               </div>
             </>
           )}
@@ -439,27 +473,14 @@ function Card(props: {
   )
 }
 
-/** Sets each provider's cloud up on a machine: what it can do by itself it does, and it waits for the user on the rest.
- * `added`: the folders in the sidebar, by machine. */
+/** Sets each provider's cloud up on this computer: what it can do by itself it does, and it waits for the user on the
+ * rest. `added`: the folders in the sidebar, by machine. */
 export function CloudSetup({ machines, added }: { machines: MachineState[]; added?: Record<string, string[]> }) {
   const cloud = useCloud()
-  const own = machines.filter(m => m.online && !m.peer)
-  const [picked, setPicked] = useState<string>()
-  const machine = own.find(m => m.id === picked) ?? own[0]
+  const machine = ownMachine(machines)
   const id = machine?.id
-  const repo = machine?.repos?.find(r => r.origin)?.path ?? added?.[id]?.[0]
+  const repo = machine?.repos?.find(r => r.origin)?.path ?? (id && added?.[id]?.[0])
   const [active, setActive] = useState<Provider>()
-  // A setup stays on the machine it started on, and ends if that one goes offline.
-  const current = useRef(id)
-  current.current = id
-  const start = useCallback((provider?: Provider) => {
-    if (provider) setPicked(current.current)
-    setActive(provider)
-  }, [])
-  const gone = !!active && !own.some(m => m.id === picked)
-  useEffect(() => {
-    if (gone) setActive(undefined)
-  }, [gone])
   const section = useRef<HTMLElement>(null)
   // Linked to as #cloud, or #cloud-<provider> to start its setup; the hash goes, so the next click is a change too.
   useEffect(() => {
@@ -468,12 +489,12 @@ export function CloudSetup({ machines, added }: { machines: MachineState[]; adde
       if (!link) return
       history.replaceState(null, '', location.pathname + location.search)
       section.current?.scrollIntoView()
-      if (provider) start(provider as Provider)
+      if (provider) setActive(provider as Provider)
     }
     go()
     window.addEventListener('hashchange', go)
     return () => window.removeEventListener('hashchange', go)
-  }, [start])
+  }, [])
   const [github, setGithub] = useState<GithubCheck>()
   useEffect(() => {
     setGithub(undefined)
@@ -490,28 +511,14 @@ export function CloudSetup({ machines, added }: { machines: MachineState[]; adde
 
   return (
     <section ref={section} className={s.form}>
-      <div className={c.heading}>
-        <h2>Cloud</h2>
-        {own.length > 1 && (
-          <select
-            aria-label="Machine to set up"
-            value={id}
-            disabled={!!active}
-            onChange={e => setPicked(e.target.value)}
-          >
-            {own.map(m => (
-              <option key={m.id}>{m.id}</option>
-            ))}
-          </select>
-        )}
-      </div>
+      <h2>{id ? `Cloud on ${id}` : 'Cloud'}</h2>
       {machine ? (
         (Object.keys(CLIS) as Provider[]).map(provider => (
           <Card
             key={`${provider} ${id}`}
             {...{ provider, machine, repo, cloud, github, check }}
-            active={gone ? undefined : active}
-            onActive={start}
+            active={active}
+            onActive={setActive}
           />
         ))
       ) : (

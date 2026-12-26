@@ -426,7 +426,7 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
   task.status = ok ? 'done' : 'failed'
   if (task.parentId) task.unread = true
   if (task.cloud) tellCloud()
-  if (task.cloud && !ok && task.cli === 'codex' && cloudStatus().codex === false) askCloud(task, 'codex')
+  if (task.cloud && !ok && task.cli === 'codex' && cloudStatus(task).codex === false) askCloud(task, 'codex')
   const stopped = stopping.delete(task.id)
   const { loop } = task
   // A self-paced loop's run that asked for no other was its last; a failed run gets one more go, in a minute.
@@ -615,16 +615,20 @@ function usersOwn(task: Task): boolean {
 }
 /** Whether Claude's trigger may start this chat's runs. */
 const mayFire = (task: Task) => trigger.isSet() && usersOwn(task)
+/** This computer's own machine, not a paired computer's or one that joined from elsewhere. */
+const ownMachine = () => [...machines.values()].find(m => m.online && !m.remote && !m.peer)
 // How setting Codex's cloud up went when last tried, as the chat event a run would have left.
 const VERIFIED = path.join(DATA, 'codex-cloud.json')
 let verified: TaskEvent | undefined = await readFile(VERIFIED, 'utf8')
   .then(JSON.parse)
   .catch(() => undefined)
-/** Each provider's cloud as a chat would find it, sign-ins included; without one, only what the hub itself knows. */
+/** Each provider's cloud as a chat would find it, sign-ins included; without one, only what the hub itself knows of
+ * this computer's. */
 function cloudStatus(caller?: Task): Cloud {
   // No CLI tells whether Codex has GitHub connected, but its runs do.
+  const here = ownMachine()?.id
   const last = [...tasks.values()]
-    .filter(t => t.cloud && t.cli === 'codex')
+    .filter(t => t.cloud && t.cli === 'codex' && (caller || t.machineId === here))
     .flatMap(t => t.events.findLast(e => e.type === 'assistant' || e.message === CODEX_GITHUB) ?? [])
     .concat(verified ?? [])
     .toSorted((a, b) => (a.at ?? 0) - (b.at ?? 0))
@@ -1298,7 +1302,7 @@ function land(task: TaskState, home?: Task['home']) {
  * has here. Nothing without such a copy; nor for a paired computer's machine, where what it tells of the folder
  * would pick which repository here it gets. */
 async function bring(to: string, repo: string): Promise<Partial<StartFields>> {
-  const here = [...machines.values()].find(m => m.online && !m.remote && !m.peer)
+  const here = ownMachine()
   if (!here || here.id === to || !machines.get(to)?.bundles || named(to)) return {}
   const there = await askGit(to, id => [{ t: 'git.have', id, repo }])
   const from = here.repos?.find(r => sameRepo(r, there))
@@ -1496,6 +1500,8 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       }
       machines.set(machine.id, machine)
       agentSockets.set(machine.id, ws)
+      // A window opened before its own machine was here couldn't be told of its cloud.
+      if (machine === ownMachine()) tellCloud()
       seen[machine.id] = Date.now()
       saveSeen()
       // They'd change the paired computer's own Claude Code setup.

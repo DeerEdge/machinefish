@@ -21,6 +21,7 @@ import { ModelOptions } from './ModelOptions'
 import f from './NewTask.module.css'
 import { MAC } from './Search'
 import { Setup } from './Setup'
+import { startingMachine } from './useMachinefish'
 
 /** `onStart`: how many chats were started. */
 export type Props = {
@@ -119,7 +120,7 @@ function TaskForm({
   // A second model to run the same prompt on, in a chat of its own.
   const [rival, setRival] = useState<Choice>()
   const [picked, setPicked] = useState(start?.machine)
-  const machine = online.find(m => m.id === picked)?.id ?? online[0]?.id ?? ''
+  const machine = startingMachine(machines, picked)?.id ?? ''
   const state = online.find(m => m.id === machine)
   // Its runs go to the cloud, started from the folder on that machine.
   const [cloud, setCloud] = useState(false)

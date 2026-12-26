@@ -6,6 +6,7 @@ import d from './Dialog.module.css'
 import { hub } from './hub'
 import { FolderBrowser, useFolders } from './NewTask'
 import f from './NewTask.module.css'
+import { startingMachine } from './useMachinefish'
 
 type Props = { machines: MachineState[]; settings: Settings; clone?: boolean }
 
@@ -14,7 +15,7 @@ type Props = { machines: MachineState[]; settings: Settings; clone?: boolean }
 function FolderForm({ machines, settings, clone, onDone }: Props & { onDone: () => void }) {
   const online = machines.filter(m => m.online)
   const [picked, setPicked] = useState<string>()
-  const machine = online.find(m => m.id === picked)?.id ?? online[0]?.id ?? ''
+  const machine = startingMachine(machines, picked)?.id ?? ''
   const [url, setUrl] = useState('')
   const target = cloneTarget(url)
   const [typed, setTyped] = useState<string>()
