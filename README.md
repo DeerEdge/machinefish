@@ -11,8 +11,7 @@ An IDE for running AI coding agents across your machines.
 
 - Organize chats, workers, verifiers and terminals by machine and folder.
 - Run agents with Claude, Codex or local models, and follow their work from an orchestrator chat.
-- Send development work to Codex cloud from a repository on GitHub, once its environment is set there with
-  `git config machinefish.codexenv <environment id>`.
+- Send chats and workers to [Codex cloud or a self-hosted Claude pool](#cloud-runs).
 - Pair computers over an encrypted peer-to-peer connection, with read, read and share, or full trust access.
 - Manage plugins, skills, usage and accounts across your setup.
 
@@ -31,6 +30,21 @@ pnpm -C apps/desktop package
 # Or run locally:
 pnpm start
 ```
+
+## Cloud runs
+
+Choose Cloud from a trusted machine with a GitHub checkout. Configure the provider in that repository.
+
+- For Codex, set `git config machinefish.codexenv <environment-id>`.
+- For Claude, sign in with claude.ai and set `git config machinefish.claudeenv ccpool_…` to your
+  [self-hosted environment](https://code.claude.com/docs/en/self-hosted-environments) ID.
+  Open the session in Claude to read replies or cancel. Follow-ups use the same session.
+
+Both environments need permission to push the chat's `machinefish/<id>` branch. Codex streams live while connected.
+For Claude and disconnected Codex runs, the starting machine checks the branch when it comes back. Each turn asks
+for a unique `Machinefish-Run` trailer on the final commit, even an empty commit when nothing changed. Without that
+push the chat keeps waiting. Check the provider if it stalls. Stop requests cancellation from a connected Codex
+process. While waiting for a push it only stops tracking.
 
 ## How pairing works
 

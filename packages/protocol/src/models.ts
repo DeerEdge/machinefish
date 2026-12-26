@@ -204,7 +204,10 @@ export function unavailable(m: Model, { runtimes, accounts }: Pick<MachineState,
 export function cloudless(m: Model | undefined, machine: Pick<MachineState, 'runtimes' | 'accounts' | 'cloud'>) {
   if (!machine.cloud) return 'the machine needs a newer machinefish'
   if (m?.provider === 'openai') return unavailable(m, machine)
-  return 'only OpenAI models can; Claude Code starts cloud sessions only from an interactive terminal'
+  if (m && m.cli !== 'claude') return 'pick an OpenAI or Claude model'
+  if (machine.cloud !== 'both') return 'the machine needs a newer machinefish for Claude cloud'
+  if (machine.accounts?.claude?.method !== 'subscription') return 'sign in to Claude Code with claude.ai'
+  return unavailable(m ?? CATALOG[0], machine)
 }
 
 /** How a model is paid for on a machine: a subscription it's signed in with, else an API key, or nothing. Claude Code
