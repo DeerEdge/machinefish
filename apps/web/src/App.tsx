@@ -224,6 +224,21 @@ export function App() {
           }}
           onOpenMachine={openMachine}
           onOpenSession={openSession}
+          terminals={layout.blocks}
+          onTerminal={(machine, cwd, command, id: string = crypto.randomUUID()) =>
+            openTerminal(machine, {
+              id,
+              chat: id,
+              cwd,
+              command,
+              title:
+                command.cli === 'codex'
+                  ? 'Codex cloud'
+                  : command.action === 'start' && command.value
+                    ? firstLine(command.value)
+                    : 'Claude cloud',
+            })
+          }
           onSearch={() => setSearching(true)}
           onShowTasks={() => {
             setChatsOf(undefined)

@@ -1,8 +1,8 @@
-import type { AccountCommand } from '@machinefish/protocol'
+import type { TerminalCommand } from '@machinefish/protocol'
 import { useEffect, useState } from 'react'
 
-/** `target`: a task's id, or the machine's id for the rest ('' for a browser). `command`: a terminal that runs a sign-in
- * or sign-out instead of a shell. `cwd`: where a terminal's shell starts. `session`: the terminal key of the Claude
+/** `target`: a task's id, or the machine's id for the rest ('' for a browser). `command`: a terminal that runs a CLI
+ * instead of a shell. `cwd`: where a terminal's shell starts. `session`: the terminal key of the Claude
  * session a session block shows as a chat, or, with `worker`, one of its subagents or background commands, titled
  * `title` once that's no longer listed, as a browser block is by its active tab's page's. `tabs`: the pages a browser
  * block's tabs show ('' for none), `tab` the one shown; `url`, its one page from before tabs, opens as its only tab.
@@ -12,7 +12,7 @@ export type Block = {
   kind: 'terminal' | 'task' | 'session' | 'machine' | 'browser'
   target: string
   network?: string
-  command?: AccountCommand
+  command?: TerminalCommand
   cwd?: string
   session?: string
   worker?: string
@@ -34,7 +34,11 @@ export const sessionBlock = (key: string, worker?: string) => `${key}/${worker ?
 export const MAX_COLUMNS = 3
 
 // A reloaded block reattaches to its shell by key, so it mustn't carry a command to run again.
-const withoutCommands = (key: string, value: unknown) => (key === 'command' ? undefined : value)
+export const attach = (command?: TerminalCommand): TerminalCommand | undefined =>
+  typeof command === 'object'
+    ? { cli: command.cli, action: 'attach', value: command.action === 'start' ? undefined : command.value }
+    : undefined
+const withoutCommands = (key: string, value: unknown) => (key === 'command' ? attach(value as TerminalCommand) : value)
 type View = { columns: Column[]; focused: string; maximized: string }
 const EMPTY: View = { columns: [], focused: '', maximized: '' }
 /** `links`: chats shown in another's view (models compared side by side), by the chat whose view it is. */

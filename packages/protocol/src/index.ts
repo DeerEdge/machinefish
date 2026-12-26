@@ -195,6 +195,35 @@ export type AccountCommand =
   | 'codex login --with-api-key'
   | 'codex logout'
 
+/** Interactive CLI terminals. A restored block only attaches to its existing pty. */
+export type CloudCommand = {
+  cli: Cli
+  action: 'start' | 'resume' | 'teleport' | 'attach'
+  /** Claude task, session id or URL, or an optional Codex environment id. */
+  value?: string
+  /** Branch the user agreed to open despite missing commits on origin. */
+  confirmed?: string
+}
+export type TerminalCommand = AccountCommand | CloudCommand
+
+// Both the form and the agent check the arguments. No value may be parsed as a flag.
+export function interactiveArgs({ cli, action, value }: CloudCommand) {
+  if (value !== undefined && typeof value !== 'string') return
+  if (cli === 'codex') {
+    if (action === 'resume' && !value) return ['codex', 'resume', '--cloud']
+    if (action === 'start' && (!value || /^\w[\w.-]*$/.test(value)))
+      return ['codex', '--cloud', ...(value ? ['--env', value] : [])]
+  }
+  if (cli !== 'claude') return
+  if (action === 'start' && value?.trim() && !value.startsWith('-') && !value.includes('\0'))
+    return ['claude', '--cloud', value]
+  // Claude interprets other arguments as new tasks.
+  const id = value?.match(/^(?:https:\/\/claude\.ai\/code\/)?((?:session_|cse_)[\w-]+)(?:\?\S*)?$/)?.[1]
+  if (!id) return
+  if (action === 'resume') return ['claude', '--cloud', id]
+  if (action === 'teleport') return ['claude', '--teleport', id]
+}
+
 export type Size = { cols: number; rows: number }
 
 /** Orchestrators are the chats you start; they run workers (and verifiers) as their children. */
@@ -493,7 +522,7 @@ export type AgentMessage =
       bounced?: Bounced[]
     }
   | ({ t: 'stats' } & Stats)
-  | { t: 'term.exit'; stream: number }
+  | { t: 'term.exit'; stream: number; error?: string; unpushed?: string }
   | TaskReport
   /** `kept`: its branch stayed because it isn't merged yet (or cleaning up failed, with `error`). */
   | { t: 'task.closed'; id: string; kept: boolean; error?: string }
@@ -559,7 +588,7 @@ export type PluginInstall = { plugin: string; repo?: string }
 /** Hub → agent. Stream ids are assigned by the hub and unique across machines. */
 export type HubMessage =
   /** `key` names the shell: opening an existing key reattaches to it (replaying its scrollback). */
-  | ({ t: 'term.open'; stream: number; key: string; cwd?: string; command?: AccountCommand } & Size)
+  | ({ t: 'term.open'; stream: number; key: string; cwd?: string; command?: TerminalCommand } & Size)
   | ({ t: 'term.resize'; stream: number } & Size)
   /** Detaches the stream; the shell keeps running until `term.kill`. */
   | { t: 'term.close'; stream: number }
@@ -645,8 +674,8 @@ export const images = (list: unknown): Image[] =>
     : []
 
 export type ClientRequest =
-  /** `cwd` may be a task's worktree; the agent opens anything else in the home folder. */
-  | ({ t: 'term.open'; ref: string; machineId: string; key: string; cwd?: string; command?: AccountCommand } & Size)
+  /** `cwd` may be a task's worktree or, for a cloud command, its GitHub repository. */
+  | ({ t: 'term.open'; ref: string; machineId: string; key: string; cwd?: string; command?: TerminalCommand } & Size)
   | ({ t: 'term.resize'; stream: number } & Size)
   | { t: 'term.close'; stream: number }
   | { t: 'term.kill'; machineId: string; key: string }
@@ -774,7 +803,7 @@ export type ClientMessage =
   | { t: 'machine.removed'; id: string }
   | { t: 'term.opened'; ref: string; stream: number }
   /** `lost`: the machine went away, but the shell may still be there to reattach to. */
-  | { t: 'term.exit'; stream: number; lost?: boolean }
+  | { t: 'term.exit'; stream: number; error?: string; unpushed?: string; lost?: boolean }
   | { t: 'task'; task: Task }
   /** `n`: its index among the task's events; none for a partial reply, which the hub doesn't keep. */
   | { t: 'task.event'; id: string; event: TaskEvent; n?: number }

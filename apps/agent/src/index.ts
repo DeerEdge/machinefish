@@ -37,6 +37,7 @@ import {
   HUB_PORT,
   type HubMessage,
   type Image,
+  interactiveArgs,
   MAX_BUNDLE,
   type MachineInfo,
   MCP_NAME,
@@ -56,6 +57,7 @@ import {
   type Task,
   type TaskEvent,
   type TaskReport,
+  type TerminalCommand,
   type TerminalSession,
   unframe,
 } from '@machinefish/protocol'
@@ -94,8 +96,8 @@ for (const key of Object.keys(process.env))
     delete process.env[key]
 Object.assign(process.env, { TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'machinefish' })
 // Shells outlive the hub connection and the page, so a reload or hub restart reattaches to them by key; each keeps
-// its recent output to replay. Detached shells beyond MAX_DETACHED are closed, oldest first. `command`: a sign-in or
-// sign-out run in place of a shell, which isn't restored. `unsaved`: output not yet in its file (see OUTPUT), and
+// its recent output to replay. Detached shells beyond MAX_DETACHED are closed, oldest first. `command`: a CLI run
+// in place of a shell, which isn't restored. `unsaved`: output not yet in its file (see OUTPUT), and
 // `written`: that file's size.
 type Shell = {
   pty: IPty
@@ -104,7 +106,7 @@ type Shell = {
   unsaved: string
   written?: number
   cwd?: string
-  command?: AccountCommand
+  command?: TerminalCommand
   token?: string
 }
 const shells = new Map<string, Shell>()
@@ -1837,6 +1839,19 @@ function commandArgs(command: unknown) {
   return login ? [login[1], 'mcp', 'login', login[2]] : undefined
 }
 
+// Check the machine's own checkout, without fetching, prompting for credentials or changing any refs.
+async function checkCloud(cwd: string, confirmed?: string) {
+  const git = (...args: string[]) => run('git', args, cwd, 5000).catch(() => '')
+  const urls = await git('remote', 'get-url', '--all', 'origin')
+  const github =
+    /^(?:https:\/\/(?:[^@/?#]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)[\w.-]+\/[\w.-]+\/?$/i
+  if (!urls.split('\n').every(url => github.test(url))) return { error: 'Cloud sessions need a GitHub origin.' }
+  const branch = await git('branch', '--show-current')
+  if (!branch) return { error: 'Check out a branch before opening a cloud session.' }
+  if (branch !== confirmed && (await git('rev-list', '--count', `refs/remotes/origin/${branch}..HEAD`)) !== '0')
+    return { unpushed: branch }
+}
+
 // The local model servers Codex can use, and where each lists its models.
 const SERVERS = {
   ollama: ['http://127.0.0.1:11434/api/tags', 'models', 'name'],
@@ -2011,7 +2026,9 @@ async function answer(key: string, id: unknown, answers: unknown) {
   typeInto(key, session.sessionId, keys)
 }
 async function pollSessions() {
-  const next = await terminalSessions(new Map([...shells].map(([key, s]) => [key, s.pty.pid]))).catch(() => [])
+  const next = await terminalSessions(
+    new Map([...shells].filter(([, s]) => typeof s.command !== 'object').map(([key, s]) => [key, s.pty.pid])),
+  ).catch(() => [])
   if (JSON.stringify(next) !== JSON.stringify(sessions)) send({ t: 'terminal.sessions', sessions: next })
   sessions = next
   follows()
@@ -2179,7 +2196,8 @@ function connect(attempt = 0) {
     )
     reportUsage()
   })
-  ws.on('message', (data, binary) => {
+  const checking = new Map<string, number>()
+  ws.on('message', async (data, binary) => {
     // The hub answers only an agent it took.
     tell = false
     if (binary) {
@@ -2321,12 +2339,35 @@ function connect(attempt = 0) {
         e => send({ t: 'task.diff', id: msg.id, diff: '', error: errorText(e) }),
       )
     else if (msg.t === 'term.open') {
+      const replay = (output: string) => {
+        const text = output.replace(QUERIES, '').replace(EOL_MARK, `$1${' '.repeat(msg.cols - 1)}\r \r`)
+        ws.send(frame(msg.stream, Buffer.from(text)))
+      }
       let shell = shells.get(msg.key)
       if (shell) {
         if (shell.stream !== undefined) detach(shell.stream)
         shell.pty.resize(msg.cols, msg.rows)
       } else {
-        const command = commandArgs(msg.command)
+        if (checking.has(msg.key)) return send({ t: 'term.exit', stream: msg.stream })
+        const cloud = typeof msg.command === 'object' && msg.command
+        const command = cloud ? interactiveArgs(cloud) : commandArgs(msg.command)
+        let repo: string | undefined
+        if (cloud) {
+          const exit = { t: 'term.exit', stream: msg.stream } as const
+          if (cloud.action === 'attach') {
+            const previous = saved.get(msg.key)
+            if (previous) replay(savedOutput(msg.key, previous))
+            return send(exit)
+          }
+          if (SHARED || !command || typeof msg.cwd !== 'string' || !path.isAbsolute(expandHome(msg.cwd)))
+            return send({ ...exit, error: 'Invalid cloud command or repository.' })
+          repo = expandHome(msg.cwd)
+          checking.set(msg.key, msg.stream)
+          const problem = await checkCloud(repo, cloud.confirmed)
+          if (checking.get(msg.key) !== msg.stream || ws !== hub || ws.readyState !== WebSocket.OPEN) return
+          checking.delete(msg.key)
+          if (problem) return send({ ...exit, ...problem })
+        }
         if (msg.command !== undefined && !command) return send({ t: 'term.exit', stream: msg.stream })
         const detached = [...shells.entries()].filter(([, s]) => s.stream === undefined)
         if (detached.length >= MAX_DETACHED) detached[0][1].pty.kill()
@@ -2335,10 +2376,15 @@ function connect(attempt = 0) {
         const restored = msg.command ? undefined : saved.get(msg.key)
         saved.delete(msg.key)
         // The saved folder is the agent's own record, so unlike one the browser names it needn't be a worktree.
-        const cwd = restored?.cwd && existsSync(restored.cwd) ? restored.cwd : shellDir(msg.cwd)
+        const cwd = repo ?? (restored?.cwd && existsSync(restored.cwd) ? restored.cwd : shellDir(msg.cwd))
         // Claude in a terminal keeps a task list on any model, for the Tasks view; the user's own setting wins.
         const env = { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', ...process.env, ...tools?.env }
-        const pty = spawn(file, args, { cols: msg.cols, rows: msg.rows, cwd, env })
+        let pty: IPty
+        try {
+          pty = spawn(file, args, { cols: msg.cols, rows: msg.rows, cwd, env })
+        } catch {
+          return send({ t: 'term.exit', stream: msg.stream, error: `Couldn't start ${file}.` })
+        }
         const scrollback = restored ? restoredOutput(savedOutput(msg.key, restored)) : ''
         // Written out by the save below, so output an older version kept in the saved list isn't lost with it.
         const s: Shell = { pty, scrollback, unsaved: scrollback, cwd, command: msg.command, token: tools?.token }
@@ -2346,7 +2392,9 @@ function connect(attempt = 0) {
         shells.set(msg.key, s)
         sendTokens()
         // Saved at once, so a crash keeps even a shell just opened.
-        if (!msg.command) saveTerminals(false)
+        // Claude can print a session URL and exit. Keep the output for the user to copy after a reload.
+        if (cloud) saved.set(msg.key, {})
+        if (!msg.command || cloud) saveTerminals(false)
         // Typed once the shell has started and gone quiet (its prompt drawn); typed sooner, the terminal would echo it
         // ahead of the prompt. The id comes from the saved file, so only a UUID is typed.
         const id = restored?.sessionId
@@ -2354,7 +2402,7 @@ function connect(attempt = 0) {
         let typing: NodeJS.Timeout | undefined
         pty.onData(d => {
           s.scrollback = (s.scrollback + d).slice(-SCROLLBACK)
-          if (!s.command) {
+          if (!s.command || cloud) {
             s.unsaved += d
             flushing ??= setTimeout(flushOutput, FLUSH_MS)
           }
@@ -2368,11 +2416,12 @@ function connect(attempt = 0) {
           }, RESUME_QUIET_MS)
         })
         pty.onExit(() => {
+          if (cloud) flushOutput()
           shells.delete(msg.key)
           sendTokens()
           dirty = true
           clearTimeout(typing)
-          if (msg.command) {
+          if (msg.command && !cloud) {
             reportAccounts()
             reportMcp()
           }
@@ -2381,10 +2430,7 @@ function connect(attempt = 0) {
           send({ t: 'term.exit', stream: s.stream })
         })
       }
-      if (shell.scrollback) {
-        const replay = shell.scrollback.replace(QUERIES, '').replace(EOL_MARK, `$1${' '.repeat(msg.cols - 1)}\r \r`)
-        ws.send(frame(msg.stream, Buffer.from(replay)))
-      }
+      if (shell.scrollback) replay(shell.scrollback)
       shell.stream = msg.stream
       streamShells.set(msg.stream, shell)
     } else if (msg.t === 'session.watch') {
@@ -2462,6 +2508,7 @@ function connect(attempt = 0) {
     else if (msg.t === 'term.resize') streamShells.get(msg.stream)?.pty.resize(msg.cols, msg.rows)
     else if (msg.t === 'term.kill') {
       // Closing the block forgets the shell, saved state included.
+      checking.delete(msg.key)
       shells.get(msg.key)?.pty.kill()
       dirty = saved.delete(msg.key) || dirty
     } else detach(msg.stream)

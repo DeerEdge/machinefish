@@ -1,5 +1,5 @@
 import type { MachineState, Settings, TaskState } from '@machinefish/protocol'
-import { Globe, Maximize2, Minimize2, Monitor, SquareTerminal, X } from 'lucide-react'
+import { Cloud, Globe, Maximize2, Minimize2, Monitor, SquareTerminal, X } from 'lucide-react'
 import { type CSSProperties, Fragment, useId, useRef, useState } from 'react'
 import { AgentLogo } from './AgentLogo'
 import { titleOf } from './activity'
@@ -163,6 +163,8 @@ function BlockView({
           <Monitor />
         ) : block.kind === 'browser' ? (
           <Globe />
+        ) : typeof block.command === 'object' ? (
+          <Cloud />
         ) : block.kind === 'terminal' || worker?.job ? (
           <SquareTerminal />
         ) : (
@@ -174,7 +176,9 @@ function BlockView({
             : block.kind === 'browser'
               ? block.title || 'Browser'
               : block.kind === 'terminal'
-                ? (block.command ?? 'Terminal')
+                ? typeof block.command === 'object'
+                  ? block.title
+                  : (block.command ?? 'Terminal')
                 : block.kind === 'session'
                   ? ((block.worker ? worker?.description : session?.name) ?? block.title ?? 'Session')
                   : ((task && titleOf(task)) ?? 'Task')}

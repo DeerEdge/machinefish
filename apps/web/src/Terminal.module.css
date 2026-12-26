@@ -11,3 +11,14 @@
   outline-offset: calc(-1 * var(--rule));
   border-radius: var(--radius-lg); /* the block's bottom corners */
 }
+
+.problem {
+  place-self: center;
+  max-width: var(--menu-hint-width);
+  padding: var(--space-5);
+  overflow-wrap: anywhere;
+}
+
+.problem p {
+  color: var(--muted);
+}
