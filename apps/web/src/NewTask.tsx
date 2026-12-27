@@ -15,12 +15,13 @@ import { type ReactNode, useContext, useEffect, useId, useRef, useState } from '
 import { createPortal } from 'react-dom'
 import { useCloud } from './CloudSetup'
 import s from './Dialog.module.css'
-import { Hub } from './hub'
+import { Hub, onPhone } from './hub'
 import type { Run } from './Machines'
 import { ModelOptions } from './ModelOptions'
 import f from './NewTask.module.css'
 import { MAC } from './Search'
 import { Setup } from './Setup'
+import { touchKeyboard } from './useCompact'
 import { startingMachine } from './useMachinefish'
 
 /** `onStart`: how many chats were started. */
@@ -281,7 +282,7 @@ function TaskForm({
           rows={5}
           placeholder="What should the agent do?"
           onKeyDown={e => {
-            if (e.key !== 'Enter' || e.shiftKey) return
+            if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || touchKeyboard()) return
             e.preventDefault()
             // requestSubmit doesn't wait for Start, so it checks the folder itself.
             if (ready) e.currentTarget.form?.requestSubmit()
@@ -294,7 +295,7 @@ function TaskForm({
           {claude && !known?.pool && " Claude's trigger sets the model that runs. Follow replies and cancel in Claude."}
           {triggerless && " Claude cloud isn't set up yet."}
           {codexless && " Codex couldn't reach your repository last time."}{' '}
-          {unset && (
+          {!onPhone && unset && (
             <button
               type="button"
               onClick={() => {
@@ -409,7 +410,7 @@ export function NewTask({
         {children}
       </button>
       {createPortal(
-        <dialog ref={dialog} className={s.dialog} closedby="any">
+        <dialog ref={dialog} className={`${s.dialog} ${f.newTask}`} closedby="any">
           {(!machine || start) && (
             <TaskForm
               {...props}
@@ -435,7 +436,7 @@ export function StartTask({ onRun, ...props }: Props & { onRun: Run }) {
   useEffect(() => section.current?.querySelector('textarea')?.focus(), [])
   return (
     <section ref={section} className={s.start}>
-      <Setup machines={props.machines} onRun={onRun} />
+      {!onPhone && <Setup machines={props.machines} onRun={onRun} />}
       <h2>What should the agents work on?</h2>
       <TaskForm {...props} />
     </section>

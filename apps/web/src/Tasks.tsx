@@ -3,10 +3,11 @@ import { Circle, CircleCheck, CircleDot, GitBranch } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import { AgentLogo } from './AgentLogo'
 import { firstLine, now, rollup } from './activity'
-import { hub } from './hub'
+import { hub, onPhone } from './hub'
 import { continueSession, Dot, isChat } from './Sidebar'
 import s from './Tasks.module.css'
 import { BranchActions, whereIs } from './TaskView'
+import { useCompact } from './useCompact'
 
 const MARKS = {
   completed: [CircleCheck, 'done'],
@@ -72,6 +73,7 @@ type Props = {
  * itself and the agents it started, newest first; then the branches closed tasks kept. On one machine or all, chats
  * outside any project or everything; a machine that's offline can be forgotten. */
 export function Tasks({ tasks, machines, onOpen, onOpenSession, onStart, chats }: Props) {
+  const compact = useCompact()
   const [picked, setPicked] = useState(chats ?? '')
   const [onlyChats, setOnlyChats] = useState(!!chats)
   const opened = new Set(tasks.map(t => t.session))
@@ -178,7 +180,7 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession, onStart, chats }
           <input type="checkbox" checked={onlyChats} onChange={e => setOnlyChats(e.target.checked)} />
           Only chats outside projects
         </label>
-        {offline && (
+        {!onPhone && offline && (
           <button
             type="button"
             onClick={() =>
@@ -198,7 +200,9 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession, onStart, chats }
             <span className={s.title}>{o.title}</span>
             {o.tree && <span className={s.meta}>{[o.tree.running, o.tree.cost].filter(Boolean).join(' · ')}</span>}
             <span className={s.meta}>{o.machine}</span>
-            <span className={s.meta}>{o.goals.length ? progress(o.goals) : 'no goal list'}</span>
+            {(!compact || o.goals.length > 0) && (
+              <span className={s.meta}>{o.goals.length ? progress(o.goals) : 'no goal list'}</span>
+            )}
             {o.loop && <span className={s.meta}>{`loop ${o.loop.runs}/${o.loop.max}`}</span>}
           </button>
           {o.hidden && (

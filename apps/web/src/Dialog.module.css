@@ -125,3 +125,17 @@
 .request p {
   margin: 0;
 }
+
+@media (max-width: 640px) {
+  .dialog {
+    max-height: var(--screen);
+    overflow-wrap: anywhere;
+  }
+  .form footer,
+  .choices {
+    flex-wrap: wrap;
+  }
+  .form footer button {
+    flex: 1;
+  }
+}

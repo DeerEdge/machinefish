@@ -1,10 +1,12 @@
-import { Globe, History, Plus, SquareTerminal, SunMoon } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { ArrowLeft, Ellipsis, Globe, History, Plus, SquareTerminal, SunMoon } from 'lucide-react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import s from './App.module.css'
 import { firstLine, titleOf } from './activity'
 import { Blocks } from './Blocks'
+import { onPhone } from './hub'
 import { Logo } from './Logo'
 import { Machines } from './Machines'
+import { Menu, type Option } from './Menu'
 import { NeedsYou } from './NeedsYou'
 import { StartTask } from './NewTask'
 import { Plugins } from './Plugins'
@@ -17,10 +19,11 @@ import { Timeline } from './Timeline'
 import { UpdateNotice } from './UpdateNotice'
 import u from './UpdateNotice.module.css'
 import { Usage } from './Usage'
+import { useCompact } from './useCompact'
 import { sessionBlock, useLayout } from './useLayout'
 import { startingMachine, useMachinefish, useNetworks } from './useMachinefish'
 
-const views = ['Workspace', 'Machines', 'Plugins', 'Settings', 'Ports'] as const
+const views = onPhone ? (['Workspace'] as const) : (['Workspace', 'Machines', 'Plugins', 'Settings', 'Ports'] as const)
 type Theme = 'light' | 'dark'
 
 function initialTheme(): Theme {
@@ -30,10 +33,10 @@ function initialTheme(): Theme {
 }
 
 export function App() {
-  // Usage and Tasks open from the sidebar rather than the header.
   type View = (typeof views)[number] | 'Usage' | 'Tasks'
-  // Restored after a reload or restart, like the layout.
-  const [view, setView] = useState<View>(() => {
+  const compact = useCompact()
+  const [detail, setDetail] = useState(false)
+  const [view, show] = useState<View>(() => {
     const saved = localStorage.getItem('view')
     return [...views, 'Usage' as const, 'Tasks' as const].find(v => v === saved) ?? 'Workspace'
   })
@@ -44,8 +47,46 @@ export function App() {
   useEffect(() => localStorage.setItem('timeline', timeline ? 'open' : 'closed'), [timeline])
   const [theme, setTheme] = useState(initialTheme)
   const [searching, setSearching] = useState(false)
-  const { machines, tasks, requests, pairing, loaded, settings, spent, notice, self } = useMachinefish()
+  const { machines: reported, tasks, requests, pairing, loaded, settings, spent, notice, self } = useMachinefish()
+  const machines = onPhone ? reported.map(m => ({ ...m, sessions: undefined, history: undefined })) : reported
   const networks = useNetworks()
+  const home = compact && !detail
+
+  // Safari shrinks only the visual viewport when the keyboard opens.
+  useEffect(() => {
+    const viewport = window.visualViewport
+    if (!compact || !viewport) return
+    const sheet = new CSSStyleSheet()
+    document.adoptedStyleSheets.push(sheet)
+    const resize = () => {
+      sheet.replaceSync(viewport.scale === 1 ? `:root { --visible-height: ${viewport.height}px }` : '')
+    }
+    resize()
+    viewport.addEventListener('resize', resize)
+    return () => {
+      viewport.removeEventListener('resize', resize)
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== sheet)
+    }
+  }, [compact])
+  const setView = useCallback(
+    (next: View) => {
+      show(next)
+      if (compact) {
+        const url = location.pathname + location.search
+        if (!history.state?.detail) history.pushState({ detail: true }, '', url)
+        else if (location.hash) history.replaceState({ detail: true }, '', url)
+        setDetail(true)
+      }
+    },
+    [compact],
+  )
+  const back = () => {
+    if (history.state?.detail) history.back()
+    else {
+      history.replaceState(null, '', location.pathname + location.search)
+      setDetail(false)
+    }
+  }
   // Agents an orchestrator's wait closed are only opened from its chat.
   const listed = tasks.filter(t => !t.closed)
   // A chat's view is its top chat's: the one the user started, or the terminal session an agent came from.
@@ -80,7 +121,7 @@ export function App() {
     setView('Workspace')
   }
   // A maximized block takes the sidebar's room too, so maximizing even a lone block visibly does something.
-  const wide = view === 'Workspace' && !!layout.maximized
+  const wide = !compact && view === 'Workspace' && !!layout.maximized
 
   // The hub names a task only when it broadcasts it, so open the new top-level tasks after starting `count` of them
   // (two to compare models), side by side.
@@ -97,7 +138,7 @@ export function App() {
     known.current.chat ??= started.id
     if (!--known.current.left) known.current = undefined
     setView('Workspace')
-  }, [started, layout.open])
+  }, [started, layout.open, setView])
 
   // While the window is in the background, a chat finishing, failing or waiting on the user shows a system
   // notification, which opens it.
@@ -136,76 +177,151 @@ export function App() {
     for (const b of gone) layout.close(b.id)
   }, [gone, layout.close])
 
-  // A "Set up" button's link, in a start form or a chat; CloudSetup takes it from there.
+  const route = useEffectEvent((initial = false) => {
+    const id = location.hash.match(/^#chat-(.+)$/)?.[1]
+    if (id && tasks.some(t => t.id === id)) {
+      if (compact && !history.state?.detail) {
+        const url = location.href
+        if (initial) {
+          history.replaceState(null, '', location.pathname + location.search)
+          history.pushState({ detail: true }, '', url)
+        } else history.replaceState({ detail: true }, '', url)
+      }
+      layout.open('task', id)
+      show('Workspace')
+      setDetail(true)
+    } else if (!onPhone && location.hash.startsWith('#cloud')) {
+      show('Settings')
+      setDetail(true)
+    } else setDetail(!!history.state?.detail)
+  })
   useEffect(() => {
-    const go = () => location.hash.startsWith('#cloud') && setView('Settings')
+    if (!loaded) return
+    const go = () => route()
+    route(true)
     window.addEventListener('hashchange', go)
-    return () => window.removeEventListener('hashchange', go)
-  }, [])
+    window.addEventListener('popstate', go)
+    return () => {
+      window.removeEventListener('hashchange', go)
+      window.removeEventListener('popstate', go)
+    }
+  }, [loaded])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     localStorage.setItem('theme', theme)
   }, [theme])
 
+  const menu: Option[] = [
+    ['Tasks', 'Tasks'],
+    ['Usage', 'Usage'],
+    ['theme', 'Toggle theme'],
+  ]
+  if (compact && !onPhone) {
+    for (const v of views) menu.push([v, v])
+    if (terminalOn) menu.push(['terminal', 'New terminal'])
+    if (window.machinefish) menu.push(['browser', 'New browser'])
+    menu.push(['timeline', 'Timeline'])
+    for (const b of layout.columns.flatMap(c => c.blocks)) {
+      if (b.kind === 'terminal' || b.kind === 'browser')
+        menu.push([`block:${b.id}`, b.title || `${b.kind} ${b.target}`, { group: 'Open blocks' }])
+    }
+  }
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const toggleTheme = () => setTheme(theme === 'dark' ? 'light' : 'dark')
+  const newTerminal = () =>
+    terminalOn &&
+    openTerminal(terminalOn.id, {
+      cwd: focusedTask?.machineId === terminalOn.id ? `~/.machinefish/worktrees/${focusedTask.id}` : undefined,
+    })
+  const newBrowser = () => {
+    layout.open('browser', '')
+    setView('Workspace')
+  }
   return (
-    <div className={[s.app, wide && s.wide, timeline && s.withTimeline].filter(Boolean).join(' ')}>
-      <header className={s.header}>
-        <span className={s.brand}>
-          <Logo />
-          machinefish
-        </span>
-        <div className={s.views}>
-          {views.map(v => (
-            <button type="button" key={v} aria-pressed={v === view} onClick={() => setView(v)}>
-              {v}
-            </button>
-          ))}
-        </div>
-        <span className={s.spacer} />
-        {window.machinefish && (
-          <button
-            type="button"
-            aria-label="New browser"
-            title="New browser"
-            onClick={() => {
-              layout.open('browser', '')
-              setView('Workspace')
-            }}
-          >
-            <Globe />
-            <Plus />
+    <div className={[s.app, wide && s.wide, !compact && timeline && s.withTimeline].filter(Boolean).join(' ')}>
+      {/* On a phone an open chat has a bar of its own. */}
+      <header className={s.header} hidden={compact && detail && view === 'Workspace' && !!focused && !requests.length}>
+        {compact && detail && (view !== 'Workspace' || !focused) ? (
+          <button type="button" onClick={back}>
+            <ArrowLeft />
+            {view}
           </button>
+        ) : (
+          <span className={s.brand}>
+            <Logo />
+            {!compact && 'machinefish'}
+          </span>
         )}
-        <button
-          type="button"
-          aria-label="New terminal"
-          title={terminalOn ? `New terminal on ${terminalOn.id}` : 'No machine online'}
-          disabled={!terminalOn}
-          onClick={() =>
-            terminalOn &&
-            openTerminal(terminalOn.id, {
-              cwd: focusedTask?.machineId === terminalOn.id ? `~/.machinefish/worktrees/${focusedTask.id}` : undefined,
-            })
-          }
-        >
-          <SquareTerminal />
-          <Plus />
-        </button>
-        <NeedsYou requests={requests} pairing={pairing} tasks={tasks} />
-        <button type="button" className={s.toggle} aria-pressed={timeline} onClick={() => setTimeline(!timeline)}>
-          <History /> Timeline
-        </button>
-        <button type="button" aria-label="Toggle theme" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
-          <SunMoon />
-        </button>
+        {!compact && (
+          <>
+            <div className={s.views}>
+              {views.map(v => (
+                <button type="button" key={v} aria-pressed={v === view} onClick={() => setView(v)}>
+                  {v}
+                </button>
+              ))}
+            </div>
+            <span className={s.spacer} />
+            {!onPhone && window.machinefish && (
+              <button type="button" aria-label="New browser" title="New browser" onClick={newBrowser}>
+                <Globe />
+                <Plus />
+              </button>
+            )}
+            {!onPhone && (
+              <button
+                type="button"
+                aria-label="New terminal"
+                title={terminalOn ? `New terminal on ${terminalOn.id}` : 'No machine online'}
+                disabled={!terminalOn}
+                onClick={newTerminal}
+              >
+                <SquareTerminal />
+                <Plus />
+              </button>
+            )}
+          </>
+        )}
+        {compact && <span className={s.spacer} />}
+        <NeedsYou requests={requests} pairing={onPhone ? [] : pairing} tasks={tasks} />
+        {compact ? (
+          <Menu
+            label="Menu"
+            value=""
+            trigger={<Ellipsis />}
+            options={menu}
+            onChange={v => {
+              if (v === 'theme') toggleTheme()
+              else if (v === 'browser') newBrowser()
+              else if (v === 'terminal') newTerminal()
+              else if (v === 'timeline') setHistoryOpen(true)
+              else if (v.startsWith('block:')) {
+                layout.setFocused(v.slice(6))
+                setView('Workspace')
+              } else {
+                setChatsOf(undefined)
+                setView(v as View)
+              }
+            }}
+          />
+        ) : (
+          <>
+            <button type="button" className={s.toggle} aria-pressed={timeline} onClick={() => setTimeline(!timeline)}>
+              <History /> Timeline
+            </button>
+            <button type="button" aria-label="Toggle theme" onClick={toggleTheme}>
+              <SunMoon />
+            </button>
+          </>
+        )}
       </header>
-      <UpdateNotice />
+      {!onPhone && <UpdateNotice />}
       {notice && <output className={`${u.notice} ${u.toast}`}>{notice}</output>}
       <Search
         open={searching}
         onOpenChange={setSearching}
-        machines={machines}
+        machines={onPhone ? [] : machines}
         tasks={tasks}
         views={[...views, 'Usage' as const, 'Tasks' as const]}
         onView={setView}
@@ -218,6 +334,9 @@ export function App() {
       />
       {!wide && (
         <Sidebar
+          requests={requests}
+          compact={compact}
+          hidden={compact && detail}
           machines={machines}
           networks={networks}
           tasks={listed}
@@ -259,10 +378,12 @@ export function App() {
           onUsage={() => setView('Usage')}
         />
       )}
-      <main className={s.main}>
-        {view === 'Workspace' ? (
+      <main className={s.main} hidden={home}>
+        {home ? null : view === 'Workspace' ? (
           layout.columns.length ? (
             <Blocks
+              back={compact ? back : undefined}
+              requests={requests}
               layout={layout}
               tasks={tasks}
               machines={machines}
@@ -325,14 +446,15 @@ export function App() {
           />
         )}
       </main>
-      {timeline && (
+      {(compact ? historyOpen : timeline) && (
         <Timeline
           tasks={tasks}
           onOpen={id => {
+            setHistoryOpen(false)
             layout.open('task', id)
             setView('Workspace')
           }}
-          onClose={() => setTimeline(false)}
+          onClose={() => (compact ? setHistoryOpen(false) : setTimeline(false))}
         />
       )}
     </div>

@@ -2,6 +2,7 @@ import {
   CHATS_FOLDER,
   type Cli,
   folderKey,
+  type Handshake,
   type MachineState,
   type PastSession,
   type Settings,
@@ -26,13 +27,13 @@ import {
   SquareTerminal,
   X,
 } from 'lucide-react'
-import { type MouseEvent, useEffect, useState } from 'react'
+import { createContext, type MouseEvent, useContext, useEffect, useState } from 'react'
 import { AddFolder } from './AddFolder'
 import { AddMachine } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
 import { loopLine, loopNext, now, rollup, titleOf } from './activity'
 import { CloudTerminal, type Launch } from './CloudTerminal'
-import { Hub, hub } from './hub'
+import { Hub, hub, onPhone } from './hub'
 import { Menu, type Option } from './Menu'
 import { NewTask, type Props as StartProps } from './NewTask'
 import { OpenSession } from './OpenSession'
@@ -41,6 +42,7 @@ import s from './Sidebar.module.css'
 import { type Block, sessionBlock } from './useLayout'
 import type { Network } from './useMachinefish'
 
+const Waiting = createContext<Handshake[]>([])
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
 
 function Spark({ values }: { values: number[] }) {
@@ -118,6 +120,7 @@ type RowProps = {
 
 /** An agent and, indented under it, the agents it started, wherever they run. */
 function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, onSelect }: RowProps) {
+  const waiting = useContext(Waiting).some(r => r.taskId === t.id)
   const children = all.filter(c => c.parentId === t.id && recent(c))
   const tree = rollup(t.id, all)
   const from = theirs.get(t)
@@ -127,6 +130,7 @@ function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, 
   const options: Option[] = !from || (from.mutual && (from.trusted || t.peer)) ? [['rename', 'Rename']] : []
   if (options.length && !t.parentId)
     options.push(['hide', 'Remove from sidebar', t.status === 'running' ? { off: 'Stop it first' } : {}])
+  if (onPhone && !from) options.push(['copy', 'Copy link'])
   return (
     <>
       <div className={s.item}>
@@ -159,6 +163,7 @@ function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, 
             <AgentLogo agent={t.cli ?? 'claude'} />
             <span className={s.text}>
               <span className={s.title}>{titleOf(t)}</span>
+              <span className={waiting ? s.waiting : s.status}>{waiting ? 'Needs you' : t.status}</span>
               {(t.status === 'running' || tree?.running || t.loop) && (
                 <span className={s.now} title={t.loop && loopLine(t.loop, t.status === 'running')}>
                   {t.loop && <Repeat aria-label="Looping" />}
@@ -186,7 +191,11 @@ function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, 
             <RowMenu
               label={`More for ${t.role} ${t.id}`}
               options={options}
-              onPick={v => (v === 'rename' ? setNaming(true) : to.send({ t: 'task.hide', id: t.id }))}
+              onPick={v => {
+                if (v === 'rename') return setNaming(true)
+                if (v === 'hide') return to.send({ t: 'task.hide', id: t.id })
+                navigator.clipboard.writeText(new URL(`#chat-${t.id}`, location.href).href)
+              }}
             />
           )}
           {online && !from && finished(t, all) && (
@@ -370,8 +379,14 @@ export function continueSession(m: MachineState, { cli, id, cwd, title }: PastSe
 // windows and hubs don't undo each other's, to the hubs that fully trust this computer too, whose sidebars show the
 // same machines and folders by the same keys.
 function useFolded(settings: Settings, networks: Network[]) {
-  const folded = new Set(settings.folded)
+  const [local, setLocal] = useState(new Set<string>())
+  const folded = onPhone ? local : new Set(settings.folded)
   const toggle = (key: string) => {
+    if (onPhone) {
+      const next = new Set(local)
+      if (!next.delete(key)) next.add(key)
+      return setLocal(next)
+    }
     for (const to of [hub, ...networks.filter(n => n.trusted).map(n => n.hub)])
       to.send({ t: 'folded', key, folded: !folded.has(key) })
   }
@@ -533,7 +548,7 @@ function MachineTree({
   chats.sort((a, b) => b.at - a.at)
   const open = !folded.has(machine)
   const options: Option[] =
-    up && !n && !m.peer
+    !onPhone && up && !n && !m.peer
       ? [
           ['claude', 'Claude cloud session', { group: 'New terminal' }],
           ['codex', 'Codex cloud', { group: 'New terminal' }],
@@ -569,7 +584,7 @@ function MachineTree({
           type="button"
           className={cx(s.row, s.machine, !up && s.offline)}
           title={n ? `Show ${name} on ${n.name}, read only` : `Show ${name}${own ? ', this computer' : ''}`}
-          onClick={() => onOpenMachine(m.id, n?.key)}
+          onClick={() => (onPhone ? toggle(machine) : onOpenMachine(m.id, n?.key))}
         >
           <Monitor /> {name} {tag && <span className={s.tag}>{tag}</span>} {n && <From n={n} />}
           <span className={s.meta}>{n?.error ? 'unreachable' : m.online ? tasks.length : 'offline'}</span>
@@ -627,7 +642,7 @@ function MachineTree({
                   <span className={s.meta}>{list.length + sessions.filter(x => folderOf(x.cwd) === repo).length}</span>
                 )}
               </button>
-              {!n && (
+              {!onPhone && !n && (
                 <RowMenu
                   label={`More for ${repo}`}
                   options={[
@@ -660,6 +675,9 @@ function MachineTree({
 }
 
 type SidebarProps = Props & {
+  compact: boolean
+  hidden: boolean
+  requests: Handshake[]
   machines: MachineState[]
   networks: Network[]
   tasks: TaskState[]
@@ -677,6 +695,9 @@ type SidebarProps = Props & {
 }
 
 export function Sidebar({
+  compact,
+  hidden,
+  requests,
   machines,
   networks,
   tasks,
@@ -721,7 +742,7 @@ export function Sidebar({
   // Kept in this browser before the hub kept them: moved there once.
   useEffect(() => {
     const old = localStorage.getItem('folded')
-    if (!loaded || !old) return
+    if (onPhone || !loaded || !old) return
     localStorage.removeItem('folded')
     if (settings.folded) return
     try {
@@ -731,7 +752,7 @@ export function Sidebar({
   // Folded before machines went by their computer and id (`name`, `name:folder`, `name:chats`): moved, here only, to
   // the one machine that has that name, if just one does.
   useEffect(() => {
-    if (!self) return
+    if (onPhone || !self) return
     for (const key of settings.folded ?? []) {
       const [name] = key.split(':', 1)
       const to = [...copies].filter(([, group]) => group.some(c => c.m.id === name))
@@ -743,63 +764,73 @@ export function Sidebar({
   const ownKey = `${self}/${own?.uid ?? own?.id}`
   const sessionKeys = new Set(list.flatMap(({ m }) => (m.online && m.sessions?.map(t => t.key)) || []))
   return (
-    <nav className={s.nav}>
-      <button type="button" className={cx(s.row, s.link)} onClick={onSearch}>
-        <Search /> Search <span className={s.meta}>{SHORTCUT}</span>
-      </button>
-      <div className={s.tasks}>
-        <button type="button" className={cx(s.row, s.link)} onClick={onShowTasks}>
-          <ListChecks /> Tasks{' '}
-          <span className={s.meta}>
-            {tasks.filter(t => !t.parentId).length +
-              machines.reduce((n, m) => n + ((m.online && m.sessions?.length) || 0), 0)}
-          </span>
+    <Waiting value={requests}>
+      <nav className={s.nav} hidden={hidden}>
+        <button type="button" className={cx(s.row, s.link)} onClick={onSearch}>
+          <Search /> Search <span className={s.meta}>{SHORTCUT}</span>
         </button>
-        <NewTask className={s.add} machines={machines} tasks={tasks} settings={settings} onStart={onStartTask} />
-      </div>
-      {own?.online && (
-        <NewTask
-          className={cx(s.row, s.link)}
-          machine={own.id}
-          folder={CHATS_FOLDER}
-          icon={<MessageSquarePlus />}
-          shortcut="n"
-          machines={machines}
-          tasks={tasks}
-          settings={settings}
-          onStart={onStartTask}
-        >
-          New chat <span className={s.meta}>{MAC ? '⌘N' : 'Ctrl N'}</span>
-        </NewTask>
-      )}
-      <button type="button" className={cx(s.row, s.link)} onClick={onUsage}>
-        <Gauge /> Usage & Accounts
-      </button>
-      <AddFolder className={cx(s.row, s.link)} machines={machines} settings={settings} clone />
-      <AddFolder className={cx(s.row, s.link)} machines={machines} settings={settings} />
-      <OpenSession className={cx(s.row, s.link)} machines={machines} tasks={tasks} onStart={onStartTask} />
-      <div className={s.section}>
-        Machines
-        <AddMachine className={s.add} settings={settings} />
-      </div>
-      {[...copies]
-        .toSorted(([a], [b]) => Number(b === ownKey) - Number(a === ownKey))
-        .map(([key, group]) => (
-          <MachineTree
-            key={key}
-            machine={key}
-            name={nameOf(group)}
-            tag={names.filter(id => id === nameOf(group)).length > 1 ? tagOf(group) : undefined}
-            own={key === ownKey}
-            copies={group}
-            all={all}
-            theirs={theirs}
-            start={{ machines, tasks, settings, onStart: onStartTask }}
-            sessionKeys={sessionKeys}
-            {...fold}
-            {...props}
-          />
-        ))}
-    </nav>
+        {!compact && (
+          <div className={s.tasks}>
+            <button type="button" className={cx(s.row, s.link)} onClick={onShowTasks}>
+              <ListChecks /> Tasks{' '}
+              <span className={s.meta}>
+                {tasks.filter(t => !t.parentId).length +
+                  machines.reduce((n, m) => n + ((m.online && m.sessions?.length) || 0), 0)}
+              </span>
+            </button>
+            <NewTask className={s.add} machines={machines} tasks={tasks} settings={settings} onStart={onStartTask} />
+          </div>
+        )}
+        {(own?.online || compact) && (
+          <NewTask
+            className={cx(s.row, s.link)}
+            machine={own?.id}
+            folder={CHATS_FOLDER}
+            icon={<MessageSquarePlus />}
+            shortcut="n"
+            machines={machines}
+            tasks={tasks}
+            settings={settings}
+            onStart={onStartTask}
+          >
+            New chat <span className={s.meta}>{MAC ? '⌘N' : 'Ctrl N'}</span>
+          </NewTask>
+        )}
+        {!compact && (
+          <button type="button" className={cx(s.row, s.link)} onClick={onUsage}>
+            <Gauge /> Usage & Accounts
+          </button>
+        )}
+        {!onPhone && (
+          <>
+            <AddFolder className={cx(s.row, s.link)} machines={machines} settings={settings} clone />
+            <AddFolder className={cx(s.row, s.link)} machines={machines} settings={settings} />
+            <OpenSession className={cx(s.row, s.link)} machines={machines} tasks={tasks} onStart={onStartTask} />
+          </>
+        )}
+        <div className={s.section}>
+          Machines
+          {!onPhone && <AddMachine className={s.add} settings={settings} />}
+        </div>
+        {[...copies]
+          .toSorted(([a], [b]) => Number(b === ownKey) - Number(a === ownKey))
+          .map(([key, group]) => (
+            <MachineTree
+              key={key}
+              machine={key}
+              name={nameOf(group)}
+              tag={names.filter(id => id === nameOf(group)).length > 1 ? tagOf(group) : undefined}
+              own={key === ownKey}
+              copies={group}
+              all={all}
+              theirs={theirs}
+              start={{ machines, tasks, settings, onStart: onStartTask }}
+              sessionKeys={sessionKeys}
+              {...fold}
+              {...props}
+            />
+          ))}
+      </nav>
+    </Waiting>
   )
 }

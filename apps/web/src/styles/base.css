@@ -45,3 +45,23 @@ button {
   font: inherit;
   cursor: pointer;
 }
+
+@media (max-width: 640px) {
+  body :is(button, summary, select, [role="option"], input:not([type="checkbox"], [type="radio"])) {
+    min-height: var(--touch);
+  }
+
+  body button {
+    min-width: var(--touch);
+    justify-content: center;
+  }
+
+  body :is(#root, dialog) :is(input, textarea, select) {
+    min-width: 0;
+    font-size: var(--input-size);
+  }
+
+  label:has(input[type="checkbox"]) {
+    min-height: var(--touch);
+  }
+}

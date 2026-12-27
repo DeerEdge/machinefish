@@ -1,6 +1,8 @@
 import { type ClientMessage, type ClientRequest, frame, unframe } from '@machinefish/protocol'
 import { createContext } from 'react'
 
+export const onPhone = !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)
+
 type Listener = (msg: ClientMessage) => void
 type ByteListener = (stream: number, data: Uint8Array) => void
 

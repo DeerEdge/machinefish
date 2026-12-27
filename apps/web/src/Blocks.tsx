@@ -1,5 +1,5 @@
-import type { MachineState, Settings, TaskState } from '@machinefish/protocol'
-import { Cloud, Globe, Maximize2, Minimize2, Monitor, SquareTerminal, X } from 'lucide-react'
+import type { Handshake, MachineState, Settings, TaskState } from '@machinefish/protocol'
+import { ArrowLeft, Cloud, Globe, Maximize2, Minimize2, Monitor, SquareTerminal, X } from 'lucide-react'
 import { type CSSProperties, Fragment, useId, useRef, useState } from 'react'
 import { AgentLogo } from './AgentLogo'
 import { titleOf } from './activity'
@@ -24,6 +24,8 @@ const BLOCK_TYPE = 'application/x-machinefish-block'
 
 type Layout = ReturnType<typeof useLayout>
 type Props = {
+  back?: () => void
+  requests: Handshake[]
   layout: Layout
   tasks: TaskState[]
   machines: MachineState[]
@@ -79,6 +81,8 @@ function Resizer({ a, b, vertical, resize }: { a: Sized; b: Sized; vertical: boo
 
 function BlockView({
   block,
+  back,
+  requests,
   layout,
   tasks,
   machines,
@@ -113,7 +117,7 @@ function BlockView({
               ? `${task.machineId} is shared with ${from.name}, not this computer`
               : undefined
   const worker = session?.workers.find(w => w.id === block.worker)
-  const isMax = layout.maximized === block.id
+  const isMax = !back && layout.maximized === block.id
   const header = useRef<HTMLElement>(null)
   const title = useId()
   const pages = block.tabs ?? [block.url ?? '']
@@ -158,7 +162,12 @@ function BlockView({
         setDrag(undefined)
       }}
     >
-      <header ref={header} className={s.header} draggable>
+      <header ref={header} className={s.header} draggable={!back}>
+        {back && (
+          <button type="button" aria-label="Back" onClick={back}>
+            <ArrowLeft />
+          </button>
+        )}
         {block.kind === 'machine' ? (
           <Monitor />
         ) : block.kind === 'browser' ? (
@@ -193,25 +202,44 @@ function BlockView({
             read only
           </span>
         )}
-        <button
-          type="button"
-          aria-label={isMax ? 'Restore' : 'Maximize'}
-          title={isMax ? 'Restore the sidebar and other blocks' : 'Fill the window with this block'}
-          onClick={() => layout.toggleMaximized(block.id)}
-        >
-          {isMax ? <Minimize2 /> : <Maximize2 />}
-        </button>
-        <button
-          type="button"
-          aria-label="Close"
-          title="Close"
-          onClick={() => {
-            if (block.kind === 'terminal') hub.send({ t: 'term.kill', machineId: block.target, key: block.id })
-            layout.close(block.id)
-          }}
-        >
-          <X />
-        </button>
+        {back && task && (
+          <>
+            <span>{requests.some(r => r.taskId === task.id) ? 'Needs you' : task.status}</span>
+            {!why && task.status === 'running' && (
+              <button
+                type="button"
+                className={s.stop}
+                onClick={() => (from?.hub ?? hub).send({ t: 'task.stop', id: task.id })}
+              >
+                Stop
+              </button>
+            )}
+          </>
+        )}
+        {!back && (
+          <button
+            type="button"
+            aria-label={isMax ? 'Restore' : 'Maximize'}
+            title={isMax ? 'Restore the sidebar and other blocks' : 'Fill the window with this block'}
+            onClick={() => layout.toggleMaximized(block.id)}
+          >
+            {isMax ? <Minimize2 /> : <Maximize2 />}
+          </button>
+        )}
+        {(!back || !task) && (
+          <button
+            type="button"
+            aria-label="Close"
+            title="Close"
+            onClick={() => {
+              if (block.kind === 'terminal') hub.send({ t: 'term.kill', machineId: block.target, key: block.id })
+              layout.close(block.id)
+              back?.()
+            }}
+          >
+            <X />
+          </button>
+        )}
       </header>
       <div className={s.body}>
         {block.kind === 'machine' ? (
@@ -291,6 +319,16 @@ function BlockView({
 export function Blocks(props: Props) {
   const { columns, maximized, resize } = props.layout
   const [drag, setDrag] = useState<Drag>()
+  if (props.back) {
+    const block = columns.flatMap(c => c.blocks).find(b => b.id === props.layout.focused)
+    return block ? (
+      <BlockView key={block.id} block={block} {...props} setDrag={setDrag} />
+    ) : (
+      <button type="button" onClick={props.back}>
+        Back
+      </button>
+    )
+  }
   return (
     // Hidden, not unmounted, while another block is maximized, so terminals keep their shells.
     <div className={cx(s.grid, !!maximized && s.maximized)}>

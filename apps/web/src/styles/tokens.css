@@ -102,3 +102,15 @@
   --pixel: rgb(150 170 255 / 0.22);
   color-scheme: dark;
 }
+
+@media (max-width: 640px) {
+  :root {
+    --touch: 44px;
+    --input-size: 16px;
+    --composer-limit: min(20dvh, 100px);
+    --screen: min(100dvh, var(--visible-height, 100dvh));
+    --safe: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    --card-width: min(100%, 340px);
+    --menu-height: 70dvh;
+  }
+}

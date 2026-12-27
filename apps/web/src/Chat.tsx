@@ -58,11 +58,12 @@ import {
   Thumb,
 } from './ChatImage'
 import { useDictation } from './dictation'
-import { Hub, hub } from './hub'
+import { Hub, hub, onPhone } from './hub'
 import { ModelOptions } from './ModelOptions'
 import { MAC } from './Search'
 import { STARTS, Subagent, Workspace } from './Subagent'
 import { GoalList, progress } from './Tasks'
+import { touchKeyboard, useCompact } from './useCompact'
 
 type Result = { text: string; error: boolean; content: Content['content'] }
 type Tool = { block: Content; result?: Result; steps: Row[] }
@@ -521,7 +522,7 @@ function Prompt({ task, text }: { task: TaskState; text: string }) {
         onChange={e => setDraft(e.target.value)}
         onKeyDown={e => {
           if (e.key === 'Escape') setDraft(undefined)
-          if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return
+          if (e.key !== 'Enter' || touchKeyboard() || e.shiftKey || e.nativeEvent.isComposing) return
           e.preventDefault()
           e.currentTarget.form?.requestSubmit()
         }}
@@ -545,7 +546,7 @@ function CloudCard({ cli }: { cli: Cli }) {
     <section className={s.cloud} aria-label={CLOUDS[cli]}>
       <AgentLogo agent={cli} />
       <span>{CLOUDS[cli]} isn&apos;t set up</span>
-      {own && (
+      {own && !onPhone && (
         <button type="button" onClick={() => (location.hash = `cloud-${cli}`)}>
           Set up cloud
         </button>
@@ -728,7 +729,8 @@ function Composer({ task, focus, onSend }: ComposerProps) {
   const [note, setNote] = useState('')
   const field = useRef<HTMLTextAreaElement>(null)
   // Only as it opens, like a terminal: refocusing on every click into the block would cut short selecting text.
-  const focusOnOpen = useRef(focus)
+  const compact = useCompact()
+  const focusOnOpen = useRef(focus && !compact)
   useEffect(() => {
     if (focusOnOpen.current) field.current?.focus()
   }, [])
@@ -990,11 +992,13 @@ function Composer({ task, focus, onSend }: ComposerProps) {
         placeholder={
           mic.listening
             ? 'Listening…'
-            : steers
-              ? `Working… Enter queues for when it finishes, ${MAC ? '⌥' : 'Alt+'}Enter sends now`
-              : running
-                ? 'Working… Enter queues the next message'
-                : `Ask for changes${onSend ? '' : ', @ to mention, / for commands'}`
+            : running && touchKeyboard()
+              ? 'Working… Queue a message'
+              : steers
+                ? `Working… Enter queues for when it finishes, ${MAC ? '⌥' : 'Alt+'}Enter sends now`
+                : running
+                  ? 'Working… Enter queues the next message'
+                  : `Ask for changes${compact || onSend ? '' : ', @ to mention, / for commands'}`
         }
         onChange={e => {
           setText(e.target.value)
@@ -1009,6 +1013,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
           attach(e.clipboardData.files)
         }}
         onKeyDown={e => {
+          if (e.key === 'Enter' && touchKeyboard()) return
           const move = { ArrowDown: 1, ArrowUp: offers.length - 1 }[e.key]
           const picks = !e.shiftKey && !e.nativeEvent.isComposing
           if (offers.length && picks && (move || ['Enter', 'Tab', 'Escape'].includes(e.key))) {
@@ -1053,23 +1058,30 @@ function Composer({ task, focus, onSend }: ComposerProps) {
         {running && !onSend && text.trim() && (
           <button
             type="button"
-            className={s.mic}
+            className={compact ? s.queueButton : s.mic}
             aria-label="Queue"
             title="Queue for when it finishes (Enter)"
             onClick={() => send(text)}
           >
-            <ListPlus />
+            {compact ? 'Queue' : <ListPlus />}
           </button>
         )}
-        <button
-          type="submit"
-          className={s.send}
-          aria-label={running ? 'Stop' : 'Send'}
-          title={running ? `Stop the agent${queue.length ? '; the queued messages go next' : ''}` : 'Send (Enter)'}
-          disabled={!running && !text.trim() && !images.length}
-        >
-          {running ? <Square /> : <ArrowUp />}
-        </button>
+        {compact && steers && text.trim() && (
+          <button type="button" onClick={() => send(text, true)}>
+            Steer
+          </button>
+        )}
+        {(!compact || !running) && (
+          <button
+            type="submit"
+            className={s.send}
+            aria-label={running ? 'Stop' : 'Send'}
+            title={running ? `Stop the agent${queue.length ? '; the queued messages go next' : ''}` : 'Send (Enter)'}
+            disabled={!running && !text.trim() && !images.length}
+          >
+            {running ? <Square /> : <ArrowUp />}
+          </button>
+        )}
       </div>
     </form>
   )

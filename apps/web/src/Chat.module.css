@@ -790,3 +790,62 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+@media (max-width: 640px) {
+  .messages {
+    padding: 0 var(--space-4) var(--space-3);
+    font-size: var(--text-lg);
+    overflow-wrap: anywhere;
+  }
+  .messages > * {
+    min-width: 0;
+    flex-shrink: 0;
+  }
+  .text {
+    overflow-wrap: anywhere;
+  }
+  .detail pre {
+    white-space: pre;
+  }
+  .actions,
+  .image svg {
+    opacity: 1;
+  }
+  .composer {
+    padding: var(--space-2) var(--space-3);
+    margin: 0 var(--space-2) var(--space-2);
+    gap: var(--space-1);
+  }
+  .bar {
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
+  .bar > span:has(> button) {
+    min-width: var(--touch);
+    flex: 1;
+  }
+  .bar > span > button {
+    max-width: 100%;
+    overflow: hidden;
+    justify-content: flex-start;
+  }
+  .bar:has([aria-label="Queue"]) > span:has(> button) {
+    flex-basis: 40%;
+  }
+  .bar > [aria-label="Queue"] {
+    margin-left: auto;
+  }
+  .hint:empty {
+    display: none;
+  }
+  .hint:not(:empty) {
+    order: -1;
+    flex-basis: 100%;
+  }
+  .queue,
+  .images,
+  .composer textarea {
+    max-height: var(--composer-limit);
+    overflow: auto;
+  }
+}

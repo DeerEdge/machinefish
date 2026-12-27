@@ -121,3 +121,12 @@
     display: none;
   }
 }
+
+@media (max-width: 640px) {
+  .timeline {
+    position: absolute;
+    inset: 0;
+    padding: var(--safe);
+    background: var(--surface);
+  }
+}
