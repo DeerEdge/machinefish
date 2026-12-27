@@ -286,3 +286,53 @@ a.row:hover,
   background: var(--hover);
   color: var(--text);
 }
+
+.status,
+.waiting {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .nav:not([hidden]) {
+    display: block;
+    padding-top: 0;
+  }
+  .row {
+    justify-content: flex-start;
+    min-width: 0;
+    overflow: hidden;
+    font-size: var(--text-lg);
+  }
+  .item {
+    display: flex;
+    align-items: center;
+  }
+  .actions {
+    position: static;
+    translate: none;
+  }
+  .actions,
+  .more {
+    opacity: 1;
+  }
+  .close {
+    background: none;
+  }
+  .session {
+    padding-left: var(--space-3);
+  }
+  .status,
+  .waiting {
+    display: block;
+    color: var(--muted);
+    font-size: var(--text-xs);
+  }
+  .waiting {
+    color: var(--warning);
+    font-weight: 600;
+  }
+  .session .meta,
+  .link .meta {
+    display: none;
+  }
+}

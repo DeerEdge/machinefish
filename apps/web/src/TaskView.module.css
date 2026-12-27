@@ -47,3 +47,14 @@
   font: var(--text-xs) var(--font-mono);
   white-space: nowrap;
 }
+
+@media (max-width: 640px) {
+  .header {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-block: 0;
+  }
+  .meta {
+    flex: 1;
+  }
+}

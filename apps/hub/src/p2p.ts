@@ -2,6 +2,7 @@
 import { type ChildProcess, fork } from 'node:child_process'
 import { createHash, randomBytes, randomUUID, scrypt } from 'node:crypto'
 import { createSocket, type Socket as Udp } from 'node:dgram'
+import { on, once } from 'node:events'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { chmod, readFile, rename, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, Server } from 'node:http'
@@ -14,6 +15,7 @@ import { promisify } from 'node:util'
 import {
   type CarryOn,
   type ClientMessage,
+  type ClientRequest,
   images,
   type MachineInfo,
   type Pairing,
@@ -26,7 +28,7 @@ import {
   type TaskEvent,
 } from '@machinefish/protocol'
 import DHT, { type Socket } from 'hyperdht'
-import { WebSocket } from 'ws'
+import { type RawData, WebSocket } from 'ws'
 
 // Computers join a hub with an access code, then reach it over HyperDHT, Holepunch's public DHT: it finds the hub by
 // its public key and holepunches a direct, end-to-end encrypted (Noise) connection, on one network or across NATs. The
@@ -738,7 +740,7 @@ function follow(hub: Kept, msg: SharedMessage) {
  * on, and may carry on where that hub would let their view: each computer sharing with the other, and the chat one
  * this computer started, or that hub trusting this computer. Their agent runs what they send and tells that hub once
  * it's back. Whether it does. */
-function standIn(ws: WebSocket, key: string) {
+function standIn(ws: WebSocket, key: string, may: MaySend) {
   const hub = kept.get(key)
   if (!hub?.away || !hub.machine || !hub.chats.size || ws.readyState !== WebSocket.OPEN) return false
   const send = (msg: ClientMessage) => ws.send(JSON.stringify(msg))
@@ -750,7 +752,8 @@ function standIn(ws: WebSocket, key: string) {
     summary({ ...c.task, events: c.events, count: c.from + c.events.length }),
   )
   send({ t: 'snapshot', machines: [machine], tasks, requests: [], settings: {} })
-  ws.on('message', data => {
+  ws.on('message', (data, binary) => {
+    if (!may(data, binary)) return
     const msg = parse(data as Buffer)
     const chat = hub.chats.get(String(msg.id))
     if (!chat) return
@@ -773,24 +776,50 @@ function standIn(ws: WebSocket, key: string) {
   return true
 }
 
-/** Relays this computer's view of a joined hub; that hub decides what the view may do. */
-export async function view(ws: WebSocket, key: string) {
+type MaySend = (data: RawData, binary: boolean) => boolean
+/** Relays this computer's view of a joined hub; that hub decides what the view may do, of what `may` lets it send. */
+export async function view(ws: WebSocket, key: string, may: MaySend) {
   if (!can(networks.get(key)?.permission, 'read'))
     return ws.close(4003, "This computer isn't allowed to view that network.")
-  if (standIn(ws, key)) return
+  if (standIn(ws, key, may)) return
   const port = await tunnel(key)
   if (ws.readyState !== WebSocket.OPEN) return
   const hub = new WebSocket(`ws://127.0.0.1:${port}/client`)
   hub.on('message', (data, binary) => ws.send(data, { binary }))
-  ws.on('message', (data, binary) => hub.readyState === WebSocket.OPEN && hub.send(data, { binary }))
+  ws.on(
+    'message',
+    (data, binary) => hub.readyState === WebSocket.OPEN && may(data, binary) && hub.send(data, { binary }),
+  )
   const name = networks.get(key)?.name
   hub.on('error', e => console.error(`p2p: view of ${name}: ${e.message}`)) // it closes either way
   hub.on('close', (code, reason) => {
     if (ws.readyState === WebSocket.OPEN) console.error(`p2p: view of ${name} closed: ${code} ${reason}`.trim())
-    if (!standIn(ws, key)) ws.close()
+    if (!standIn(ws, key, may)) ws.close()
   })
   ws.on('close', () => hub.close())
 }
+/** Joined hub `key`'s orchestrators, once it has sent `message` to one, if any; rejects if it can't. */
+export async function visit(key: string, message?: { id: string; prompt: string }) {
+  const hub = new WebSocket(`ws://127.0.0.1:${await tunnel(key)}/client`, { handshakeTimeout: 10_000 })
+  hub.on('error', () => {}) // one after the last wait below mustn't stop this hub
+  try {
+    const signal = AbortSignal.timeout(15_000)
+    await once(hub, 'open', { signal })
+    hub.send(JSON.stringify({ t: 'orchestrators', message } satisfies ClientRequest))
+    for await (const [data] of on(hub, 'message', { signal })) {
+      const answer = parse(data) as Partial<ClientMessage>
+      if (answer.t !== 'orchestrators') continue
+      if (answer.error) throw new Error(answer.error)
+      return answer.list ?? []
+    }
+    return []
+  } finally {
+    hub.close()
+  }
+}
+/** The joined hubs whose computer and this one fully trust each other. */
+export const allies = () =>
+  [...networks].flatMap(([key, n]) => (n.permission === 'trust' && trusted(key) ? [{ key, name: n.name }] : []))
 function report(key: string, error?: string) {
   if (errors.get(key) === error) return
   if (error) errors.set(key, error)

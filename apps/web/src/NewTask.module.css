@@ -77,3 +77,23 @@
   align-items: center;
   gap: var(--space-2);
 }
+
+@media (max-width: 640px) {
+  dialog.newTask {
+    width: 100%;
+    max-width: none;
+    height: var(--screen);
+    padding: var(--safe);
+    border-radius: 0;
+  }
+  .newTask form {
+    padding: var(--space-4);
+  }
+  .compare,
+  .pick {
+    flex-wrap: wrap;
+  }
+  .pick input {
+    flex-basis: 100%;
+  }
+}

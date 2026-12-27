@@ -55,6 +55,9 @@
   --search-width: 600px;
   --search-height: 400px; /* its results, before they scroll */
   --search-top: 12vh;
+  --qr-size: 220px;
+  --qr-dark: #000;
+  --qr-light: #fff;
   --rule: 2px;
   /* The least a resized column or block keeps, so none can be dragged away to nothing. */
   --column-min: 200px;
@@ -101,4 +104,16 @@
   --success: #4fcf7e;
   --pixel: rgb(150 170 255 / 0.22);
   color-scheme: dark;
+}
+
+@media (max-width: 640px) {
+  :root {
+    --touch: 44px;
+    --input-size: 16px;
+    --composer-limit: min(20dvh, 100px);
+    --screen: min(100dvh, var(--visible-height, 100dvh));
+    --safe: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    --card-width: min(100%, 340px);
+    --menu-height: 70dvh;
+  }
 }

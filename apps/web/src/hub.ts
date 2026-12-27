@@ -1,6 +1,8 @@
 import { type ClientMessage, type ClientRequest, frame, unframe } from '@machinefish/protocol'
 import { createContext } from 'react'
 
+export const onPhone = !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)
+
 type Listener = (msg: ClientMessage) => void
 type ByteListener = (stream: number, data: Uint8Array) => void
 
@@ -46,6 +48,12 @@ export function connect(view?: string) {
       }
     }
     socket.onclose = e => {
+      // Unpaired on the computer, a phone shows how to pair again rather than trying on.
+      if (onPhone)
+        fetch('/phone/me').then(
+          res => res.status === 401 && location.reload(),
+          () => {},
+        )
       // This computer may not view that hub (any more): what it showed goes, with why, rather than going stale. It
       // keeps trying, less often, so the view comes back once it's allowed again.
       if (view && e.code === 4003 && !refused)

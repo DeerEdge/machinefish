@@ -12,7 +12,7 @@ import {
 } from '@machinefish/protocol'
 import { Monitor } from 'lucide-react'
 import { AgentLogo } from './AgentLogo'
-import { hub } from './hub'
+import { hub, onPhone } from './hub'
 import { AccountsList, duration, type Run } from './Machines'
 import m from './Machines.module.css'
 import { Menu } from './Menu'
@@ -194,23 +194,29 @@ export function Usage({ machines, settings, spent, onRun }: Props & { onRun: Run
   if (!machines.length) return <p className={m.empty}>No machines connected.</p>
   return (
     <div className={m.grid}>
-      <div className={s.default}>
-        Default model for new chats
-        <Menu
-          label="Default model"
-          value={settings.model ?? ''}
-          options={modelOptions()}
-          onChange={model => hub.send({ t: 'settings', settings: { ...settings, model: model || undefined } })}
-        />
-        <span className={m.meta}>New tasks start on it; on a machine that can&apos;t run it, the form says why.</span>
-      </div>
-      <Budgets machines={machines} settings={settings} spent={spent} />
+      {!onPhone && (
+        <>
+          <div className={s.default}>
+            Default model for new chats
+            <Menu
+              label="Default model"
+              value={settings.model ?? ''}
+              options={modelOptions()}
+              onChange={model => hub.send({ t: 'settings', settings: { ...settings, model: model || undefined } })}
+            />
+            <span className={m.meta}>
+              New tasks start on it; on a machine that can&apos;t run it, the form says why.
+            </span>
+          </div>
+          <Budgets machines={machines} settings={settings} spent={spent} />
+        </>
+      )}
       {machines.map(({ id, online, usage, accounts }) => (
         <section key={id} className={cx(m.card, !online && m.offline)}>
           <h3 className={m.name}>
             <Monitor /> {id}
           </h3>
-          <AccountsList m={{ id, online, accounts }} onRun={onRun} />
+          {!onPhone && <AccountsList m={{ id, online, accounts }} onRun={onRun} />}
           {usage ? (
             (Object.keys(tools) as (keyof typeof tools)[]).map(tool => (
               <div key={tool}>

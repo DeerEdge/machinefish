@@ -5,6 +5,7 @@ import { count, modelOf } from './activity'
 import { Chat } from './Chat'
 import { Hub } from './hub'
 import s from './TaskView.module.css'
+import { useCompact } from './useCompact'
 
 /** Where a task's work is: how far its branch is ahead of what its repository has checked out. */
 export function whereIs(b: Branch) {
@@ -78,6 +79,7 @@ export function TaskView({
     ask()
     return hub.on(msg => msg.t === 'snapshot' && ask())
   }, [hub, task.id, task.from])
+  const compact = useCompact()
   const older = () => {
     if (!task.more || asked.current === task.from) return
     asked.current = task.from
@@ -93,7 +95,7 @@ export function TaskView({
             branch && whereIs(branch),
             modelOf(task),
             access !== 'sandboxed' && CHAT_ACCESS[access][0],
-            task.status,
+            !compact && task.status,
           ]
             .filter(Boolean)
             .join(' · ')}

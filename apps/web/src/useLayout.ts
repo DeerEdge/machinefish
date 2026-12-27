@@ -40,6 +40,8 @@ export const attach = (command?: TerminalCommand): TerminalCommand | undefined =
     : undefined
 const withoutCommands = (key: string, value: unknown) => (key === 'command' ? attach(value as TerminalCommand) : value)
 type View = { columns: Column[]; focused: string; maximized: string }
+// Plain HTTP on a LAN has getRandomValues but no randomUUID.
+const blockId = () => crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-')
 const EMPTY: View = { columns: [], focused: '', maximized: '' }
 /** `links`: chats shown in another's view (models compared side by side), by the chat whose view it is. */
 type Views = { current: string; views: Record<string, View>; links?: Record<string, string> }
@@ -104,7 +106,7 @@ export function useLayout(
           )
         if (existing) return { ...view, focused: existing.id, maximized: '' }
         const block = {
-          id: id ?? crypto.randomUUID(),
+          id: id ?? blockId(),
           kind,
           target,
           network,
@@ -122,7 +124,7 @@ export function useLayout(
           maximized: '',
           columns:
             cs.length < MAX_COLUMNS
-              ? [...cs, { id: crypto.randomUUID(), blocks: [block] }]
+              ? [...cs, { id: blockId(), blocks: [block] }]
               : cs.map(c => (c === shortest ? { ...c, blocks: [...c.blocks, block] } : c)),
         }
       },
@@ -170,7 +172,7 @@ export function useLayout(
       const column = columns[at]
       if (side === 'left' || side === 'right') {
         const size = (column.size ?? 1) / 2
-        const added = { id: crypto.randomUUID(), blocks: [{ ...block, size: undefined }], size }
+        const added = { id: blockId(), blocks: [{ ...block, size: undefined }], size }
         columns.splice(at, 1, ...(side === 'left' ? [added, { ...column, size }] : [{ ...column, size }, added]))
       } else {
         const blocks = column.blocks.flatMap(b => {

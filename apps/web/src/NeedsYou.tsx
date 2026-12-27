@@ -2,7 +2,7 @@ import type { Answer, Handshake, Pairing, Task } from '@machinefish/protocol'
 import { ArrowRight, Bell } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import s from './Dialog.module.css'
-import { hub } from './hub'
+import { hub, onPhone } from './hub'
 
 /** Handshakes waiting on the user: an orchestrator asking to act on another machine, or a computer asking to pair. */
 export function NeedsYou(props: { requests: Handshake[]; pairing: Pairing[]; tasks: Task[] }) {
@@ -21,7 +21,7 @@ export function NeedsYou(props: { requests: Handshake[]; pairing: Pairing[]; tas
       {/* Only while something waits: the list opens by itself, and this brings it back once closed. */}
       {waiting > 0 && (
         <button type="button" className={s.alert} onClick={() => dialog.current?.showModal()}>
-          <Bell /> {waiting} need you
+          <Bell /> {waiting} {waiting === 1 ? 'needs' : 'need'} you
         </button>
       )}
       <dialog ref={dialog} className={s.dialog} closedby="any">
@@ -60,12 +60,14 @@ export function NeedsYou(props: { requests: Handshake[]; pairing: Pairing[]; tas
                 <button type="button" onClick={() => answer(r.id, 'deny')}>
                   Deny
                 </button>
-                <button type="button" onClick={() => answer(r.id, 'once')}>
+                <button type="button" className={onPhone ? s.primary : undefined} onClick={() => answer(r.id, 'once')}>
                   Allow once
                 </button>
-                <button type="button" className={s.primary} onClick={() => answer(r.id, 'always')}>
-                  Always allow {r.repo ? `${r.repo} on ${r.to}` : `${r.from} → ${r.to}`}
-                </button>
+                {!onPhone && (
+                  <button type="button" className={s.primary} onClick={() => answer(r.id, 'always')}>
+                    Always allow {r.repo ? `${r.repo} on ${r.to}` : `${r.from} → ${r.to}`}
+                  </button>
+                )}
               </footer>
             </section>
           ))}

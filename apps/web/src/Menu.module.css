@@ -98,3 +98,19 @@
   font-size: var(--text-xs);
   white-space: normal;
 }
+
+@media (max-width: 640px) {
+  .menu {
+    position-area: none;
+    position-anchor: auto;
+    inset: 0;
+    margin: auto;
+    max-width: calc(100% - var(--space-5));
+  }
+  .menu fieldset {
+    min-width: 0;
+  }
+  .menu button {
+    white-space: normal;
+  }
+}

@@ -35,7 +35,7 @@ const STATUS = {
   needs: 'Needs you',
 }
 const app = window.machinefish
-const copy = (text: string) => (app ? app.copy(text) : navigator.clipboard.writeText(text))
+export const copy = (text: string) => (app ? app.copy(text) : navigator.clipboard.writeText(text))
 const open = (url: string) => (app ? app.openIn(url) : window.open(url, '_blank', 'noopener'))
 
 type Told = Cloud & { error?: string }

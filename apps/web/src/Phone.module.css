@@ -1,0 +1,46 @@
+.code {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-5);
+}
+
+.code > div {
+  flex: 1 1 var(--qr-size);
+  min-width: 0;
+}
+
+/* The same in both themes, as many scanners only read dark on light. */
+.qr {
+  width: var(--qr-size);
+  height: var(--qr-size);
+  border-radius: var(--radius-md);
+  background: var(--qr-light);
+  fill: var(--qr-dark);
+  shape-rendering: crispEdges;
+}
+
+.link {
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
+}
+
+.phones {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.phones small {
+  display: block;
+  color: var(--muted);
+}
+
+/* Positioned, so the page's pixel field stays behind it. */
+.page {
+  position: relative;
+  display: grid;
+  min-height: 100dvh;
+}

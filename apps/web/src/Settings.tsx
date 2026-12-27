@@ -15,7 +15,8 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { CleanUp } from './CleanUp'
 import { CloudSetup } from './CloudSetup'
 import d from './Dialog.module.css'
-import { hub } from './hub'
+import { hub, onPhone } from './hub'
+import { Phone } from './Phone'
 import s from './Settings.module.css'
 import { checkUpdate, installUpdate, restartLater, running, useUpdate } from './UpdateNotice'
 
@@ -181,7 +182,7 @@ function Version() {
 }
 
 /** Every setting, saved together: chats, how many agents run at once, how long chats are kept, and each machine's
- * folder and chat access. Then the cloud's setup and cleaning up worktrees, which act at once. */
+ * folder and chat access. Then the cloud's setup, cleaning up worktrees and phone access, which act at once. */
 export function Settings({
   settings,
   machines,
@@ -301,6 +302,7 @@ export function Settings({
       </form>
       <CloudSetup machines={machines} added={settings.added} />
       <CleanUp machines={machines} tasks={tasks} />
+      {!onPhone && <Phone />}
     </div>
   )
 }
