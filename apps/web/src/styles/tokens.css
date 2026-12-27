@@ -55,6 +55,9 @@
   --search-width: 600px;
   --search-height: 400px; /* its results, before they scroll */
   --search-top: 12vh;
+  --qr-size: 220px;
+  --qr-dark: #000;
+  --qr-light: #fff;
   --rule: 2px;
   /* The least a resized column or block keeps, so none can be dragged away to nothing. */
   --column-min: 200px;

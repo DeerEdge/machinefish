@@ -15,6 +15,7 @@ import {
   type Limit,
   type MachineState,
   type Model,
+  type Orchestrator,
   PROVIDERS,
   type Provider,
   type Repo,
@@ -67,7 +68,7 @@ export type Hub = {
   /** Whether a chat is the user's own: no paired computer they don't fully trust runs, started or prompted it. */
   own: (task: Task) => boolean
   /** The orchestrators `message` reaches. */
-  orchestrators: () => Promise<Orchestrator[]>
+  orchestrators: () => Promise<(Orchestrator & { key?: string; computer?: string })[]>
   /** Sends one of them a message from `caller`'s chat; resolves to what to tell the caller. */
   message: (caller: TaskState, id: string, text: string) => Promise<string>
   /** Runs a shell command in a folder on a machine; resolves to its exit code and last output. */
@@ -85,8 +86,6 @@ export type Hub = {
    * to tell its agent. */
   wake: (task: TaskState, seconds: number | undefined, reason: string) => string
 }
-/** An orchestrator's chat; with `key`, one of the paired computer with that key, by the name `computer`. */
-export type Orchestrator = { task: TaskState; key?: string; computer?: string }
 type Args = Record<string, unknown>
 /** `id`: the one its branch already has, when a bundle from another machine made it. */
 export type StartFields = Omit<Task, 'id' | 'status' | 'role'> & {
@@ -726,20 +725,8 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
       if (!text || text.length > 20_000) throw new Error('Send a text of 1 to 20,000 characters.')
       return hub.message(caller, String(args.id), text)
     }
-    const others = (await hub.orchestrators()).filter(o => o.task.id !== root(hub, caller.id))
-    // The latest, running ones first.
-    return others
-      .toReversed()
-      .toSorted((a, b) => Number(b.task.status === 'running') - Number(a.task.status === 'running'))
-      .slice(0, 30)
-      .map(({ task: t, computer }) => ({
-        id: t.id,
-        computer,
-        machine: t.machineId,
-        repo: t.repo,
-        task: (t.title ?? t.prompt).split('\n')[0].slice(0, 120),
-        status: t.status,
-      }))
+    const others = (await hub.orchestrators()).filter(o => o.id !== root(hub, caller.id))
+    return others.map(({ key, ...o }) => o)
   }
   if (name === 'move_to_repo') return hub.move(caller, String(args.repo ?? ''))
   if (name === 'wake')

@@ -48,6 +48,12 @@ export function connect(view?: string) {
       }
     }
     socket.onclose = e => {
+      // Unpaired on the computer, a phone shows how to pair again rather than trying on.
+      if (onPhone)
+        fetch('/phone/me').then(
+          res => res.status === 401 && location.reload(),
+          () => {},
+        )
       // This computer may not view that hub (any more): what it showed goes, with why, rather than going stale. It
       // keeps trying, less often, so the view comes back once it's allowed again.
       if (view && e.code === 4003 && !refused)

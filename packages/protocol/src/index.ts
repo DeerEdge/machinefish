@@ -765,6 +765,21 @@ export const images = (list: unknown): Image[] =>
         .map(({ name, data }) => ({ name: name.slice(0, 100), data }))
     : []
 
+/** The user's phones' access to this hub over their Tailscale network, as Settings shows it. `tailscale`: why it can't
+ * be used; `error`: what went wrong, `enable`: where to allow what it needs; `code`: what pairs one phone, until it
+ * `expires`; `seen`: when a phone last connected. Times are in ms since the epoch. */
+export type PhoneAccess = {
+  on: boolean
+  tailscale?: 'missing' | 'stopped'
+  error?: string
+  enable?: string
+  code?: { link: string; expires: number }
+  phones: { id: string; name: string; added: number; seen?: number }[]
+}
+
+/** One of the user's orchestrators, as another's tools list it: its `machine` and its `task` in a line. */
+export type Orchestrator = Pick<Task, 'id' | 'repo' | 'status'> & { machine: string; task: string }
+
 export type ClientRequest =
   /** `cwd` may be a task's worktree or, for a cloud command, its GitHub repository. */
   | ({ t: 'term.open'; ref: string; machineId: string; key: string; cwd?: string; command?: TerminalCommand } & Size)
@@ -832,6 +847,13 @@ export type ClientRequest =
   /** Answered with `cloud.step` to this browser only, as it goes and once it ends. */
   | { t: 'cloud.step'; machineId: string; step: CloudStep; repo?: string }
   | { t: 'join' }
+  /** Answered with `phone`, as are the rest: turning phone access on or off, a new pairing code, unpairing one. */
+  | { t: 'phone' }
+  | { t: 'phone.turn'; on: boolean }
+  | { t: 'phone.code' }
+  | { t: 'phone.remove'; id: string }
+  /** From a fully trusted computer's hub, for its orchestrators: this hub's, after sending one a `message`. */
+  | { t: 'orchestrators'; message?: { id: string; prompt: string } }
   /** The computers paired with this hub and the hubs it joined; answered with `peers`. */
   | { t: 'peers' }
   /** A new access code, for one computer to join within 10 minutes; answered with `code`. */
@@ -891,6 +913,10 @@ export type ClientMessage =
   /** On connecting and as it grows. */
   | { t: 'spent'; spent: Spent }
   | ({ t: 'join' } & Join)
+  /** `error`: why the message wasn't delivered. */
+  | { t: 'orchestrators'; list: Orchestrator[]; error?: string }
+  /** Only to this computer's own windows. */
+  | ({ t: 'phone' } & PhoneAccess)
   /** `error`: why the trigger wasn't saved. */
   | ({ t: 'cloud'; error?: string } & Cloud)
   | ({ t: 'cloud.check'; machineId: string; repo?: string } & GithubCheck)

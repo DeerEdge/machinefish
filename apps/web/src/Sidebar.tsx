@@ -198,7 +198,7 @@ function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, 
               }}
             />
           )}
-          {online && !from && finished(t, all) && (
+          {online && !onPhone && !from && finished(t, all) && (
             <button
               type="button"
               className={s.close}
