@@ -66,6 +66,10 @@ export type Hub = {
   fullAccess: (machineId: string) => boolean
   /** Whether a chat is the user's own: no paired computer they don't fully trust runs, started or prompted it. */
   own: (task: Task) => boolean
+  /** The orchestrators `message` reaches. */
+  orchestrators: () => Promise<Orchestrator[]>
+  /** Sends one of them a message from `caller`'s chat; resolves to what to tell the caller. */
+  message: (caller: TaskState, id: string, text: string) => Promise<string>
   /** Runs a shell command in a folder on a machine; resolves to its exit code and last output. */
   run: (machineId: string, command: string, cwd: string, timeout: number) => Promise<{ code?: number; output?: string }>
   /** Resolves once a finished agent's branch is in its caller's repository too, if it ran on another machine: to why
@@ -81,6 +85,8 @@ export type Hub = {
    * to tell its agent. */
   wake: (task: TaskState, seconds: number | undefined, reason: string) => string
 }
+/** An orchestrator's chat; with `key`, one of the paired computer with that key, by the name `computer`. */
+export type Orchestrator = { task: TaskState; key?: string; computer?: string }
 type Args = Record<string, unknown>
 /** `id`: the one its branch already has, when a bundle from another machine made it. */
 export type StartFields = Omit<Task, 'id' | 'status' | 'role'> & {
@@ -226,6 +232,14 @@ const tools = {
     'id',
     'prompt',
   ]),
+  orchestrators: tool(
+    "List the user's other orchestrators, on this hub and on paired computers that share full trust with this one, with what each works on and whether it's running: those the message tool reaches.",
+  ),
+  message: tool(
+    "Send another orchestrator a message: to say you're free to take work, hand over a finding or a branch, ask what it's doing, or agree on who does what. A running one reads it between steps, an idle one starts a run for it, so send only what's worth that. It knows you're an agent, not its user. An answer comes later as a message in your chat; at most 20 an hour. For work of your own, start a worker instead.",
+    { id: { ...str, description: 'An id the orchestrators tool lists.' }, text: str },
+    ['id', 'text'],
+  ),
   stop: tool('Stop a running worker.', { id: str }, ['id']),
   move_to_repo: tool(
     "Only in a general chat (one in ~/.machinefish/chats): when the user wants you to work on a repository, call this first. It clones the repository (a URL or GitHub's owner/repo) beside this machine's default folder, or takes one already on this machine by its path, and moves this chat there: your worktree, at the same path, becomes the repository's on your branch, and the chat shows under its folder. End your turn right after; this conversation then carries on in the repository by itself.",
@@ -703,6 +717,29 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
     if (over) throw new Error(over)
     if (!hub.send(t, String(args.prompt))) throw new Error(`Worker ${t.id} is still running or its machine is offline.`)
     return summary(t)
+  }
+  if (name === 'orchestrators' || name === 'message') {
+    // Its words would reach chats with more access than a paired computer's prompts may have.
+    if (!hub.own(caller)) throw new Error(`${name} is only for the user's own chats.`)
+    const text = String(args.text ?? '').trim()
+    if (name === 'message') {
+      if (!text || text.length > 20_000) throw new Error('Send a text of 1 to 20,000 characters.')
+      return hub.message(caller, String(args.id), text)
+    }
+    const others = (await hub.orchestrators()).filter(o => o.task.id !== root(hub, caller.id))
+    // The latest, running ones first.
+    return others
+      .toReversed()
+      .toSorted((a, b) => Number(b.task.status === 'running') - Number(a.task.status === 'running'))
+      .slice(0, 30)
+      .map(({ task: t, computer }) => ({
+        id: t.id,
+        computer,
+        machine: t.machineId,
+        repo: t.repo,
+        task: (t.title ?? t.prompt).split('\n')[0].slice(0, 120),
+        status: t.status,
+      }))
   }
   if (name === 'move_to_repo') return hub.move(caller, String(args.repo ?? ''))
   if (name === 'wake')

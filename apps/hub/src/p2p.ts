@@ -2,6 +2,7 @@
 import { type ChildProcess, fork } from 'node:child_process'
 import { createHash, randomBytes, randomUUID, scrypt } from 'node:crypto'
 import { createSocket, type Socket as Udp } from 'node:dgram'
+import { on, once } from 'node:events'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { chmod, readFile, rename, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, Server } from 'node:http'
@@ -14,6 +15,7 @@ import { promisify } from 'node:util'
 import {
   type CarryOn,
   type ClientMessage,
+  type ClientRequest,
   images,
   type MachineInfo,
   type Pairing,
@@ -791,6 +793,31 @@ export async function view(ws: WebSocket, key: string) {
   })
   ws.on('close', () => hub.close())
 }
+/** What joined hub `key` shows this computer's view as it opens; with `msg`, then sends it that, and rejects with the
+ * hub's notice if it refuses it. */
+export async function visit(key: string, msg?: ClientRequest) {
+  const hub = new WebSocket(`ws://127.0.0.1:${await tunnel(key)}/client`, { handshakeTimeout: 15_000 })
+  hub.on('error', () => {}) // one after the last wait below mustn't stop this hub
+  try {
+    const signal = AbortSignal.timeout(20_000)
+    const [first] = await once(hub, 'message', { signal })
+    if (msg) {
+      // The hub answers in order, so once it has answered the search, any notice about `msg` has come.
+      for (const m of [msg, { t: 'search', q: '' }]) hub.send(JSON.stringify(m))
+      for await (const [data] of on(hub, 'message', { signal })) {
+        const answer = parse(data)
+        if (answer.t === 'notice') throw new Error(String(answer.text))
+        if (answer.t === 'search') break
+      }
+    }
+    return JSON.parse(String(first)) as Extract<ClientMessage, { t: 'snapshot' }>
+  } finally {
+    hub.close()
+  }
+}
+/** The joined hubs whose computer and this one fully trust each other. */
+export const allies = () =>
+  [...networks].flatMap(([key, n]) => (n.permission === 'trust' && trusted(key) ? [{ key, name: n.name }] : []))
 function report(key: string, error?: string) {
   if (errors.get(key) === error) return
   if (error) errors.set(key, error)
