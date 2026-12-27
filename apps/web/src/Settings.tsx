@@ -194,6 +194,7 @@ export function Settings({
   // The form resets to the saved values when they change, but not as the sidebar folds or gets a folder.
   const saved = JSON.stringify({ ...settings, folded: undefined, added: undefined })
   const [edited, setEdited] = useState<string>()
+  const [failed, setFailed] = useState(false)
   function save(form: FormData) {
     localStorage.setItem('notify', form.get('notify') ? 'on' : 'off')
     // A browser asks once; the desktop app allows them.
@@ -211,7 +212,7 @@ export function Settings({
     }
     const limits: AgentLimits = {}
     for (const k of LIMITS) limits[k] = Number(form.get(`limit:${k}`)) || undefined
-    hub.send({
+    const sent = hub.send({
       t: 'settings',
       settings: {
         ...settings,
@@ -224,7 +225,8 @@ export function Settings({
         history: CHAT_HISTORY[Number(form.get('history'))],
       },
     })
-    setEdited(undefined)
+    setFailed(!sent)
+    if (sent) setEdited(undefined)
   }
 
   return (
@@ -232,6 +234,7 @@ export function Settings({
       <header className={s.header}>
         <h2>Settings</h2>
         <Version />
+        {failed && <span className={d.error}>Not saved: no connection to the hub</span>}
         <button type="submit" form="settings" className={d.primary} disabled={edited !== saved}>
           Save
         </button>
@@ -239,7 +242,11 @@ export function Settings({
       <form
         id="settings"
         key={saved}
-        action={save}
+        // Not an action, which would empty the form even when saving failed.
+        onSubmit={e => {
+          e.preventDefault()
+          save(new FormData(e.currentTarget))
+        }}
         className={s.grid}
         // Those without a name act at once.
         onChange={e => (e.target as Partial<HTMLInputElement>).name && setEdited(saved)}
