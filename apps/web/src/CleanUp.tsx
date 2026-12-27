@@ -5,6 +5,7 @@ import c from './CleanUp.module.css'
 import s from './Dialog.module.css'
 import { hub } from './hub'
 import { bytes } from './Machines'
+import p from './Settings.module.css'
 
 /** Finished chats' worktrees by what their node_modules and build output take, to remove those of the chosen ones. */
 export function CleanUp({ machines, tasks }: { machines: MachineState[]; tasks: TaskState[] }) {
@@ -48,7 +49,7 @@ export function CleanUp({ machines, tasks }: { machines: MachineState[]; tasks: 
     setPicked([])
   }
   return (
-    <section className={s.form}>
+    <section className={`${s.form} ${p.card}`}>
       <h3>Clean up</h3>
       <p className={s.muted}>
         Finished chats keep their worktrees. Removing node_modules and build output that git ignores frees most of their

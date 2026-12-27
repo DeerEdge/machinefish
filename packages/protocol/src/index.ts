@@ -420,7 +420,7 @@ export type Config = { plugins: string[]; marketplaces: Record<string, string>; 
  * resumes the Claude session it had; `budgets`: a monthly USD cap per provider on what API keys pay for; `added`:
  * machine id → the folders cloned or opened there, which the sidebar lists before any chat runs in them; `access`:
  * machine id → what its chats may do (sandboxed unless set); `folded`: the sidebar's folded machines (`machine`) and
- * groups (`machine:folder`, `machine:chats`). */
+ * groups (`machine:folder`, `machine:chats`); `limits`: see AGENT_LIMITS. */
 export type Settings = {
   retentionDays?: number
   claudeCleanup?: boolean
@@ -434,7 +434,19 @@ export type Settings = {
   folded?: string[]
   /** How many of its events a chat loads at a time, one of CHAT_HISTORY; 200 if unset. */
   history?: number
+  limits?: AgentLimits
 }
+
+/** The most agents that run at once, each with its name and what it means. Unset: AGENTS_DEFAULT, or for a
+ * chat's agents on machines, one orchestrator's limit or every online machine's slots if that's more. */
+export const AGENT_LIMITS = {
+  cloud: ['Cloud agents per chat', 'Claude starts about 30 an hour, whatever you set.'],
+  chat: ['Machine agents per chat', "Counts its sub-orchestrators' agents too. Auto fills every online machine."],
+  orchestrator: ['Machine agents per orchestrator', 'What one orchestrator runs by itself.'],
+} as const
+export type AgentLimits = Partial<Record<keyof typeof AGENT_LIMITS, number>>
+export const AGENTS_DEFAULT = 16
+export const AGENTS_MAX = 100
 
 // Enough to line up the next steps, few and small enough that saving and broadcasting the task stays cheap.
 const MAX_QUEUED = 20

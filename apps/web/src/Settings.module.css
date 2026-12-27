@@ -1,0 +1,143 @@
+.page {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* Stays in reach however far down the change is. */
+.header {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--raised);
+}
+
+.header h2 {
+  margin: 0 auto 0 0;
+  font-size: var(--text-xl);
+  font-weight: 500;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.wide {
+  grid-column: 1 / -1;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: var(--space-5);
+  border-radius: var(--radius-lg);
+  background: var(--raised);
+  scroll-margin-top: calc(var(--header-height) + var(--space-5));
+}
+
+.card > p {
+  margin: 0;
+}
+
+.card > h3 {
+  margin: 0;
+  font: 600 var(--text-lg) var(--font-pixel);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-5);
+  font-size: var(--text-md);
+}
+
+.row > span {
+  min-width: 0;
+}
+
+.grid small {
+  display: block;
+  margin-top: var(--space-1);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.grid :is(input, select) {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--hover);
+  color: var(--text);
+  font: inherit;
+}
+
+.grid input[type="number"] {
+  width: var(--number-input);
+}
+
+.grid input[type="range"] {
+  width: 40%;
+  padding: 0;
+}
+
+.machine {
+  display: grid;
+  grid-template-columns: 1fr 2fr 3fr;
+  align-items: start;
+  gap: var(--space-5);
+}
+
+.machine + .machine {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--hover);
+}
+
+.machine h4 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-md);
+  font-weight: 500;
+}
+
+.machine label {
+  display: grid;
+  gap: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--space-4);
+}
+
+@container (max-width: 1000px) {
+  .grid,
+  .pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 640px) {
+  .machine {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+}

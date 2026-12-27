@@ -14,6 +14,7 @@ import { AgentLogo } from './AgentLogo'
 import c from './CloudSetup.module.css'
 import s from './Dialog.module.css'
 import { Hub, hub } from './hub'
+import p from './Settings.module.css'
 import { Terminal } from './Terminal'
 import { ownMachine } from './useMachinefish'
 
@@ -510,17 +511,19 @@ export function CloudSetup({ machines, added }: { machines: MachineState[]; adde
   const check = useCallback(() => id && hub.send({ t: 'cloud.check', machineId: id }), [id])
 
   return (
-    <section ref={section} className={s.form}>
-      <h2>{id ? `Cloud on ${id}` : 'Cloud'}</h2>
+    <section ref={section} className={`${s.form} ${p.card}`}>
+      <h3>{id ? `Cloud on ${id}` : 'Cloud'}</h3>
       {machine ? (
-        (Object.keys(CLIS) as Provider[]).map(provider => (
-          <Card
-            key={`${provider} ${id}`}
-            {...{ provider, machine, repo, cloud, github, check }}
-            active={active}
-            onActive={setActive}
-          />
-        ))
+        <div className={p.pair}>
+          {(Object.keys(CLIS) as Provider[]).map(provider => (
+            <Card
+              key={`${provider} ${id}`}
+              {...{ provider, machine, repo, cloud, github, check }}
+              active={active}
+              onActive={setActive}
+            />
+          ))}
+        </div>
       ) : (
         <span className={s.muted}>No machine connected.</span>
       )}

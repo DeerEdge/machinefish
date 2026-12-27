@@ -7,6 +7,8 @@ import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { format } from 'node:util'
 import {
+  AGENT_LIMITS,
+  AGENTS_MAX,
   type AgentMessage,
   type Answer,
   type Bounced,
@@ -1460,6 +1462,7 @@ const hub: Hub = {
   },
   landed: async task => landing.get(task.id) ?? land(task),
   epoch: id => (stopping.has(id) ? -1 : (epochs.get(id) ?? 0)),
+  limits: () => settings.limits ?? {},
   budget: (p: Provider) => {
     const limit = settings.budgets?.[p]
     return limit === undefined ? undefined : { cap: limit, spent: thisMonth()[p] ?? 0 }
@@ -2242,8 +2245,9 @@ clients.on('connection', ws => {
       const agent = agentSockets.get(msg.machineId)
       if (agent) json(agent, { t: 'term.kill', key: msg.key })
     } else if (msg.t === 'settings') {
-      const { retentionDays, claudeCleanup, network, folders, resumeClaude, model, budgets, added, access, history } =
+      const { retentionDays, claudeCleanup, network, folders, resumeClaude, model, budgets, added, access } =
         msg.settings
+      const { history, limits } = msg.settings
       const days =
         typeof retentionDays === 'number' &&
         Number.isInteger(retentionDays) &&
@@ -2289,6 +2293,14 @@ clients.on('connection', ws => {
         // Changed only by `folded`.
         folded: settings.folded,
         history: typeof history === 'number' && CHAT_HISTORY.includes(history) ? history : undefined,
+        limits:
+          limits && typeof limits === 'object'
+            ? Object.fromEntries(
+                Object.entries(limits).filter(
+                  ([k, n]) => Object.hasOwn(AGENT_LIMITS, k) && Number.isInteger(n) && n >= 1 && n <= AGENTS_MAX,
+                ),
+              )
+            : undefined,
       }
       if (settings.network !== wasNetwork) {
         listen()
