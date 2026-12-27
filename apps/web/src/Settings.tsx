@@ -1,4 +1,8 @@
 import {
+  AGENT_LIMITS,
+  AGENTS_DEFAULT,
+  AGENTS_MAX,
+  type AgentLimits,
   CHAT_ACCESS,
   CHAT_HISTORY,
   type ChatAccess,
@@ -7,12 +11,15 @@ import {
   type Settings as SettingsType,
   type TaskState,
 } from '@machinefish/protocol'
-import { Fragment, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { CleanUp } from './CleanUp'
 import { CloudSetup } from './CloudSetup'
-import s from './Dialog.module.css'
+import d from './Dialog.module.css'
 import { hub } from './hub'
+import s from './Settings.module.css'
 import { checkUpdate, installUpdate, restartLater, running, useUpdate } from './UpdateNotice'
+
+const LIMITS = Object.keys(AGENT_LIMITS) as (keyof AgentLimits)[]
 
 /** Whether this browser or app shows system notifications for chats (on unless turned off): its own setting, not the
  * hub's, since each needs its own permission. */
@@ -21,21 +28,47 @@ export const notifying = () =>
   typeof Notification !== 'undefined' &&
   Notification.permission === 'granted'
 
-/** What a machine's chats may do, with what the level chosen means. */
-function AccessSelect({ machine, saved = 'sandboxed' }: { machine: string; saved?: ChatAccess }) {
-  const [level, setLevel] = useState(saved)
+/** A setting: its name and what it does, then its control. */
+function Row({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
   return (
-    <label>
-      Chat access on {machine}
-      <select name={`access:${machine}`} value={level} onChange={e => setLevel(e.target.value as ChatAccess)}>
-        {Object.entries(CHAT_ACCESS).map(([value, [name]]) => (
-          <option key={value} value={value}>
-            {name}
-          </option>
-        ))}
-      </select>
-      <span className={s.muted}>{CHAT_ACCESS[level][1]}</span>
+    // biome-ignore lint/a11y/noLabelWithoutControl: the control is its child.
+    <label className={s.row}>
+      <span>
+        {title}
+        {hint && <small>{hint}</small>}
+      </span>
+      {children}
     </label>
+  )
+}
+
+/** A machine's default folder and what its chats may do, with what the level chosen means. */
+function MachineRow({ machine: { id, peer }, settings }: { machine: MachineState; settings: SettingsType }) {
+  const [level, setLevel] = useState(settings.access?.[id] ?? 'sandboxed')
+  return (
+    <div className={s.machine}>
+      <h4>{id}</h4>
+      <label>
+        Default folder
+        <input name={`folder:${id}`} defaultValue={settings.folders?.[id]} placeholder={DEFAULT_FOLDER} />
+      </label>
+      {/* A paired computer's agent runs this hub's chats sandboxed, whatever is set here. */}
+      {peer ? (
+        <small>Paired computer: its chat access is set there.</small>
+      ) : (
+        <label>
+          Chat access
+          <select name={`access:${id}`} value={level} onChange={e => setLevel(e.target.value as ChatAccess)}>
+            {Object.entries(CHAT_ACCESS).map(([value, [name]]) => (
+              <option key={value} value={value}>
+                {name}
+              </option>
+            ))}
+          </select>
+          <small>{CHAT_ACCESS[level][1]}</small>
+        </label>
+      )}
+    </div>
   )
 }
 
@@ -44,8 +77,10 @@ function HistorySlider({ saved = 200 }: { saved?: number }) {
   const [at, setAt] = useState(Math.max(0, CHAT_HISTORY.indexOf(saved)))
   const n = CHAT_HISTORY[at]
   return (
-    <label>
-      Chat history to load at a time: {n ? `${n.toLocaleString()} events` : 'all events'}
+    <Row
+      title={`Load ${n ? `${n.toLocaleString()} events` : 'all events'} at a time`}
+      hint="When you open a chat, and each time you scroll to its top. A page stops at about 2 MB either way."
+    >
       <input
         type="range"
         name="history"
@@ -54,10 +89,7 @@ function HistorySlider({ saved = 200 }: { saved?: number }) {
         value={at}
         onChange={e => setAt(Number(e.target.value))}
       />
-      <span className={s.muted}>
-        When you open a chat, and again each time you scroll to its top; a page stops at about 2 MB either way.
-      </span>
-    </label>
+    </Row>
   )
 }
 
@@ -78,31 +110,19 @@ function KeepAwake() {
   }
   return (
     <>
-      <label className={s.check}>
+      <Row
+        title="Keep this computer awake"
+        hint="Chats and clusters keep running when it's idle or the lid is closed. Asks for your password, and drains the battery if left on."
+      >
         <input type="checkbox" checked={!!on} disabled={on === undefined} onChange={e => change(e.target.checked)} />
-        Keep this computer awake
-      </label>
-      <p className={s.muted}>
-        Stops it sleeping when idle or with the lid closed, so chats and clusters keep running. It asks for your
-        password, and drains the battery if left on.
-      </p>
-      {error && <span className={s.error}>{error}</span>}
+      </Row>
+      {error && <span className={d.error}>{error}</span>}
     </>
   )
 }
 
-/** Retention: how long finished chats are kept, here and (opted in) in Claude Code on every machine; whether restored
- * terminals resume their Claude sessions; notifications; how much of a chat loads at a time; and the folder the start
- * form begins with and what chats may do on each machine. Then cleaning up worktrees, and the cloud's setup. */
-export function Settings({
-  settings,
-  machines,
-  tasks,
-}: {
-  settings: SettingsType
-  machines: MachineState[]
-  tasks: TaskState[]
-}) {
+/** The app's version, and its update: found, downloaded or waiting for a restart. */
+function Version() {
   // Only the desktop app knows its version; a browser on the hub has none to show.
   const [version, setVersion] = useState('')
   useEffect(() => {
@@ -117,11 +137,67 @@ export function Settings({
       () => setChecking("Couldn't reach GitHub"),
     )
   }
+  if (!version) return
+  return (
+    <div className={d.choices}>
+      <span className={d.muted}>machinefish {version}</span>
+      {update?.staged ? (
+        waiting ? (
+          <span className={d.muted}>Restarts into {update.version} once nothing is running</span>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={`${d.slim} ${busy && running(busy) ? d.alert : ''}`}
+              onClick={() => window.machinefish?.restartUpdate()}
+            >
+              Restart now
+            </button>
+            <button type="button" className={`${d.slim} ${d.primary}`} onClick={restartLater}>
+              Restart when idle
+            </button>
+          </>
+        )
+      ) : typeof progress === 'number' ? (
+        <>
+          <progress className={d.meter} max={100} value={progress} aria-label="Update download" />
+          <span className={d.muted}>{progress < 100 ? `${progress}%` : 'Unpacking…'}</span>
+        </>
+      ) : update ? (
+        <button type="button" className={`${d.slim} ${d.primary}`} onClick={installUpdate}>
+          Update to {update.version}
+        </button>
+      ) : (
+        <>
+          <button type="button" className={d.slim} disabled={checking === 'Checking…'} onClick={checkUpdates}>
+            Check for updates
+          </button>
+          <span className={d.muted}>{checking}</span>
+        </>
+      )}
+      {typeof progress === 'object' && <span className={d.error}>{progress.error}</span>}
+    </div>
+  )
+}
+
+/** Every setting, saved together: chats, how many agents run at once, how long chats are kept, and each machine's
+ * folder and chat access. Then the cloud's setup and cleaning up worktrees, which act at once. */
+export function Settings({
+  settings,
+  machines,
+  tasks,
+}: {
+  settings: SettingsType
+  machines: MachineState[]
+  tasks: TaskState[]
+}) {
+  // The form resets to the saved values when they change, but not as the sidebar folds or gets a folder.
+  const saved = JSON.stringify({ ...settings, folded: undefined, added: undefined })
+  const [edited, setEdited] = useState<string>()
   function save(form: FormData) {
     localStorage.setItem('notify', form.get('notify') ? 'on' : 'off')
     // A browser asks once; the desktop app allows them.
     if (form.get('notify') && typeof Notification !== 'undefined') Notification.requestPermission()
-    const days = Number(form.get('days'))
     // Machines not connected right now keep theirs.
     const folders = { ...settings.folders }
     const access = { ...settings.access }
@@ -133,115 +209,91 @@ export function Settings({
       if (level && level !== 'sandboxed') access[m.id] = level
       else delete access[m.id]
     }
+    const limits: AgentLimits = {}
+    for (const k of LIMITS) limits[k] = Number(form.get(`limit:${k}`)) || undefined
     hub.send({
       t: 'settings',
       settings: {
         ...settings,
-        retentionDays: form.get('retain') ? days : undefined,
+        retentionDays: form.get('retain') ? Number(form.get('days')) : undefined,
         claudeCleanup: !!form.get('claude'),
         folders,
         access,
+        limits,
         resumeClaude: !!form.get('resume'),
         history: CHAT_HISTORY[Number(form.get('history'))],
       },
     })
+    setEdited(undefined)
   }
 
   return (
-    <section className={s.start}>
-      <h2>Settings</h2>
-      {/* Keyed by the saved values so the form resets to them when they change. */}
-      <form key={JSON.stringify(settings)} action={save} className={s.form}>
-        <label className={s.check}>
-          <input type="checkbox" name="retain" defaultChecked={!!settings.retentionDays} />
-          Delete finished chats idle for more than
-          <input
-            type="number"
-            name="days"
-            min={1}
-            max={3650}
-            required
-            defaultValue={settings.retentionDays ?? 30}
-            aria-label="Days"
-          />
-          days
-        </label>
-        <label className={s.check}>
-          <input type="checkbox" name="claude" defaultChecked={settings.claudeCleanup} />
-          Also set Claude Code to delete its transcripts after as many days, on every machine
-        </label>
-        <p className={s.muted}>
-          Claude Code&apos;s setting (cleanupPeriodDays) covers all of its chats, including ones you run yourself.
-          Running chats are never deleted.
-        </p>
-        <label className={s.check}>
-          <input type="checkbox" name="resume" defaultChecked={settings.resumeClaude !== false} />
-          Resume a terminal&apos;s Claude session when the terminal comes back after a restart
-        </label>
-        <label className={s.check}>
-          <input type="checkbox" name="notify" defaultChecked={notifying()} />
-          Notify me when a chat finishes, fails or needs me while machinefish is in the background
-        </label>
-        <HistorySlider saved={settings.history} />
-        {window.machinefish?.awake && <KeepAwake />}
-        {machines.map(m => (
-          <Fragment key={m.id}>
-            <label>
-              Default folder on {m.id}
-              <input name={`folder:${m.id}`} defaultValue={settings.folders?.[m.id]} placeholder={DEFAULT_FOLDER} />
-            </label>
-            {/* A paired computer's agent runs this hub's chats sandboxed, whatever is set here. */}
-            {!m.peer && <AccessSelect machine={m.id} saved={settings.access?.[m.id]} />}
-          </Fragment>
-        ))}
-        <footer>
-          {version && (
-            <div className={s.choices}>
-              <span className={s.muted}>machinefish {version}</span>
-              {update?.staged ? (
-                waiting ? (
-                  <span className={s.muted}>Restarts into {update.version} once nothing is running</span>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      className={`${s.slim} ${busy && running(busy) ? s.alert : ''}`}
-                      onClick={() => window.machinefish?.restartUpdate()}
-                    >
-                      Restart now
-                    </button>
-                    <button type="button" className={`${s.slim} ${s.primary}`} onClick={restartLater}>
-                      Restart when idle
-                    </button>
-                  </>
-                )
-              ) : typeof progress === 'number' ? (
-                <>
-                  <progress className={s.meter} max={100} value={progress} aria-label="Update download" />
-                  <span className={s.muted}>{progress < 100 ? `${progress}%` : 'Unpacking…'}</span>
-                </>
-              ) : update ? (
-                <button type="button" className={`${s.slim} ${s.primary}`} onClick={installUpdate}>
-                  Update to {update.version}
-                </button>
-              ) : (
-                <>
-                  <button type="button" className={s.slim} disabled={checking === 'Checking…'} onClick={checkUpdates}>
-                    Check for updates
-                  </button>
-                  <span className={s.muted}>{checking}</span>
-                </>
-              )}
-              {typeof progress === 'object' && <span className={s.error}>{progress.error}</span>}
-            </div>
-          )}
-          <button type="submit" className={s.primary}>
-            Save
-          </button>
-        </footer>
+    <div className={s.page}>
+      <header className={s.header}>
+        <h2>Settings</h2>
+        <Version />
+        <button type="submit" form="settings" className={d.primary} disabled={edited !== saved}>
+          Save
+        </button>
+      </header>
+      <form
+        id="settings"
+        key={saved}
+        action={save}
+        className={s.grid}
+        // Those without a name act at once.
+        onChange={e => (e.target as Partial<HTMLInputElement>).name && setEdited(saved)}
+      >
+        <section className={s.card}>
+          <h3>Agents at once</h3>
+          {LIMITS.map(k => (
+            <Row key={k} title={AGENT_LIMITS[k][0]} hint={AGENT_LIMITS[k][1]}>
+              <input
+                type="number"
+                name={`limit:${k}`}
+                min={1}
+                max={AGENTS_MAX}
+                defaultValue={settings.limits?.[k]}
+                placeholder={k === 'chat' ? 'Auto' : String(AGENTS_DEFAULT)}
+              />
+            </Row>
+          ))}
+        </section>
+        <section className={s.card}>
+          <h3>Chats</h3>
+          <HistorySlider saved={settings.history} />
+          <Row title="Resume Claude in terminals" hint="When a terminal comes back after a restart.">
+            <input type="checkbox" name="resume" defaultChecked={settings.resumeClaude !== false} />
+          </Row>
+          <Row title="Notify me" hint="When a chat finishes, fails or needs me while machinefish is in the background.">
+            <input type="checkbox" name="notify" defaultChecked={notifying()} />
+          </Row>
+          {window.machinefish?.awake && <KeepAwake />}
+        </section>
+        <section className={s.card}>
+          <h3>Old chats</h3>
+          <Row title="Delete finished chats" hint="Once idle for the days below. Running chats are never deleted.">
+            <input type="checkbox" name="retain" defaultChecked={!!settings.retentionDays} />
+          </Row>
+          <Row title="Days to keep them">
+            <input type="number" name="days" min={1} max={3650} required defaultValue={settings.retentionDays ?? 30} />
+          </Row>
+          <Row
+            title="Delete Claude Code's transcripts too"
+            hint="After as many days, on every machine. This is Claude Code's own cleanupPeriodDays, so it covers chats you run yourself."
+          >
+            <input type="checkbox" name="claude" defaultChecked={settings.claudeCleanup} />
+          </Row>
+        </section>
+        <section className={`${s.card} ${s.wide}`}>
+          <h3>Machines</h3>
+          {machines.map(m => (
+            <MachineRow key={m.id} machine={m} settings={settings} />
+          ))}
+        </section>
       </form>
-      <CleanUp machines={machines} tasks={tasks} />
       <CloudSetup machines={machines} added={settings.added} />
-    </section>
+      <CleanUp machines={machines} tasks={tasks} />
+    </div>
   )
 }

@@ -1,5 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
+  AGENTS_DEFAULT,
+  type AgentLimits,
   CATALOG,
   CLI_NAMES,
   type Cli,
@@ -73,6 +75,8 @@ export type Hub = {
   epoch: (id: string) => number
   /** A provider's monthly budget and what API keys paid it this month, when it has one. */
   budget: (provider: Provider) => { cap: number; spent: number } | undefined
+  /** The user's own limits on how many agents run at once. */
+  limits: () => AgentLimits
   /** Sends a self-paced loop's chat its prompt again in so many seconds, or with none ends its loop; resolves to what
    * to tell its agent. */
   wake: (task: TaskState, seconds: number | undefined, reason: string) => string
@@ -378,7 +382,7 @@ const slotsOf = (m: MachineState) => Math.min(8, Math.max(1, Math.floor(m.cores 
  * can't swamp the machines (or, in the cloud, use up Claude's hourly starts), or its provider's budget (unset, its
  * model is its CLI's default). */
 export function runRefused(
-  hub: Pick<Hub, 'budget' | 'machines' | 'tasks'>,
+  hub: Pick<Hub, 'budget' | 'limits' | 'machines' | 'tasks'>,
   task: Pick<Task, 'machineId' | 'model' | 'cli' | 'parentId' | 'cloud'>,
 ) {
   const { parentId } = task
@@ -386,12 +390,13 @@ export function runRefused(
     const inChat = [...hub.tasks.values()].filter(
       t => t.parentId && t.status === 'running' && !t.cloud === !task.cloud && root(hub, t.id) === root(hub, parentId),
     )
-    if (task.cloud && inChat.length >= 16)
-      return 'Too many cloud agents running (at most 16 per chat); wait for some first.'
+    const { cloud = AGENTS_DEFAULT, orchestrator = AGENTS_DEFAULT, chat } = hub.limits()
+    if (task.cloud && inChat.length >= cloud)
+      return `Too many cloud agents running (at most ${cloud} per chat); wait for some first.`
     const slots = [...hub.machines.values()].reduce((sum, m) => sum + (m.online ? slotsOf(m) : 0), 0)
-    const most = Math.max(16, slots)
-    if (!task.cloud && (inChat.length >= most || inChat.filter(t => t.parentId === parentId).length >= 16))
-      return `Too many agents running (at most 16 per orchestrator, ${most} per chat, besides cloud ones); wait for your agents first.`
+    const most = chat ?? Math.max(AGENTS_DEFAULT, orchestrator, slots)
+    if (!task.cloud && (inChat.length >= most || inChat.filter(t => t.parentId === parentId).length >= orchestrator))
+      return `Too many agents running (at most ${orchestrator} per orchestrator, ${most} per chat, besides cloud ones); wait for your agents first.`
   }
   const machine = hub.machines.get(task.machineId)
   const m = findModel(task.model) ?? CATALOG.find(m => m.cli === (task.cli ?? 'claude'))
@@ -595,8 +600,7 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
           : 'not tried yet: start a worker there to find out',
       claude: ready.claude || pool ? 'ready' : hub.askCloud(caller, 'claude'),
       models: CATALOG.filter(m => [...hub.machines.values()].some(o => o.online && !cloudless(m, o))).map(m => m.id),
-      limits:
-        'needs a GitHub origin; at most 16 running per chat. Claude returns commits only, about 30 starts an hour',
+      limits: `needs a GitHub origin; at most ${hub.limits().cloud ?? AGENTS_DEFAULT} running per chat. Claude returns commits only, about 30 starts an hour`,
       agents: [...hub.tasks.values()].filter(t => t.cloud && t.status === 'running').map(t => t.id),
     }
     return { recommended: recommend(hub, caller, machines), machines, cloud }
