@@ -192,7 +192,7 @@ function Trigger({ name, set, error }: { name: string; set?: boolean; error?: st
 
 /** Codex's last step, which only a cloud task can tell is done. */
 function Connect({ error, busy, onVerify }: { error?: string; busy: boolean; onVerify: () => void }) {
-  const show = () => open('https://chatgpt.com/codex')
+  const show = () => open('https://chatgpt.com/settings/codex-cloud')
   const start = useEffectEvent(show)
   useEffect(() => {
     if (app) start()
@@ -202,7 +202,7 @@ function Connect({ error, busy, onVerify }: { error?: string; busy: boolean; onV
       {error && (
         <span role="alert" className={s.error}>
           {error === CODEX_GITHUB
-            ? "Codex can't reach your repository yet. Connect GitHub in Codex, then verify again."
+            ? "Codex can't reach your repository yet. Create an environment with it in Codex, then verify again."
             : error}
         </span>
       )}
@@ -211,7 +211,7 @@ function Connect({ error, busy, onVerify }: { error?: string; busy: boolean; onV
           Verify
         </button>
         <button type="button" className={c.quiet} onClick={show}>
-          Open Codex
+          Open Codex settings
         </button>
         <p>Verifying runs one tiny cloud task.</p>
       </div>
@@ -292,7 +292,7 @@ function Card(props: {
           {
             id: 'verify',
             label: 'Connect GitHub to Codex',
-            now: 'Connect GitHub in Codex, then verify.',
+            now: 'In Codex, press Create environment, connect GitHub and pick your repositories. Then verify.',
             done: cloud?.codex,
           },
         ] satisfies Step[])),
