@@ -798,8 +798,9 @@ export async function view(ws: WebSocket, key: string, may: MaySend) {
   })
   ws.on('close', () => hub.close())
 }
-/** Joined hub `key`'s orchestrators, once it has sent `message` to one, if any; rejects if it can't. */
-export async function visit(key: string, message?: { id: string; prompt: string }) {
+/** Joined hub `key`'s orchestrators, once it has sent `message` to one, if any, and what became of that; rejects if it
+ * can't. */
+export async function visit(key: string, message?: Extract<ClientRequest, { t: 'orchestrators' }>['message']) {
   const hub = new WebSocket(`ws://127.0.0.1:${await tunnel(key)}/client`, { handshakeTimeout: 10_000 })
   hub.on('error', () => {}) // one after the last wait below mustn't stop this hub
   try {
@@ -810,9 +811,9 @@ export async function visit(key: string, message?: { id: string; prompt: string 
       const answer = parse(data) as Partial<ClientMessage>
       if (answer.t !== 'orchestrators') continue
       if (answer.error) throw new Error(answer.error)
-      return answer.list ?? []
+      return { list: answer.list ?? [], outcome: answer.outcome }
     }
-    return []
+    return { list: [] }
   } finally {
     hub.close()
   }

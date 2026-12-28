@@ -8,6 +8,7 @@ import {
   type ChatAccess,
   DEFAULT_FOLDER,
   type MachineState,
+  PLAN_CUTOFF,
   type Settings as SettingsType,
   type TaskState,
 } from '@machinefish/protocol'
@@ -98,8 +99,10 @@ function HistorySlider({ saved = 200 }: { saved?: number }) {
 function KeepAwake() {
   const [on, setOn] = useState<boolean>()
   const [error, setError] = useState('')
+  const [why, setWhy] = useState<{ by: string[]; display: boolean }>()
   useEffect(() => {
     window.machinefish?.awake?.().then(setOn)
+    window.machinefish?.awakeWhy?.().then(setWhy)
   }, [])
   async function change(want: boolean) {
     setOn(undefined)
@@ -117,6 +120,18 @@ function KeepAwake() {
       >
         <input type="checkbox" checked={!!on} disabled={on === undefined} onChange={e => change(e.target.checked)} />
       </Row>
+      {on === false && why?.display && (
+        <p>
+          Off, but macOS is set never to turn this display off on its current power, so it won't sleep when idle. Change
+          that in System Settings › Lock Screen.
+        </p>
+      )}
+      {on === false && !!why?.by.length && (
+        <p>
+          Off, but kept awake right now by {why.by.join(', ')}.
+          {why.by.includes('caffeinate') && ' Claude Code runs caffeinate while it works.'}
+        </p>
+      )}
       {error && <span className={d.error}>{error}</span>}
     </>
   )
@@ -222,6 +237,7 @@ export function Settings({
         folders,
         access,
         limits,
+        cutoff: Number(form.get('cutoff')) || undefined,
         resumeClaude: !!form.get('resume'),
         history: CHAT_HISTORY[Number(form.get('history'))],
       },
@@ -253,7 +269,7 @@ export function Settings({
         onChange={e => (e.target as Partial<HTMLInputElement>).name && setEdited(saved)}
       >
         <section className={s.card}>
-          <h3>Agents at once</h3>
+          <h3>Agents</h3>
           {LIMITS.map(k => (
             <Row key={k} title={AGENT_LIMITS[k][0]} hint={AGENT_LIMITS[k][1]}>
               <input
@@ -266,6 +282,19 @@ export function Settings({
               />
             </Row>
           ))}
+          <Row
+            title="Plan usage cutoff (%)"
+            hint="Orchestrators skip a subscription, and loops wait, once this much of any of its limits is used. 100 uses it all."
+          >
+            <input
+              type="number"
+              name="cutoff"
+              min={1}
+              max={100}
+              defaultValue={settings.cutoff}
+              placeholder={String(PLAN_CUTOFF)}
+            />
+          </Row>
         </section>
         <section className={s.card}>
           <h3>Chats</h3>

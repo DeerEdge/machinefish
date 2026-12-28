@@ -2,6 +2,7 @@ import type { MachineState, Port, TaskState } from '@machinefish/protocol'
 import { Check, Copy, ExternalLink, Globe, MessageSquare, Monitor, SquareTerminal } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { firstLine, titleOf } from './activity'
+import { nameOf, type Copy as Shared } from './copies'
 import { hub } from './hub'
 import { duration } from './Machines'
 import s from './Ports.module.css'
@@ -15,6 +16,8 @@ const LOOPBACK = ['127.0.0.1', '::1']
 type Listed = { ports: Port[]; host?: string; error?: string; failed?: number }
 /** A machine as the hub that has it knows it: this one, or a joined hub. */
 type Source = { machine: MachineState; network?: Network; key: string }
+
+const sourceOf = ({ m, n }: Shared): Source => ({ machine: m, network: n, key: n ? `${n.key}/${m.id}` : m.id })
 
 /** Where this computer opens the server: the machine's own host, at an address the server listens at. */
 function urlOf({ port, addresses }: Port, host?: string) {
@@ -37,8 +40,7 @@ const listensAt = (addresses: string[]) =>
       : addresses.join(', ')
 
 type Props = {
-  machines: MachineState[]
-  networks: Network[]
+  copies: Map<string, Shared[]>
   tasks: TaskState[]
   onOpenTask: (id: string, network?: string) => void
   onOpenTerminal: (machineId: string, key: string) => void
@@ -47,18 +49,13 @@ type Props = {
 }
 
 /** The servers listening on each machine, refreshed while this shows: who started each, and opening or stopping it. */
-export function Ports({ machines, networks, tasks, onOpenTask, onOpenTerminal, onBrowse }: Props) {
+export function Ports({ copies, tasks, onOpenTask, onOpenTerminal, onBrowse }: Props) {
   const [lists, setLists] = useState<Record<string, Listed>>({})
   const [filter, setFilter] = useState('')
   const [chatsOnly, setChatsOnly] = useState(false)
   const [stopping, setStopping] = useState<string[]>([])
   const [copied, setCopied] = useState('')
-  const sources: Source[] = [
-    ...machines.map(machine => ({ machine, key: machine.id })),
-    ...networks.flatMap(network =>
-      network.machines.map(machine => ({ machine, network, key: `${network.key}/${machine.id}` })),
-    ),
-  ]
+  const sources = [...copies.values()].flat().map(sourceOf)
   const latest = useRef(sources)
   latest.current = sources
   const asking = sources.map(x => x.key).join()
@@ -89,22 +86,30 @@ export function Ports({ machines, networks, tasks, onOpenTask, onOpenTerminal, o
   }, [asking])
 
   const words = filter.trim().toLowerCase()
-  // Offline machines, which list nothing, after the rest.
-  const shown = sources
-    .toSorted((a, b) => Number(b.machine.online) - Number(a.machine.online))
-    .map(source => {
+  // Each machine once, however many hubs have it; offline ones, which list nothing, after the rest.
+  const shown = [...copies.values()]
+    .map(group => ({ name: nameOf(group), views: group.map(sourceOf) }))
+    .map(({ name, views }) => {
+      const online = views.filter(v => v.machine.online)
+      const source = online[0] ?? views[0]
       const listed = lists[source.key]
       const rows = (source.machine.online ? (listed?.ports ?? []) : [])
         .map(p => {
-          const task = (source.network?.tasks ?? tasks).find(t => t.id === p.task)
-          const session = p.terminal && source.machine.sessions?.find(t => t.key === p.terminal)
-          return { ...p, title: task && firstLine(titleOf(task)), session: session ? session.name : undefined }
+          // Each hub's agent there knows only the chats and terminals it started itself.
+          const known = online.flatMap(v => {
+            const same = lists[v.key]?.ports.find(q => q.pid === p.pid && q.port === p.port)
+            return same?.task || same?.terminal ? [{ ...same, by: v }] : []
+          })
+          const { task: id, terminal, run, by } = known[0] ?? { ...p, by: source }
+          const task = (by.network?.tasks ?? tasks).find(t => t.id === id)
+          const session = by.machine.sessions?.find(t => terminal && t.key === terminal)
+          return { ...p, task: id, terminal, run, by, title: task && firstLine(titleOf(task)), session: session?.name }
         })
         .filter(p => !chatsOnly || p.task || p.terminal)
         .filter(
           p =>
             !words ||
-            [p.port, p.pid, p.name, p.title, p.session, source.machine.id, ...p.addresses].some(v =>
+            [p.port, p.pid, p.name, p.about, p.title, p.session, name, ...p.addresses].some(v =>
               String(v ?? '')
                 .toLowerCase()
                 .includes(words),
@@ -112,8 +117,9 @@ export function Ports({ machines, networks, tasks, onOpenTask, onOpenTerminal, o
         )
         // The user's servers first, machinefish's own after.
         .sort((a, b) => Number(!!a.own) - Number(!!b.own) || a.port - b.port)
-      return { ...source, listed, rows }
+      return { ...source, name, listed, rows }
     })
+    .toSorted((a, b) => Number(b.machine.online) - Number(a.machine.online))
 
   function stop({ machine, network, key }: Source, p: Port) {
     // A chat's own CLI may listen too; stopping it ends that chat's run.
@@ -134,7 +140,7 @@ export function Ports({ machines, networks, tasks, onOpenTask, onOpenTerminal, o
           type="search"
           value={filter}
           onChange={e => setFilter(e.target.value)}
-          placeholder="Filter by port, process, chat or machine"
+          placeholder="Filter by port, what it is, process, chat or machine"
           aria-label="Filter ports"
         />
         <label>
@@ -144,19 +150,19 @@ export function Ports({ machines, networks, tasks, onOpenTask, onOpenTerminal, o
       </div>
       <div className={s.table}>
         <div className={s.head}>
-          {['Port', 'Process', 'Started by', 'Listens on', 'Up', ''].map(h => (
+          {['Port', 'About', 'Process', 'Started by', 'Listens on', 'Up', ''].map(h => (
             <span key={h}>{h}</span>
           ))}
         </div>
         {!sources.length && <p className={s.note}>No machines connected.</p>}
         {shown.map(source => {
-          const { machine, network, listed, rows, key } = source
+          const { machine, network, name, listed, rows, key } = source
           const error = listed?.error && Date.now() - (listed.failed ?? 0) < ERROR_MS ? listed.error : ''
           return (
             <Fragment key={key}>
               <h3 className={s.machine}>
                 <Monitor />
-                {machine.id}
+                {name}
                 <i className={`${s.dot} ${machine.online ? s.online : ''}`} />
                 <span className={s.muted}>
                   {network && `${network.name} · `}
@@ -181,6 +187,9 @@ export function Ports({ machines, networks, tasks, onOpenTask, onOpenTerminal, o
                 return (
                   <div key={rowKey(key, p)} className={`${s.row} ${state ? s.stopping : ''} ${p.own ? s.own : ''}`}>
                     <span className={s.port}>{p.port}</span>
+                    <span className={s.line} title={p.about}>
+                      {p.own ? 'machinefish itself' : p.about || <span className={s.muted}>—</span>}
+                    </span>
                     <span className={s.process}>
                       <span className={s.line}>{p.name || 'unknown'}</span>
                       <span className={s.muted}>{p.pid}</span>
@@ -195,16 +204,16 @@ export function Ports({ machines, networks, tasks, onOpenTask, onOpenTerminal, o
                           type="button"
                           className={s.link}
                           title={p.title ?? p.task}
-                          onClick={() => onOpenTask(p.task ?? '', network?.key)}
+                          onClick={() => onOpenTask(p.task ?? '', p.by.network?.key)}
                         >
                           <MessageSquare />
                           <span className={s.line}>{p.title}</span>
                         </button>
-                      ) : p.terminal && !network ? (
+                      ) : p.terminal && !p.by.network ? (
                         <button
                           type="button"
                           className={s.link}
-                          onClick={() => onOpenTerminal(machine.id, p.terminal ?? '')}
+                          onClick={() => onOpenTerminal(p.by.machine.id, p.terminal ?? '')}
                         >
                           <SquareTerminal />
                           <span className={s.line}>{p.session ?? 'Terminal'}</span>

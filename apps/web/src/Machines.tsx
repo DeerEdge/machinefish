@@ -1,6 +1,7 @@
 import type { Account, AccountCommand, Accounts, MachineState } from '@machinefish/protocol'
 import { Monitor } from 'lucide-react'
 import { AgentLogo } from './AgentLogo'
+import { type Copy, nameOf } from './copies'
 import s from './Machines.module.css'
 
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
@@ -230,13 +231,15 @@ export function MachineCard({ m }: { m: Shown }) {
   )
 }
 
-export function Machines({ machines }: { machines: Shown[] }) {
-  if (!machines.length) return <p className={s.empty}>No machines connected.</p>
+/** Each machine once, however many hubs have it. */
+export function Machines({ copies }: { copies: Map<string, Copy[]> }) {
+  if (!copies.size) return <p className={s.empty}>No machines connected.</p>
   return (
     <div className={s.grid}>
-      {machines.map(m => (
-        <MachineCard key={`${m.from}/${m.id}`} m={m} />
-      ))}
+      {[...copies].map(([key, group]) => {
+        const { m, n } = group.find(c => c.m.online) ?? group[0]
+        return <MachineCard key={key} m={{ ...m, id: nameOf(group), from: n?.name }} />
+      })}
     </div>
   )
 }

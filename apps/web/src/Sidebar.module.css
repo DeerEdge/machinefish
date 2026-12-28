@@ -1,5 +1,5 @@
 .nav {
-  overflow: auto;
+  overflow: hidden auto;
   padding: var(--space-3) var(--space-2);
   background: color-mix(in srgb, var(--surface) 88%, transparent);
 }
@@ -79,7 +79,9 @@ a.row:hover,
 }
 
 .machine {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
   text-align: left;
   color: inherit;
   background: var(--hover);
@@ -148,8 +150,11 @@ a.row:hover,
   vertical-align: text-bottom;
 }
 
+/* Gives way before a machine's name is cut. */
 .spark {
+  flex-shrink: 1000;
   width: 44px;
+  min-width: 0;
   margin-left: auto;
 }
 

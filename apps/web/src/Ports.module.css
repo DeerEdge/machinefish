@@ -32,7 +32,7 @@
 .table {
   display: grid;
   grid-template-columns:
-    var(--num-col) minmax(0, 1fr) minmax(0, 1.4fr) var(--ports-address-width) var(--num-col)
+    var(--num-col) minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.4fr) var(--ports-address-width) var(--num-col)
     var(--ports-actions-width);
   align-content: start;
   overflow: auto;

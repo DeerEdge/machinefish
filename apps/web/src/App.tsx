@@ -3,6 +3,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import s from './App.module.css'
 import { firstLine, titleOf } from './activity'
 import { Blocks } from './Blocks'
+import { copiesOf } from './copies'
 import { onPhone } from './hub'
 import { Logo } from './Logo'
 import { Machines } from './Machines'
@@ -401,15 +402,14 @@ export function App() {
             />
           )
         ) : view === 'Machines' ? (
-          <Machines machines={[...machines, ...networks.flatMap(n => n.machines.map(m => ({ ...m, from: n.name })))]} />
+          <Machines copies={copiesOf(machines, networks, self).copies} />
         ) : view === 'Plugins' ? (
           <Plugins machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
         ) : view === 'Settings' ? (
           <Settings settings={settings} machines={machines} tasks={tasks} />
         ) : view === 'Ports' ? (
           <Ports
-            machines={machines}
-            networks={networks}
+            copies={copiesOf(machines, networks, self).copies}
             tasks={tasks}
             onOpenTask={(id, network) => {
               layout.open('task', id, { network })
