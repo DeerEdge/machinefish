@@ -33,6 +33,7 @@ import { AddMachine } from './AddMachine'
 import { AgentLogo } from './AgentLogo'
 import { loopLine, loopNext, now, rollup, titleOf } from './activity'
 import { CloudTerminal, type Launch } from './CloudTerminal'
+import { type Copy, copiesOf, nameOf } from './copies'
 import { Hub, hub, onPhone } from './hub'
 import { Menu, type Option } from './Menu'
 import { NewTask, type Props as StartProps } from './NewTask'
@@ -397,9 +398,6 @@ const Chevron = ({ open }: { open: boolean }) => (open ? <ChevronDown /> : <Chev
 // The newest of a machine's chats outside any project the sidebar shows; the Tasks view has them all.
 const MAX_CHATS = 6
 
-/** A machine as a hub sees it: `n`, the joined hub, unless it's this one. */
-type Copy = { m: MachineState; n?: Network }
-
 /** A machine once, as this hub sees it, else as the first joined hub that does, with every hub's chats on it and the
  * sessions each sees there. A joined hub's own machine starts chats there if each computer shares with the other.
  * `machine`: its key, by the computer whose it is; `name`: what that computer calls it; `tag`: that computer's name,
@@ -586,7 +584,8 @@ function MachineTree({
           title={n ? `Show ${name} on ${n.name}, read only` : `Show ${name}${own ? ', this computer' : ''}`}
           onClick={() => (onPhone ? toggle(machine) : onOpenMachine(m.id, n?.key))}
         >
-          <Monitor /> {name} {tag && <span className={s.tag}>{tag}</span>} {n && <From n={n} />}
+          <Monitor /> <span className={s.title}>{name}</span> {tag && <span className={s.tag}>{tag}</span>}{' '}
+          {n && <From n={n} />}
           <span className={s.meta}>{n?.error ? 'unreachable' : m.online ? tasks.length : 'offline'}</span>
           {up && m.cpu.length > 1 && <Spark values={m.cpu} />}
         </button>
@@ -713,25 +712,9 @@ export function Sidebar({
   // One list: each machine once, with the chats joined hubs have on it, and the machines only they have.
   const theirs = new Map(networks.flatMap(n => n.tasks.filter(t => !t.closed).map(t => [t, n] as const)))
   const all = [...tasks, ...theirs.keys()]
-  const list = [
-    ...machines.map((m): Copy => ({ m })),
-    ...networks.flatMap(n => n.machines.map((m): Copy => ({ m, n }))),
-  ]
+  const { list, owner, copies } = copiesOf(machines, networks, self)
   // This computer's own machine, not one a paired computer shares or that joined from elsewhere: listed first.
   const own = machines.find(m => !m.remote && !m.peer)
-  // Each machine by the computer whose it is and its id, as two computers' machines may have one name, and a hub
-  // renames a machine shared with it that has its own one's. A machine is only ever another computer's as this hub can
-  // tell, so a joined hub's ids reach no third computer's machines: a joined hub's own are its, and so is the agent it
-  // shares here, which this hub saw come over its link. One it says another computer shared with it is that
-  // computer's if this hub has that machine's id from it, directly or from its own hub, and this computer shares with
-  // the hub saying so; else it stays with that hub. An agent too old to have an id goes by its name.
-  const direct = ({ m, n }: Copy) => (!n ? (m.peer ?? self) : !m.peer ? n.key : undefined)
-  const owners = new Map(list.flatMap(c => (c.m.uid && direct(c) ? [[c.m.uid, direct(c)] as const] : [])))
-  const owner = (c: Copy) =>
-    direct(c) ?? ((c.n?.permission !== 'read' && c.m.uid && owners.get(c.m.uid)) || `shared-${c.n?.key}`)
-  const copies = Map.groupBy(list, c => `${owner(c)}/${c.m.uid ?? c.m.id}`)
-  // The name its computer's own hub gives it.
-  const nameOf = (group: Copy[]) => (group.find(c => !c.m.peer) ?? group[0]).m.id
   const names = [...copies.values()].map(nameOf)
   // Its computer's name, or just that it's a paired computer's when that has the machine's name too.
   const tagOf = (group: Copy[]) => {

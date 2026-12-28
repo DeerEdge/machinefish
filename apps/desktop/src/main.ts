@@ -72,6 +72,19 @@ ipcMain.handle('microphone', () => mac && systemPreferences.askForMediaAccess('m
 const sleepDisabled = () =>
   new Promise<boolean>(done => execFile('pmset', ['-g'], (e, out) => done(!e && /SleepDisabled\s+1/.test(out))))
 ipcMain.handle('awake', sleepDisabled)
+// What else keeps it from sleeping when idle: the processes `pmset` names, and a display set never to turn off.
+ipcMain.handle(
+  'awake.why',
+  () =>
+    new Promise(done =>
+      execFile('pmset', ['-g'], (_e, out) =>
+        done({
+          by: /^ sleep .*\(sleep prevented by (.*)\)/m.exec(out)?.[1].split(', ') ?? [],
+          display: /^ displaysleep\s+0\b/m.test(out),
+        }),
+      ),
+    ),
+)
 ipcMain.handle(
   'awake.set',
   (_e, on: unknown) =>

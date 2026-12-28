@@ -2570,6 +2570,46 @@ function ports() {
   if (!scan || Date.now() - scan.at > PORTS_MS) scan = { at: Date.now(), ports: listPorts() }
   return scan.ports
 }
+// What a server is, by a word of its command line or its process's name.
+const KINDS: [RegExp, string][] = (
+  [
+    ['ollama', 'Ollama, local models'],
+    ['vite', 'Vite dev server'],
+    ['next|next-server', 'Next.js server'],
+    ['webpack|webpack-dev-server', 'Webpack dev server'],
+    ['storybook|start-storybook', 'Storybook'],
+    ['astro', 'Astro dev server'],
+    ['expo|metro', 'React Native dev server'],
+    ['wrangler|workerd', 'Cloudflare Workers dev server'],
+    ['http\\.server|http-server|\\.bin/serve', 'Static file server'],
+    ['uvicorn|gunicorn|flask|hypercorn', 'Python web server'],
+    ['manage\\.py', 'Django server'],
+    ['rails|puma', 'Rails server'],
+    ['jupyter(-\\w+)?', 'Jupyter'],
+    ['postgres', 'Postgres database'],
+    ['redis-server', 'Redis'],
+    ['mongod', 'MongoDB'],
+    ['mysqld', 'MySQL database'],
+    ['com\\.docker\\.backend|dockerd|docker-proxy', 'Docker containers'],
+    ['ControlCenter', 'AirPlay receiver (macOS)'],
+    ['rapportd', 'Handoff between Apple devices (macOS)'],
+    ['sshd', 'Remote login (SSH)'],
+  ] as const
+).map(([words, what]) => [new RegExp(`(^|[/\\s])(${words})(\\.[cm]?js)?:?(\\s|$)`), what])
+/** What a server looks to be and the folder it runs in, by its executable `exe`, `args` and `cwd`. Its command line may
+ * hold secrets, so of that it tells only a name of ours or the script an interpreter was given first. */
+function aboutOf(exe: string, args: string, cwd: string) {
+  const app = /\/([^/]+)\.app\//.exec(exe)?.[1]
+  const script =
+    /^\S*?(?:node|bun|deno|python[\d.]*|ruby|php|tsx|bash|zsh|sh) (?!-)(?:\S*\/)?([\w.-]+\.(?:[cm]?[jt]sx?|py|rb|php|sh))(?=\s|$)/i.exec(
+      args,
+    )?.[1]
+  const what = KINDS.find(([words]) => words.test(args))?.[1] ?? app ?? script
+  const [id, ...inside] = path.relative(WORKTREES, cwd).split(path.sep)
+  const folder = TASK_ID.test(id) ? inside : path.relative(os.homedir(), cwd).split(path.sep)
+  const shown = /^(\.|Library$)/.test(folder[0] ?? '') ? '' : folder.slice(-2).join('/')
+  return [what, shown].filter(Boolean).join(' · ')
+}
 /** The TCP ports listening here (the user's own processes', as only those show): who started each, a chat (its run or
  * worktree) or a terminal, and which are machinefish's own. */
 async function listPorts(): Promise<Port[]> {
@@ -2603,16 +2643,26 @@ async function listPorts(): Promise<Port[]> {
   else return []
   const listening = [...found.values()]
   if (!listening.length) return []
-  const procs = new Map<number, { ppid: number; up: number; name: string }>()
+  const procs = new Map<number, { ppid: number; up: number; exe: string; name: string }>()
   for (const l of (await run('ps', ['-eo', 'pid=,ppid=,etime=,comm='], undefined, SCAN_MS)).split('\n')) {
     const [pid, ppid, etime, ...comm] = l.trim().split(/\s+/)
     // [[dd-]hh:]mm:ss
     const [days, time] = etime.includes('-') ? etime.split('-') : ['0', etime]
     const up = Number(days) * 86400 + time.split(':').reduce((sum, part) => sum * 60 + Number(part), 0)
-    procs.set(Number(pid), { ppid: Number(ppid), up, name: path.basename(comm.join(' ')) })
+    procs.set(Number(pid), { ppid: Number(ppid), up, exe: comm.join(' '), name: path.basename(comm.join(' ')) })
   }
   const cwds = new Map<number, string>()
   const pids = [...new Set(listening.map(p => p.pid))]
+  // Fails when one of them has gone, still listing the others.
+  const lines = await run('ps', ['-ww', '-o', 'pid=,args=', '-p', pids.join(',')], undefined, SCAN_MS).catch(e =>
+    String(e.stdout ?? ''),
+  )
+  const args = new Map(
+    lines.split('\n').flatMap(l => {
+      const m = /^\s*(\d+) (.*)/.exec(l)
+      return m ? [[Number(m[1]), m[2]] as const] : []
+    }),
+  )
   if (process.platform === 'linux')
     for (const pid of pids)
       await realpath(`/proc/${pid}/cwd`).then(
@@ -2649,6 +2699,7 @@ async function listPorts(): Promise<Port[]> {
     return {
       ...p,
       name: procs.get(p.pid)?.name ?? '',
+      about: aboutOf(procs.get(p.pid)?.exe ?? '', args.get(p.pid) ?? '', cwds.get(p.pid) ?? '/'),
       up: procs.get(p.pid)?.up,
       task: ancestors.map(pid => runs.get(pid)).find(Boolean) ?? (TASK_ID.test(worktree) ? worktree : undefined),
       terminal: ancestors.map(pid => terminals.get(pid)).find(Boolean),

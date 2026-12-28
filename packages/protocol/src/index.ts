@@ -30,14 +30,16 @@ export type MachineInfo = {
 /** A process on the machine. `cpu` is percent of one core (can exceed 100); `mem` is resident bytes. */
 export type Proc = { pid: number; name: string; cpu: number; mem: number; threads: number }
 
-/** A TCP port a process listens on. `addresses`: the ones it listens at, `*` for all; `up`: the process's age in
- * seconds; `task`: the chat whose run or worktree started it, `run`: the chat's own CLI process; `terminal`: the key of
- * the terminal it runs under; `own`: machinefish's own (its hub, app or agent), which can't be stopped. */
+/** A TCP port a process listens on. `addresses`: the ones it listens at, `*` for all; `about`: what it looks to be and
+ * the folder it runs in; `up`: the process's age in seconds; `task`: the chat whose run or worktree started it, `run`:
+ * the chat's own CLI process; `terminal`: the key of the terminal it runs under; `own`: machinefish's own (its hub, app
+ * or agent), which can't be stopped. */
 export type Port = {
   port: number
   addresses: string[]
   pid: number
   name: string
+  about?: string
   up?: number
   task?: string
   run?: true
@@ -328,13 +330,16 @@ export type Task = {
    * or use its tools over the DHT. Only the hub and its own browsers are told the key. */
   relayed?: true | string
   /** Messages sent while it ran, which the hub sends one by one as each run ends. */
-  queue?: { id: string; prompt: string }[]
+  queue?: Queued[]
   loop?: Loop
 }
+/** A message waiting in a chat's queue; `from`: the chat whose agent sent it. */
+export type Queued = { id: string; prompt: string; from?: string }
 /** A chat's loop: the hub sends it `prompt` again `every` so many ms, or, with none, when its agent asks to be woken
  * (the wake tool), until it has sent `max` `runs` or a week has passed `since` it began. `next`: when the next goes, in
  * ms since the epoch; a self-paced one has none while its run has yet to ask. `paused`: that it waits to be resumed,
- * and why, in words; `failed`: its last run failed, and a second in a row pauses it. */
+ * and why, in words; `failed`: its last run failed, and a second in a row pauses it; `held`: that `next` is when its
+ * plan's limits reset. */
 export type Loop = {
   prompt: string
   every?: number
@@ -344,6 +349,7 @@ export type Loop = {
   paused?: string
   since: number
   failed?: true
+  held?: true
 }
 /** `last`: what its CLI reported its session had used by its last run, which a resumed run carries on from. */
 export type Spend = {
@@ -435,7 +441,11 @@ export type Settings = {
   /** How many of its events a chat loads at a time, one of CHAT_HISTORY; 200 if unset. */
   history?: number
   limits?: AgentLimits
+  /** How much of a plan's limits agents use, in percent; PLAN_CUTOFF if unset. */
+  cutoff?: number
 }
+/** At this much of any window of its limits, orchestrators leave a subscription alone and loops wait for its reset. */
+export const PLAN_CUTOFF = 90
 
 /** The most agents that run at once, each with its name and what it means. Unset: AGENTS_DEFAULT, or for a
  * chat's agents on machines, one orchestrator's limit or every online machine's slots if that's more. */
@@ -777,8 +787,14 @@ export type PhoneAccess = {
   phones: { id: string; name: string; added: number; seen?: number }[]
 }
 
-/** One of the user's orchestrators, as another's tools list it: its `machine` and its `task` in a line. */
-export type Orchestrator = Pick<Task, 'id' | 'repo' | 'status'> & { machine: string; task: string }
+/** One of the user's orchestrators, as another's tools list it: its `machine`, its `task` in a line and how many
+ * messages are `queued` there. */
+export type Orchestrator = Pick<Task, 'id' | 'repo' | 'status'> & { machine: string; task: string; queued?: number }
+
+/** When a chat gets an agent's message: between its run's steps if it can, once that ends, or now, ending it. */
+export const WHEN = ['now', 'queue', 'interrupt'] as const
+/** `withdraw`: takes back what the sender still has queued there first. */
+export type Sending = { when?: (typeof WHEN)[number]; withdraw?: boolean }
 
 export type ClientRequest =
   /** `cwd` may be a task's worktree or, for a cloud command, its GitHub repository. */
@@ -853,7 +869,7 @@ export type ClientRequest =
   | { t: 'phone.code' }
   | { t: 'phone.remove'; id: string }
   /** From a fully trusted computer's hub, for its orchestrators: this hub's, after sending one a `message`. */
-  | { t: 'orchestrators'; message?: { id: string; prompt: string } }
+  | { t: 'orchestrators'; message?: { id: string; prompt: string; from?: string } & Sending }
   /** The computers paired with this hub and the hubs it joined; answered with `peers`. */
   | { t: 'peers' }
   /** A new access code, for one computer to join within 10 minutes; answered with `code`. */
@@ -913,8 +929,8 @@ export type ClientMessage =
   /** On connecting and as it grows. */
   | { t: 'spent'; spent: Spent }
   | ({ t: 'join' } & Join)
-  /** `error`: why the message wasn't delivered. */
-  | { t: 'orchestrators'; list: Orchestrator[]; error?: string }
+  /** `outcome`: what became of the message; `error`: why it wasn't delivered. */
+  | { t: 'orchestrators'; list: Orchestrator[]; outcome?: string; error?: string }
   /** Only to this computer's own windows. */
   | ({ t: 'phone' } & PhoneAccess)
   /** `error`: why the trigger wasn't saved. */

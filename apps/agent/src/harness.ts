@@ -38,7 +38,8 @@ chats share them, so spread work over those with free slots; its recommended lis
 weighs free slots, whether a machine has your repository and plan limits (shared by machines on one subscription), \
 but the choice is yours. run runs a shell command on a \
 machine with Full access, e.g. to install what's missing there. orchestrators lists the user's other orchestrators, \
-and message sends one a message. Machine "cloud" runs a worker in its provider's cloud, taking no machine's slot: \
+and message sends one a message, now or queued as you choose. \
+Machine "cloud" runs a worker in its provider's cloud, taking no machine's slot: \
 where the machines tool says a provider's is ready, prefer it for development work in parallel, and keep browser and \
 computer use, posting, and what needs local files or accounts on machines. When a tool says a provider's cloud isn't \
 set up, the user already has a Set up cloud button for it in this chat: say in one sentence that it isn't set up and \
@@ -53,8 +54,9 @@ ${PLAN[cli]}, even when one command does \
 several: the user follows your progress there. Before you finish, commit and run start_verifier on your branch, \
 once: fix small findings yourself, and verify again only after a large fix. End with a summary. In picking models, \
 prefer ones a subscription or \
-the machine pays for (costBasis subscription or local) over metered api ones, skip a subscription with a planLimits \
-window 80% used or more, and choose among the rest by bestFor. Pick the effort per task too: medium for well-scoped \
+the machine pays for (costBasis subscription or local) over metered api ones, skip a subscription marked \
+usedUp (at the cutoff the user set in Settings) unless they ask for it by name, and choose among the rest by \
+bestFor. Pick the effort per task too: medium for well-scoped \
 work, a cheaper model for mechanical edits, more only for hard problems. An @<model> or @<machine> in the user's \
 message means \
 to run that work on that model or machine.${

@@ -12,6 +12,8 @@ declare global {
       microphone?(): Promise<boolean>
       /** Whether this Mac is kept from sleeping (`pmset disablesleep`); macOS only. */
       awake?(): Promise<boolean>
+      /** What else keeps it awake while idle: `by`, the processes; `display`, a display set never to turn off. */
+      awakeWhy?(): Promise<{ by: string[]; display: boolean }>
       /** Turns that on or off after macOS asks for the administrator's password; rejects if it's declined or fails. */
       setAwake?(on: boolean): Promise<boolean>
       /** A browser block's page (by its webContents id) asked for a new window, at `url`; returns an unsubscribe. */

@@ -20,9 +20,11 @@ import {
   type Provider,
   type Repo,
   type Role,
+  type Sending,
   type Task,
   type TaskState,
   unavailable,
+  WHEN,
 } from '@machinefish/protocol'
 import { trusted } from './p2p.ts'
 
@@ -36,6 +38,8 @@ export type Hub = {
   askCloud: (caller: Task, cli: Cli) => string
   start: (fields: StartFields) => Task | undefined
   send: (task: TaskState, prompt: string) => boolean
+  /** Gives a chat a message from another's agent as that asked; returns what became of it. */
+  pass: (task: TaskState, prompt: string, sending: Sending, from: string) => string
   stop: (task: TaskState) => void
   /** Closes a finished task and the agents it started: their worktrees go, and their branches once merged; their
    * chats stay, read-only, until the caller is closed. */
@@ -70,7 +74,7 @@ export type Hub = {
   /** The orchestrators `message` reaches. */
   orchestrators: () => Promise<(Orchestrator & { key?: string; computer?: string })[]>
   /** Sends one of them a message from `caller`'s chat; resolves to what to tell the caller. */
-  message: (caller: TaskState, id: string, text: string) => Promise<string>
+  message: (caller: TaskState, id: string, text: string, sending: Sending) => Promise<string>
   /** Runs a shell command in a folder on a machine; resolves to its exit code and last output. */
   run: (machineId: string, command: string, cwd: string, timeout: number) => Promise<{ code?: number; output?: string }>
   /** Resolves once a finished agent's branch is in its caller's repository too, if it ran on another machine: to why
@@ -82,6 +86,8 @@ export type Hub = {
   budget: (provider: Provider) => { cap: number; spent: number } | undefined
   /** The user's own limits on how many agents run at once. */
   limits: () => AgentLimits
+  /** How much of a plan's limits agents may use, in percent. */
+  cutoff: () => number
   /** Sends a self-paced loop's chat its prompt again in so many seconds, or with none ends its loop; resolves to what
    * to tell its agent. */
   wake: (task: TaskState, seconds: number | undefined, reason: string) => string
@@ -116,6 +122,7 @@ const summary = (t: Task) => ({
   repo: t.repo,
   branch: `machinefish/${t.id}`,
   status: t.status,
+  queued: t.queue?.length || undefined,
   closed: t.closed,
 })
 
@@ -167,6 +174,15 @@ const repo = {
   description:
     'A path on the machine, or a clone URL or GitHub owner/repo, cloned there if the machine lacks it. Unset: yours.',
 }
+const sending = {
+  when: {
+    ...str,
+    enum: WHEN,
+    description:
+      "now (default): a running Claude reads it between steps; one that can't (Codex, the cloud, or with messages queued already) gets it queued. queue: once its run ends. interrupt: stops its run (its own agents keep working) and sends it next, for what can't wait; without text, sends on what's queued there.",
+  },
+  withdraw: { type: 'boolean', description: 'First takes back what you still have queued there; alone, only that.' },
+}
 const tool = (description: string, properties: Args = {}, required: string[] = []) => ({
   description,
   inputSchema: { type: 'object', properties, required },
@@ -176,7 +192,7 @@ const tools = {
     "List the machines on this hub with their load and the agents running on each, other chats' too (yours: true are this chat's), their latest open chats that aren't running, busy terminal sessions, free agent slots, whether each has your repository (null: unknown) and its subscriptions' plan limits (the same numbers on machines sharing one, as sharedWith names), then a ranked recommended list of where to start an agent of yours, with why, and the cloud, where workers run without taking a machine's slot, with whether each provider's is ready. Chats other computers' hubs started aren't included.",
   ),
   models: tool(
-    "The models each online machine can run now, to pick a worker's: what each is best for, what it takes in, how it's paid for there (subscription, api or local), how much of its subscription's plan limits are used (where the machine knows) or of its provider's monthly budget is left in USD (where it's paid by API key and has one), its price in USD per million input and output tokens (null: unknown or free) and the efforts it takes, then the models each local server has. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
+    "The models each online machine can run now, to pick a worker's: what each is best for, what it takes in, how it's paid for there (subscription, api or local), how much of its subscription's plan limits are used (where the machine knows; usedUp: at the cutoff the user set) or of its provider's monthly budget is left in USD (where it's paid by API key and has one), its price in USD per million input and output tokens (null: unknown or free) and the efforts it takes, then the models each local server has. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
   ),
   start_worker: tool(
     'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, from the last commit on your branch (so commit what it needs first), on this machine and repo unless you name others; on another machine, its clone of the repo gets your branch, one without the repo gets it cloned from its origin, and a missing Claude Code or Codex is installed (a paired computer without Full trust gets neither, and asks the user first). Machine "cloud" runs it in Codex cloud (OpenAI models) or Claude cloud (Claude models, though the scheduled task behind its trigger sets which one runs), at default effort: best for running a lot of development work and tests in parallel, not for browser or computer use, local files or accounts. It needs a GitHub origin, where your branch is pushed for it. Returns its id.',
@@ -227,17 +243,18 @@ const tools = {
       timeout_seconds: { type: 'number', description: 'Default 300, max 600.' },
     },
   ),
-  send: tool('Send a finished worker a follow-up message; it resumes its conversation.', { id: str, prompt: str }, [
-    'id',
-    'prompt',
-  ]),
+  send: tool(
+    'Send a worker a message: a finished one resumes its conversation, a running one gets it as `when` says. Tells what became of it.',
+    { id: str, prompt: str, ...sending },
+    ['id'],
+  ),
   orchestrators: tool(
-    "List the user's other orchestrators, on this hub and on paired computers that share full trust with this one, with what each works on and whether it's running: those the message tool reaches.",
+    "List the user's other orchestrators, on this hub and on paired computers that share full trust with this one, with what each works on, whether it's running and how many messages are queued there: those the message tool reaches.",
   ),
   message: tool(
-    "Send another orchestrator a message: to say you're free to take work, hand over a finding or a branch, ask what it's doing, or agree on who does what. A running one reads it between steps, an idle one starts a run for it, so send only what's worth that. It knows you're an agent, not its user. An answer comes later as a message in your chat; at most 20 an hour. For work of your own, start a worker instead.",
-    { id: { ...str, description: 'An id the orchestrators tool lists.' }, text: str },
-    ['id', 'text'],
+    "Send another orchestrator a message: to say you're free to take work, hand over a finding or a branch, ask what it's doing, or agree on who does what. An idle one starts a run for it and a running one gets it as `when` says, so send only what's worth that; it tells what became of it. It knows you're an agent, not its user. An answer comes later as a message in your chat; at most 20 an hour. For work of your own, start a worker instead.",
+    { id: { ...str, description: 'An id the orchestrators tool lists.' }, text: str, ...sending },
+    ['id'],
   ),
   stop: tool('Stop a running worker.', { id: str }, ['id']),
   move_to_repo: tool(
@@ -280,9 +297,19 @@ function planLimits(m: Model, machine: MachineState) {
   return windows(machine.usage?.[m.cli].limits)
 }
 
+/** How `send` and `message` were asked to deliver. */
+function sendingOf({ when, withdraw }: Args): Sending {
+  if (when !== undefined && !WHEN.includes(when as (typeof WHEN)[number])) throw new Error(`when: ${WHEN.join(', ')}.`)
+  return { when: when as Sending['when'], withdraw: withdraw === true }
+}
+
+/** Whether any of these windows is at the user's cutoff. */
+const usedUp = (hub: Pick<Hub, 'cutoff'>, limits?: Pick<Limit, 'usedPercent'>[]) =>
+  limits?.some(l => l.usedPercent >= hub.cutoff()) || undefined
+
 /** Each CLI's subscription on `machine`, its limits as the newest reading of any machine signed in to the same account
  * has them: one plan's quota is shared, however many machines use it. */
-function plans(hub: Pick<Hub, 'machines'>, machine: MachineState) {
+function plans(hub: Pick<Hub, 'cutoff' | 'machines'>, machine: MachineState) {
   return (['claude', 'codex'] as const).flatMap(cli => {
     const { method, plan, email } = machine.accounts?.[cli] ?? {}
     if (method !== 'subscription') return []
@@ -290,7 +317,10 @@ function plans(hub: Pick<Hub, 'machines'>, machine: MachineState) {
       o => o === machine || (!!email && o.accounts?.[cli]?.method === method && o.accounts[cli].email === email),
     )
     const usage = same.map(o => o.usage?.[cli]).toSorted((a, b) => (b?.limitsAt ?? 0) - (a?.limitsAt ?? 0))[0]
-    return [{ cli, plan, limits: windows(usage?.limits), sharedWith: same.filter(o => o !== machine).map(o => o.id) }]
+    const limits = windows(usage?.limits)
+    return [
+      { cli, plan, limits, usedUp: usedUp(hub, limits), sharedWith: same.filter(o => o !== machine).map(o => o.id) },
+    ]
   })
 }
 
@@ -325,7 +355,7 @@ type Candidate = {
 }
 /** The machines an agent of `caller`'s could start on now, best first, each with a line on why; the orchestrator still
  * decides. Its own machine first, then room: free slots, its plan's limits, CPU and memory. */
-function recommend(hub: Pick<Hub, 'machines'>, caller: TaskState, list: Candidate[]) {
+function recommend(hub: Pick<Hub, 'cutoff' | 'machines'>, caller: TaskState, list: Candidate[]) {
   const m = findModel(caller.model) ?? CATALOG.find(m => m.cli === (caller.cli ?? 'claude'))
   return list
     .flatMap(c => {
@@ -340,7 +370,7 @@ function recommend(hub: Pick<Hub, 'machines'>, caller: TaskState, list: Candidat
       const score =
         (own ? 3 : 0) +
         (2 * c.freeSlots) / c.slots +
-        (plan ? ((used ?? 0) >= 80 ? -3 : 2) : m && costBasis(m, machine) === 'local' ? 2 : 0) -
+        (plan ? (plan.usedUp ? -3 : 2) : m && costBasis(m, machine) === 'local' ? 2 : 0) -
         (busy ? 2 : 0) -
         (machine.peer ? 1 : 0) -
         (c.hasRepo ? 0 : 1)
@@ -401,7 +431,12 @@ export function runRefused(
   const { parentId } = task
   if (parentId) {
     const inChat = [...hub.tasks.values()].filter(
-      t => t.parentId && t.status === 'running' && !t.cloud === !task.cloud && root(hub, t.id) === root(hub, parentId),
+      t =>
+        t !== task &&
+        t.parentId &&
+        t.status === 'running' &&
+        !t.cloud === !task.cloud &&
+        root(hub, t.id) === root(hub, parentId),
     )
     const { cloud = AGENTS_DEFAULT, orchestrator = AGENTS_DEFAULT, chat } = hub.limits()
     if (task.cloud && inChat.length >= cloud)
@@ -418,22 +453,21 @@ export function runRefused(
   return machine && overBudget(hub, m, machine)
 }
 
-/** When `task`'s subscription has room again, if a window of its plan's limits is 90% used or more (in an hour, where
+/** When `task`'s subscription has room again, if a window of its plan's limits is at the user's cutoff (in an hour, where
  * the machine doesn't know): a loop waits for that rather than use up what's left. */
-export function limitsReset(hub: Pick<Hub, 'machines'>, task: Pick<Task, 'machineId' | 'model' | 'cli'>) {
+export function limitsReset(hub: Pick<Hub, 'cutoff' | 'machines'>, task: Pick<Task, 'machineId' | 'model' | 'cli'>) {
   const machine = hub.machines.get(task.machineId)
   const m = findModel(task.model) ?? CATALOG.find(m => m.cli === (task.cli ?? 'claude'))
-  const full = (machine && m && planLimits(m, machine))?.filter(l => l.usedPercent >= 90) ?? []
+  const full = (machine && m && planLimits(m, machine))?.filter(l => l.usedPercent >= hub.cutoff()) ?? []
   if (full.length) return Math.max(...full.map(l => Date.parse(l.resetsAt || '') || Date.now() + 3_600_000))
 }
 
 /** A model of the other family than `author`'s (Claude or OpenAI) that `machine` runs, on a subscription with room
  * left if it can, for a review that doesn't share the author's blind spots; the author's own family when the machine
  * runs no other. */
-function reviewer(author: Cli, machine?: MachineState) {
+function reviewer(hub: Pick<Hub, 'cutoff'>, author: Cli, machine?: MachineState) {
   if (!machine) return
-  const room = (m: Model) =>
-    costBasis(m, machine) === 'subscription' && !planLimits(m, machine)?.some(l => l.usedPercent >= 80)
+  const room = (m: Model) => costBasis(m, machine) === 'subscription' && !usedUp(hub, planLimits(m, machine))
   const rank = (m: Model) => (m.cli === author ? 2 : 0) + (room(m) ? 0 : 1)
   return CATALOG.filter(m => ['anthropic', 'openai'].includes(m.provider) && !unavailable(m, machine)).toSorted(
     (a, b) => rank(a) - rank(b),
@@ -630,6 +664,7 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
           input: m.modalities.in,
           costBasis: costBasis(m, machine),
           planLimits: planLimits(m, machine),
+          usedUp: usedUp(hub, planLimits(m, machine)),
           budgetLeft: budgetLeft(hub, m, machine),
           price: m.price,
           efforts: m.efforts,
@@ -646,7 +681,7 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
     const prompt = `Verify ${ref}.${args.focus ? ` Focus: ${args.focus}` : ''}`
     const author = hub.tasks.get(ref.replace('machinefish/', '')) ?? caller
     const model =
-      args.model ?? reviewer(author.cli ?? 'claude', hub.machines.get(String(args.machine ?? caller.machineId)))
+      args.model ?? reviewer(hub, author.cli ?? 'claude', hub.machines.get(String(args.machine ?? caller.machineId)))
     return startChild(hub, caller, { ...args, model }, { prompt, ref, role: 'verifier' })
   }
   if (name === 'run') {
@@ -712,9 +747,12 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
   if (name === 'send') {
     const t = child(args.id)
     if (t.closed) throw new Error(`Worker ${t.id} is closed, its worktree gone; start another.`)
+    if (t.status === 'running' || t.queue?.length)
+      return hub.pass(t, String(args.prompt ?? ''), sendingOf(args), root(hub, caller.id))
     const over = runRefused(hub, t)
     if (over) throw new Error(over)
-    if (!hub.send(t, String(args.prompt))) throw new Error(`Worker ${t.id} is still running or its machine is offline.`)
+    if (!args.prompt) throw new Error('Send a prompt: nothing runs there.')
+    if (!hub.send(t, String(args.prompt))) throw new Error(`Worker ${t.id}'s machine is offline.`)
     return summary(t)
   }
   if (name === 'orchestrators' || name === 'message') {
@@ -722,8 +760,10 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
     if (!hub.own(caller)) throw new Error(`${name} is only for the user's own chats.`)
     const text = String(args.text ?? '').trim()
     if (name === 'message') {
-      if (!text || text.length > 20_000) throw new Error('Send a text of 1 to 20,000 characters.')
-      return hub.message(caller, String(args.id), text)
+      const how = sendingOf(args)
+      if (text.length > 20_000 || (!text && !how.withdraw && how.when !== 'interrupt'))
+        throw new Error('Send a text of 1 to 20,000 characters.')
+      return hub.message(caller, String(args.id), text, how)
     }
     const others = (await hub.orchestrators()).filter(o => o.id !== root(hub, caller.id))
     return others.map(({ key, ...o }) => o)
