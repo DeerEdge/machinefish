@@ -7,6 +7,7 @@ import { copiesOf } from './copies'
 import { onPhone } from './hub'
 import { Listening } from './Listening'
 import { Logo } from './Logo'
+import { places } from './local'
 import { Machines } from './Machines'
 import { Menu, type Option } from './Menu'
 import { NeedsYou } from './NeedsYou'
@@ -47,6 +48,9 @@ export function App() {
   const { machines: reported, tasks, requests, pairing, loaded, settings, spent, notice, self } = useMachinefish()
   const machines = onPhone ? reported.map(m => ({ ...m, sessions: undefined, history: undefined })) : reported
   const networks = useNetworks()
+  useEffect(() => {
+    Object.assign(places, { machines, networks, self })
+  })
   const home = compact && !detail
 
   // Safari shrinks only the visual viewport when the keyboard opens.

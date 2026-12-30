@@ -818,6 +818,19 @@ export async function visit(key: string, message?: Extract<ClientRequest, { t: '
     hub.close()
   }
 }
+/** A connection that joined hub `key` carries others over, to its machines' servers: only for a computer it fully
+ * trusts. */
+export async function dialPorts(key: string) {
+  const { name, permission } = networks.get(key) ?? { name: 'That computer' }
+  if (permission !== 'trust')
+    throw new Error(`${name} has to give this computer full trust before its servers can be opened here.`)
+  const ws = new WebSocket(`ws://127.0.0.1:${await tunnel(key)}/ports`, { handshakeTimeout: 10_000 })
+  ws.on('error', () => {}) // one after it opened closes it, which is enough
+  await once(ws, 'open').catch(() => {
+    throw new Error(`Couldn't open it: ${name} can't be reached, or its machinefish needs an update.`)
+  })
+  return ws
+}
 /** The joined hubs whose computer and this one fully trust each other. */
 export const allies = () =>
   [...networks].flatMap(([key, n]) => (n.permission === 'trust' && trusted(key) ? [{ key, name: n.name }] : []))

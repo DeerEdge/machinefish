@@ -23,6 +23,8 @@ export type MachineInfo = {
   /** Its agent tells of its repositories (`repos`) and carries branches between machines as bundles; an older one's
    * agents start from whatever its checkout has. */
   bundles?: true
+  /** Its agent carries connections to its servers (`port.connect`), so other computers can open them as localhost. */
+  carries?: true
   /** True for Codex cloud alone, 'both' when the agent can also dispatch to Claude cloud. */
   cloud?: true | 'both'
 }
@@ -46,6 +48,13 @@ export type Port = {
   terminal?: string
   own?: true
 }
+
+/** What the two ends of a TCP connection carried over a link tell each other besides its bytes, which are framed as a
+ * terminal's: `ack`: how many went on (0: it's connected); `end`: no more will come; `close`: it's over, or failed. */
+export type PipeMessage =
+  | { t: 'port.ack'; stream: number; bytes: number }
+  | { t: 'port.end'; stream: number }
+  | { t: 'port.close'; stream: number; error?: string }
 
 /** One telemetry sample from an agent. Network rates are bytes per second since the previous sample. */
 export type Stats = {
@@ -669,6 +678,7 @@ export type AgentMessage =
   | { t: 'repo.clone'; id: number; progress?: string; path?: string; error?: string }
   /** The ports listening, answering `ports` or, after it, `port.stop`, with why that failed. */
   | { t: 'ports'; id: number; ports: Port[]; error?: string }
+  | PipeMessage
 
 /** A plugin the machine's marketplaces offer: `name@marketplace`, a short description, installs where known, and
  * whether it provides MCP servers or skills, where known. */
@@ -766,6 +776,9 @@ export type HubMessage =
   | { t: 'git.chunk'; id: number; data: string; repo?: string; branch?: string; sha?: string }
   /** Stops the process listening on `port` (SIGTERM, then SIGKILL), unless it's machinefish's own. */
   | { t: 'port.stop'; id: number; pid: number; port: number }
+  /** Connects to `port` on the machine's own localhost, carried as `stream`. */
+  | { t: 'port.connect'; stream: number; port: number }
+  | PipeMessage
 
 /** Browser → hub. */
 /** A file pasted or dropped into a chat (an image or any other), base64-encoded. */
@@ -926,6 +939,9 @@ export type ClientRequest =
   /** Answered with `ports` to this browser only. */
   | { t: 'ports'; machineId: string }
   | { t: 'port.stop'; machineId: string; pid: number; port: number }
+  /** Makes a server on another machine's localhost one on this computer's, answered with `port.opened`. `network`: the
+   * joined hub whose machine it is; `exact`: only by the same number, saying nothing if that's taken. */
+  | { t: 'port.open'; machineId: string; port: number; network?: string; exact?: boolean }
 
 /** Hub → browser. */
 export type ClientMessage =
@@ -981,6 +997,8 @@ export type ClientMessage =
   | { t: 'repo.clone'; machineId: string; url: string; progress?: string; path?: string; error?: string }
   /** `host`: where this browser reaches the machine's servers, if it can (`localhost` for the hub's own computer). */
   | { t: 'ports'; machineId: string; ports: Port[]; error?: string; host?: string }
+  /** `at`: the port on this computer that reaches it. */
+  | { t: 'port.opened'; machineId: string; port: number; network?: string; at?: number; error?: string }
 
 /** Per question of an AskUserQuestion call, the number of the option picked, or of each picked where it takes several. */
 export type Answers = (number | number[])[]

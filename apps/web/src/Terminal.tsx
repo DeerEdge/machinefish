@@ -9,6 +9,7 @@ import { flushSync } from 'react-dom'
 import d from './Dialog.module.css'
 import { hub } from './hub'
 import { LinkPicker } from './LinkPicker'
+import { localUrl } from './local'
 import s from './Terminal.module.css'
 import { attach } from './useLayout'
 
@@ -64,7 +65,11 @@ export function Terminal({ machineId, shellKey, cwd, command, focus, onScreen }:
     const fit = new FitAddon()
     xterm.loadAddon(fit)
     // A plain click only places the cursor; Cmd/Ctrl+click asks which browser to open the link in.
-    xterm.loadAddon(new WebLinksAddon((e, uri) => (e.metaKey || e.ctrlKey) && setLink(uri)))
+    xterm.loadAddon(
+      new WebLinksAddon((e, uri) => {
+        if (e.metaKey || e.ctrlKey) localUrl(uri, machineId).then(setLink, () => {})
+      }),
+    )
     xterm.open(el.current as HTMLDivElement)
     // Drawn on the GPU so heavy output stays smooth; without WebGL, or once its context is lost, xterm uses the DOM.
     try {

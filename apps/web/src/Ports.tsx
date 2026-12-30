@@ -4,6 +4,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { firstLine, titleOf } from './activity'
 import { nameOf, type Copy as Shared } from './copies'
 import { hub } from './hub'
+import { browse, carriedFrom, localUrl } from './local'
 import { duration } from './Machines'
 import s from './Ports.module.css'
 import type { Network } from './useMachinefish'
@@ -117,7 +118,7 @@ export function Ports({ copies, tasks, onOpenTask, onOpenTerminal, onBrowse }: P
         )
         // The user's servers first, machinefish's own after.
         .sort((a, b) => Number(!!a.own) - Number(!!b.own) || a.port - b.port)
-      return { ...source, name, listed, rows }
+      return { ...source, name, views: online, listed, rows }
     })
     .toSorted((a, b) => Number(b.machine.online) - Number(a.machine.online))
 
@@ -128,9 +129,7 @@ export function Ports({ copies, tasks, onOpenTask, onOpenTerminal, onBrowse }: P
     setStopping(rows => [...rows, rowKey(key, p)])
     ;(network?.hub ?? hub).send({ t: 'port.stop', machineId: machine.id, pid: p.pid, port: p.port })
   }
-  function copy(url: string) {
-    navigator.clipboard.writeText(url).then(() => setCopied(url))
-  }
+  const copy = (url: string, row: string) => navigator.clipboard.writeText(url).then(() => setCopied(row))
 
   return (
     <div className={s.view}>
@@ -156,7 +155,8 @@ export function Ports({ copies, tasks, onOpenTask, onOpenTerminal, onBrowse }: P
         </div>
         {!sources.length && <p className={s.note}>No machines connected.</p>}
         {shown.map(source => {
-          const { machine, network, name, listed, rows, key } = source
+          const { machine, network, name, views, listed, rows, key } = source
+          const carrier = views.find(v => carriedFrom({ m: v.machine, n: v.network }))
           const error = listed?.error && Date.now() - (listed.failed ?? 0) < ERROR_MS ? listed.error : ''
           return (
             <Fragment key={key}>
@@ -179,13 +179,27 @@ export function Ports({ copies, tasks, onOpenTask, onOpenTerminal, onBrowse }: P
               )}
               {rows.map(p => {
                 const url = urlOf(p, listed?.host)
-                const why = listed?.host
-                  ? `Listens on ${p.addresses.join(', ')} only, on ${machine.id}`
-                  : `${machine.id} isn't reachable from this computer`
-                const state = stopping.includes(rowKey(key, p))
+                const home = `http://localhost:${p.port}`
+                const loopback = p.addresses.some(a => a === '*' || LOOPBACK.includes(a))
+                const carried = !url && !p.own && loopback && carrier
+                const why = p.own
+                  ? "machinefish's own"
+                  : !loopback
+                    ? `Listens on ${p.addresses.join(', ')} only, on ${machine.id}`
+                    : views.some(v => !v.machine.peer && (!v.network || v.network.trusted))
+                      ? `machinefish on ${name} needs an update to open its servers here`
+                      : `${name} has to give this computer full trust to open its servers here`
+                const what = url ?? `${name}'s localhost:${p.port}`
+                const row = rowKey(key, p)
+                // Its address here: its own if this computer reaches it, else this one's localhost, carried there.
+                const then = (use: (url: string) => void) =>
+                  carried
+                    ? localUrl(home, carried.machine.id, carried.network?.hub).then(use, () => {})
+                    : use(url ?? home)
+                const state = stopping.includes(row)
                 const may = !network || network.trusted
                 return (
-                  <div key={rowKey(key, p)} className={`${s.row} ${state ? s.stopping : ''} ${p.own ? s.own : ''}`}>
+                  <div key={row} className={`${s.row} ${state ? s.stopping : ''} ${p.own ? s.own : ''}`}>
                     <span className={s.port}>{p.port}</span>
                     <span className={s.line} title={p.about}>
                       {p.own ? 'machinefish itself' : p.about || <span className={s.muted}>—</span>}
@@ -232,9 +246,9 @@ export function Ports({ copies, tasks, onOpenTask, onOpenTerminal, onBrowse }: P
                         <button
                           type="button"
                           aria-label={`Open port ${p.port}`}
-                          title={url ? `Open ${url} here` : why}
-                          disabled={!url}
-                          onClick={() => url && onBrowse(url)}
+                          title={url || carried ? `Open ${what} here` : why}
+                          disabled={!url && !carried}
+                          onClick={() => then(onBrowse)}
                         >
                           <Globe />
                         </button>
@@ -242,21 +256,25 @@ export function Ports({ copies, tasks, onOpenTask, onOpenTerminal, onBrowse }: P
                       <button
                         type="button"
                         aria-label={`Open port ${p.port} in the system browser`}
-                        title={url ? `Open ${url} in the system browser` : why}
-                        disabled={!url}
-                        onClick={() =>
-                          url && (window.machinefish ? window.machinefish.openIn(url) : window.open(url, '_blank'))
-                        }
+                        title={url || carried ? `Open ${what} in the system browser` : why}
+                        disabled={!url && !carried}
+                        onClick={() => then(browse)}
                       >
                         <ExternalLink />
                       </button>
                       <button
                         type="button"
                         aria-label={`Copy the URL of port ${p.port}`}
-                        title={url ? `Copy ${url}` : `Copy http://localhost:${p.port}, its address on ${machine.id}`}
-                        onClick={() => copy(url ?? `http://localhost:${p.port}`)}
+                        title={
+                          url
+                            ? `Copy ${url}`
+                            : carried
+                              ? `Copy an address that opens ${what} on this computer`
+                              : `Copy ${home}, its address on ${machine.id}`
+                        }
+                        onClick={() => then(url => copy(url, row))}
                       >
-                        {copied === (url ?? `http://localhost:${p.port}`) ? <Check /> : <Copy />}
+                        {copied === row ? <Check /> : <Copy />}
                       </button>
                       {!p.own && (
                         <button
