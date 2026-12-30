@@ -1,12 +1,13 @@
 import type { MachineState, PastSession, TaskState } from '@machinefish/protocol'
 import { History, Search } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AgentLogo } from './AgentLogo'
 import { hub } from './hub'
 import o from './OpenSession.module.css'
 import s from './Search.module.css'
 import { ago } from './Timeline'
+import { Now } from './useMachinefish'
 
 type Props = {
   className: string
@@ -19,6 +20,7 @@ type Props = {
 /** A sidebar row whose dialog lists the Claude Code and Codex sessions on the online machines, newest first, and opens
  * the one picked as a chat that carries it on. */
 export function OpenSession({ className, machines, tasks, onStart }: Props) {
+  const now = useContext(Now)
   const dialog = useRef<HTMLDialogElement>(null)
   // By machine, as each answers; asked anew each time the dialog opens.
   const [found, setFound] = useState<Record<string, PastSession[]>>({})
@@ -86,7 +88,7 @@ export function OpenSession({ className, machines, tasks, onStart }: Props) {
                     {session.cwd}
                   </span>
                   <time className={s.meta} dateTime={new Date(session.at).toISOString()}>
-                    {ago(session.at)}
+                    {ago(session.at, now)}
                   </time>
                 </button>
               </li>

@@ -11,7 +11,7 @@ import {
   type TaskEvent,
   type TaskState,
 } from '@machinefish/protocol'
-import { useEffect, useReducer, useState } from 'react'
+import { createContext, createElement, type ReactNode, useEffect, useMemo, useReducer, useState } from 'react'
 import { type Connection, connect, hub } from './hub'
 
 const isPartial = (e: TaskEvent) => e.type === 'partial'
@@ -108,11 +108,20 @@ function reduce(s: State, msg: ClientMessage | { t: 'closed' }): State {
   return s
 }
 
-const shown = (s: State) => ({
-  ...s,
-  machines: s.machines.toSorted((a, b) => a.id.localeCompare(b.id)),
-  tasks: Object.values(s.tasks),
-})
+const byId = (machines: MachineState[]) => machines.toSorted((a, b) => a.id.localeCompare(b.id))
+const shown = (s: State) => ({ ...s, machines: byId(s.machines), tasks: Object.values(s.tasks) })
+
+/** The time, for what's shown by how long ago it was. Read here, not from the clock: a component renders again only
+ * when something it was given or reads changes. */
+export const Now = createContext(0)
+export function Clock({ children }: { children: ReactNode }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 10_000)
+    return () => clearInterval(timer)
+  }, [])
+  return createElement(Now, { value: now }, children)
+}
 
 /** This computer's own machine, not one a paired computer shares or that joined from elsewhere. */
 export const ownMachine = (machines: MachineState[]) => machines.find(m => m.online && !m.remote && !m.peer)
@@ -130,7 +139,10 @@ export function useMachinefish() {
     const timer = setTimeout(() => dispatch({ t: 'notice', text: '' }), 10_000)
     return () => clearTimeout(timer)
   }, [state.notice])
-  return shown(state)
+  // Each by itself, so a chat's events leave what shows the machines alone, and the machines' samples the chats.
+  const machines = useMemo(() => byId(state.machines), [state.machines])
+  const tasks = useMemo(() => Object.values(state.tasks), [state.tasks])
+  return { ...state, machines, tasks }
 }
 
 /** `mutual`: each computer shares with the other, so this one may use that hub's chats; `trusted`: that hub fully

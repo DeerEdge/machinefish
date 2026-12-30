@@ -209,14 +209,20 @@ const tools = {
     ['prompt'],
   ),
   start_verifier: tool(
-    "Start a read-only verifier on a committed branch (yours by default): it runs type checks, lint and tests, checks the repo rules and reviews security, and answers PASS or FAIL with findings. Its worktree goes once it finishes. Unless you pick its model, it's one from the other family than the branch author's (Claude or OpenAI), for a second opinion. Commit before verifying.",
+    "Start a read-only verifier on a committed branch (yours by default): it works out what must hold from the request, tries to break it, runs type checks, lint and tests, checks the repo rules and security, and answers PASS or FAIL with findings. Its worktree goes once it finishes. Unless you pick its model, it's one from the other family than the branch author's (Claude or OpenAI), for a second opinion. Commit before verifying.",
     {
       ref: { ...str, description: 'Branch or commit to check; HEAD is your branch.' },
+      request: {
+        ...str,
+        description:
+          "What was asked for, in the user's own words, and what must hold; not how you built it, nor secrets. It's all the verifier knows of the intent.",
+      },
       focus: str,
       machine: str,
       repo,
       ...model,
     },
+    ['request'],
   ),
   start_orchestrator: tool(
     'Start an orchestrator on another machine (an idle one, say) for a separate project or a large part of this one; it runs its own workers and reports back like a worker. A paired computer without Full trust asks the user first.',
@@ -699,7 +705,13 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
     // terminal's is that checkout.
     const own = hub.tasks.has(caller.id) ? `machinefish/${caller.id}` : 'HEAD'
     const ref = String(args.ref ?? own).replace(/^(HEAD|@)(?=$|[~^])/, own)
-    const prompt = `Verify ${ref}.${args.focus ? ` Focus: ${args.focus}` : ''}`
+    const prompt = [
+      `Verify ${ref}.`,
+      args.request && `The request:\n${args.request}`,
+      args.focus && `Focus: ${args.focus}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n')
     const author = hub.tasks.get(ref.replace('machinefish/', '')) ?? caller
     const model =
       args.model ?? reviewer(hub, author.cli ?? 'claude', hub.machines.get(String(args.machine ?? caller.machineId)))

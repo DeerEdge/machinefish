@@ -899,6 +899,10 @@ function spawnRun(
   children.set(id, child)
   if (child.pid) writeFileSync(pidFile(id), String(child.pid))
   child.on('exit', () => rmSync(pidFile(id), { force: true }))
+  // Below the window and the user's own apps, with all it starts, so agents never make this computer feel slow.
+  try {
+    if (child.pid) os.setPriority(child.pid, 5)
+  } catch {} // already gone, or not allowed
   let told = ''
   let remote: 'running' | 'done' | 'failed' | undefined
   let saved: Promise<unknown> | undefined

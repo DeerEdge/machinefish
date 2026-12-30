@@ -14,10 +14,11 @@ import {
   ShieldX,
   X,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useContext, useEffect } from 'react'
 import { COMPUTER, type Content, contentOf, describe, firstLine, textOf } from './activity'
 import { hub } from './hub'
 import s from './Timeline.module.css'
+import { Now } from './useMachinefish'
 
 const KINDS = {
   started: [Play, 'Started'],
@@ -104,8 +105,8 @@ function milestonesOf(task: TaskState) {
   return items
 }
 
-export function ago(at: number) {
-  const min = Math.floor((Date.now() - at) / 60_000)
+export function ago(at: number, now: number) {
+  const min = Math.floor((now - at) / 60_000)
   if (min < 1) return 'now'
   return min < 60 ? `${min}m` : min < 1440 ? `${Math.floor(min / 60)}h` : `${Math.floor(min / 1440)}d`
 }
@@ -114,12 +115,7 @@ type Props = { tasks: TaskState[]; onOpen: (taskId: string) => void; onClose: ()
 
 /** Recent activity across every task, newest first; a row opens its task. */
 export function Timeline({ tasks, onOpen, onClose }: Props) {
-  // Tick so relative times move while nothing happens.
-  const [, setTick] = useState(0)
-  useEffect(() => {
-    const timer = setInterval(() => setTick(n => n + 1), 30_000)
-    return () => clearInterval(timer)
-  }, [])
+  const now = useContext(Now)
   // Milestones are in tasks' events, which load as their chats show: here the latest page of the most recently active
   // tasks, one at a time, asked again after a reconnect.
   const unloaded = tasks
@@ -160,7 +156,7 @@ export function Timeline({ tasks, onOpen, onClose }: Props) {
                   <span className={s.where}>
                     {i.task.machineId} · {i.task.repo.split('/').pop()}
                   </span>
-                  <time dateTime={new Date(i.at).toISOString()}>{ago(i.at)}</time>
+                  <time dateTime={new Date(i.at).toISOString()}>{ago(i.at, now)}</time>
                 </button>
                 {i.url && (
                   <a className={s.link} href={i.url} target="_blank" rel="noreferrer" aria-label="Open pull request">

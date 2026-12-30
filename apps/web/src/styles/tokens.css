@@ -45,6 +45,7 @@
   --usage-bar-height: 28px;
   --usage-meter-width: 48px;
   --usage-meter-height: 4px;
+  --usage-rate-width: 8ch; /* a network rate, so it doesn't push what follows as it changes */
   --core-height: 10px;
   --num-col: 64px;
   --chat-width: 760px; /* a readable line length for prose */
@@ -78,6 +79,10 @@
   --fish-eye: #ffffff;
   --fish-blush: #ff8fab;
   --logo-wag: 900ms;
+  --small-fish-1: #ffc06b;
+  --small-fish-1-tail: #e8894a;
+  --small-fish-2: #8fe0d6;
+  --small-fish-2-tail: #2f8f9c;
 
   --bg: #f5f5f4;
   --surface: #ececea;
@@ -90,6 +95,13 @@
   --warning: #c98a12;
   --success: #2e9a57;
   --pixel: rgb(40 40 70 / 0.16);
+  /* The sea along the bottom bar, from its surface down; close to the surface's lightness, as text is read over it. */
+  --sea-crest: #6fcdca;
+  --sea-1: #e6f7f2;
+  --sea-2: #d8f7ea;
+  --sea-3: #c8f0e6;
+  --sea-kelp: #3b9a72;
+  --sea-bubble: #6fcdca;
   --drop: color-mix(in srgb, var(--info) 24%, transparent); /* where a dragged block will land */
   color-scheme: light;
 }
@@ -106,6 +118,12 @@
   --warning: #f0b44a;
   --success: #4fcf7e;
   --pixel: rgb(150 170 255 / 0.22);
+  --sea-crest: #196a85;
+  --sea-1: #0a2b40;
+  --sea-2: #082133;
+  --sea-3: #061927;
+  --sea-kelp: #1c6e5c;
+  --sea-bubble: #2c98a8;
   color-scheme: dark;
 }
 

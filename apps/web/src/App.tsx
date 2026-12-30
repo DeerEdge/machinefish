@@ -131,26 +131,30 @@ export function App() {
   const startingTask = (count = 1) => {
     known.current = { ids: new Set(tasks.map(t => t.id)), left: count }
   }
-  const started = tasks.find(t => known.current && !t.parentId && !known.current.ids.has(t.id))
   useEffect(() => {
-    if (!started || !known.current) return
-    known.current.ids.add(started.id)
-    // Compared chats share the first one's view.
-    layout.open('task', started.id, { chat: known.current.chat })
-    known.current.chat ??= started.id
-    if (!--known.current.left) known.current = undefined
-    setView('Workspace')
-  }, [started, layout.open, setView])
+    for (const t of tasks) {
+      const start = known.current
+      if (!start || t.parentId || start.ids.has(t.id)) continue
+      start.ids.add(t.id)
+      // Compared chats share the first one's view.
+      layout.open('task', t.id, { chat: start.chat })
+      if (!start.chat) start.chat = t.id
+      if (!--start.left) known.current = undefined
+      setView('Workspace')
+    }
+  }, [tasks, layout.open, setView])
 
   // While the window is in the background, a chat finishing, failing or waiting on the user shows a system
   // notification, which opens it.
   const seen = useRef<{ running: Set<string>; requests: Set<string> }>(undefined)
   // Clicked later, so it opens the chat into the layout as it is by then.
   const openChat = useRef<(id: string) => void>(undefined)
-  openChat.current = id => {
-    layout.open('task', id)
-    setView('Workspace')
-  }
+  useEffect(() => {
+    openChat.current = id => {
+      layout.open('task', id)
+      setView('Workspace')
+    }
+  })
   useEffect(() => {
     if (!loaded) return
     const before = seen.current
@@ -470,7 +474,17 @@ export function App() {
         />
       )}
       {!compact && (
-        <UsageBar machines={[...machines, ...networks.flatMap(n => n.machines)]} onOpen={() => setView('Usage')} />
+        <UsageBar
+          machines={machines}
+          shared={networks.flatMap(n => n.machines)}
+          tasks={tasks}
+          requests={requests}
+          spent={spent}
+          onOpen={to => {
+            setChatsOf(undefined)
+            setView(to)
+          }}
+        />
       )}
     </div>
   )

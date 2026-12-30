@@ -64,6 +64,7 @@ import { MAC } from './Search'
 import { STARTS, Subagent, Workspace } from './Subagent'
 import { GoalList, progress } from './Tasks'
 import { touchKeyboard, useCompact } from './useCompact'
+import { Now } from './useMachinefish'
 
 type Result = { text: string; error: boolean; content: Content['content'] }
 type Tool = { block: Content; result?: Result; steps: Row[] }
@@ -450,11 +451,7 @@ function ToolStep({ tool, running }: { tool: Tool; running: boolean }) {
       )}
       {result &&
         (WEB.has(block.name ?? '') && !result.error ? (
-          <div className={s.text}>
-            <Markdown remarkPlugins={GFM} rehypePlugins={MATH} components={MARKDOWN}>
-              {math(markdownLinks(result.text))}
-            </Markdown>
-          </div>
+          <Prose text={markdownLinks(result.text)} />
         ) : (
           <pre className={result.error ? s.failed : undefined}>{truncate(result.text)}</pre>
         ))}
@@ -555,6 +552,15 @@ function CloudCard({ cli }: { cli: Cli }) {
   )
 }
 
+// A component of its own, so a chat's earlier replies aren't parsed again with each event.
+const Prose = ({ text }: { text: string }) => (
+  <div className={s.text}>
+    <Markdown remarkPlugins={GFM} rehypePlugins={MATH} components={MARKDOWN}>
+      {math(text)}
+    </Markdown>
+  </div>
+)
+
 /** `task`: the chat's, when its messages may be edited and forked. */
 function Rows({ rows, running, task }: { rows: Row[]; running: boolean; task?: TaskState }) {
   return rows.map(r =>
@@ -570,11 +576,7 @@ function Rows({ rows, running, task }: { rows: Row[]; running: boolean; task?: T
     ) : r.kind === 'prompt' && task ? (
       <Prompt key={r.key} task={task} text={r.text} />
     ) : r.kind === 'text' ? (
-      <div key={r.key} className={s.text}>
-        <Markdown remarkPlugins={GFM} rehypePlugins={MATH} components={MARKDOWN}>
-          {math(r.text)}
-        </Markdown>
-      </div>
+      <Prose key={r.key} text={r.text} />
     ) : r.kind === 'images' ? (
       <Pictures key={r.key} list={r.images} mine={r.mine} />
     ) : r.kind === 'cloud' ? (
@@ -742,6 +744,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
   // A terminal session takes the next message while it works.
   const running = task.status === 'running' && !onSend
   const { loop } = task
+  const now = useContext(Now)
   // Where the caret is while it may be after an `@` or a `/`; unset once a suggestion is picked or dismissed.
   const [caret, setCaret] = useState<number>()
   const [active, setActive] = useState(0)
@@ -785,7 +788,8 @@ function Composer({ task, focus, onSend }: ComposerProps) {
       const [first] = arg.split(/\s+/)
       const every = spanOf(first)
       const prompt = every ? arg.slice(first.length).trim() : arg
-      if (!arg) return loop ? loopLine(loop, running) : 'No loop: /loop 10m <prompt>, or /loop <prompt> at its own pace'
+      if (!arg)
+        return loop ? loopLine(loop, running, now) : 'No loop: /loop 10m <prompt>, or /loop <prompt> at its own pace'
       if (arg === 'stop') hub.send({ t: 'task.loop', id: task.id })
       else if (!prompt) return `What should run every ${first}? /loop ${first} <prompt>`
       else hub.send({ t: 'task.loop', id: task.id, loop: { prompt, every } })
@@ -885,7 +889,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
       {loop && (
         <div className={s.loop}>
           <Repeat className={s.small} />
-          <span title={loop.prompt}>{loopLine(loop, running)}</span>
+          <span title={loop.prompt}>{loopLine(loop, running, now)}</span>
           <button
             type="button"
             className={s.queueButton}
@@ -1118,7 +1122,9 @@ export function Chat({
   const follow = useRef(true)
   const first = useRef<First>({ row: null, y: 0 })
   const top = useRef(onTop)
-  top.current = onTop
+  useLayoutEffect(() => {
+    top.current = onTop
+  })
   useLayoutEffect(() => {
     const el = list.current
     if (!el) return
