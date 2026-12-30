@@ -14,6 +14,7 @@ import {
 } from '@machinefish/protocol'
 import { ArrowUp, GitFork, ListPlus, Mic, Pencil, Repeat, Square, X } from 'lucide-react'
 import {
+  type ComponentProps,
   createContext,
   type ReactNode,
   type RefObject,
@@ -60,6 +61,7 @@ import {
 import { useDictation } from './dictation'
 import { draftOf, setDraft, useDraft } from './drafts'
 import { Hub, hub, onPhone } from './hub'
+import { browse, isLocal, localUrl, OnMachine } from './local'
 import { ModelOptions } from './ModelOptions'
 import { MAC } from './Search'
 import { STARTS, Subagent, Workspace } from './Subagent'
@@ -112,6 +114,26 @@ const math = (text: string) =>
     )
     .join('')
 const URL_SCHEME = /^([a-z][\w+.-]*:|\/\/)/i
+/** A link opens outside the app, one to localhost at the machine the chat runs on. */
+function Link(props: ComponentProps<'a'>) {
+  const hub = useContext(Hub)
+  const machine = useContext(OnMachine)
+  const { href } = props
+  return (
+    <a
+      {...props}
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      onClick={e => {
+        if (!isLocal(href) || onPhone) return
+        e.preventDefault()
+        e.stopPropagation()
+        localUrl(href, machine, hub).then(browse, () => {})
+      }}
+    />
+  )
+}
 const MARKDOWN: Components = {
   // A paragraph of nothing but images is a gallery.
   p: ({ node, children }) =>
@@ -127,7 +149,7 @@ const MARKDOWN: Components = {
         {props.children} <Thumb picture={atPath(props.href)} />
       </>
     ) : (
-      <a {...props} target="_blank" rel="noreferrer" />
+      <Link {...props} />
     ),
   img: ({ src, alt }) =>
     /^https:\/\//i.test(String(src)) ? (
@@ -150,6 +172,13 @@ const MARKDOWN: Components = {
     ),
   code: ({ node: _, className, children, ...props }) => {
     const lang = /language-(\S+)/.exec(className ?? '')?.[1]
+    // Agents often write a server's address as code.
+    if (isLocal(children) && !/\s/.test(children))
+      return (
+        <Link href={children}>
+          <code>{children}</code>
+        </Link>
+      )
     return (
       <>
         {lang && <span className={s.lang}>{lang}</span>}
@@ -1151,15 +1180,17 @@ export function Chat({
           seen(list, first, onTop)
         }}
       >
-        <ChatTask value={task.id}>
-          <Answering value={readOnly ? undefined : onAnswer}>
-            <Rows
-              rows={rows}
-              running={task.status === 'running'}
-              task={readOnly || props.onSend || task.closed ? undefined : task}
-            />
-          </Answering>
-        </ChatTask>
+        <OnMachine value={task.machineId}>
+          <ChatTask value={task.id}>
+            <Answering value={readOnly ? undefined : onAnswer}>
+              <Rows
+                rows={rows}
+                running={task.status === 'running'}
+                task={readOnly || props.onSend || task.closed ? undefined : task}
+              />
+            </Answering>
+          </ChatTask>
+        </OnMachine>
         {task.status === 'running' && !live?.text && (
           <p className={s.working} aria-live="polite">
             <i className={s.dot} data-status="running" />{' '}

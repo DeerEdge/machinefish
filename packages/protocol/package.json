@@ -2,5 +2,8 @@
   "name": "@machinefish/protocol",
   "private": true,
   "type": "module",
-  "exports": "./src/index.ts"
+  "exports": {
+    ".": "./src/index.ts",
+    "./pipe": "./src/pipe.ts"
+  }
 }

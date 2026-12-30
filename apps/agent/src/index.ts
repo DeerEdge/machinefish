@@ -24,6 +24,7 @@ import {
   stat,
   writeFile,
 } from 'node:fs/promises'
+import { Socket } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -78,6 +79,7 @@ import {
   type TerminalSession,
   unframe,
 } from '@machinefish/protocol'
+import { pipes } from '@machinefish/protocol/pipe'
 import { type IPty, spawn } from 'node-pty'
 import { WebSocket } from 'ws'
 import {
@@ -381,6 +383,7 @@ const info: MachineInfo = {
   home: os.homedir(),
   steers: true,
   bundles: true,
+  carries: SHARED ? undefined : true,
   // A paired computer's code mustn't go out on this machine's accounts.
   cloud: SHARED ? undefined : 'both',
 }
@@ -2786,6 +2789,35 @@ async function reportPorts(id: number, stop?: { pid: number; port: number }) {
   send({ t: 'ports', id, ports: listed, error })
 }
 
+// Connections other computers have to servers here, over the hub.
+const carried = pipes(data => hub?.readyState === WebSocket.OPEN && hub.send(data))
+// Ports found to be the user's own servers, until when: a page opens many connections, and each look takes a while.
+const servers = new Map<number, number>()
+/** Refuses a port that isn't one Ports lists, and machinefish's own, through which another computer could do here
+ * whatever the user can. */
+async function mayCarry(port: number) {
+  if (SHARED) throw new Error("This computer's servers are for its own hub to open.")
+  if ((servers.get(port) ?? 0) > Date.now()) return
+  let on = (await ports()).filter(p => p.port === port)
+  if (!on.length) {
+    // It may have started since the last look.
+    scan = undefined
+    on = (await ports()).filter(p => p.port === port)
+  }
+  if (!on.length) throw new Error(`Nothing listens on port ${port} on ${info.id} any more.`)
+  if (on.some(p => p.own)) throw new Error(`Port ${port} on ${info.id} is machinefish's own.`)
+  servers.set(port, Date.now() + 30_000)
+}
+function carry(stream: number, port: number) {
+  const socket = new Socket({ allowHalfOpen: true })
+  // `localhost`, whichever of its addresses the server took.
+  const ready = mayCarry(port).then(
+    () => void socket.connect({ port, host: 'localhost' }, () => carried.tell({ t: 'port.ack', stream, bytes: 0 })),
+    e => void socket.destroy(e),
+  )
+  carried.add(stream, socket, ready)
+}
+
 function connect(attempt = 0) {
   // A hub on another computer lets the agent in only with its join token.
   const token = process.env.MACHINEFISH_TOKEN
@@ -2823,7 +2855,8 @@ function connect(attempt = 0) {
     tell = false
     if (binary) {
       const { stream, data: bytes } = unframe(data as Buffer)
-      return streamShells.get(stream)?.pty.write(Buffer.from(bytes))
+      const shell = streamShells.get(stream)
+      return shell ? shell.pty.write(Buffer.from(bytes)) : carried.bytes(data as Buffer)
     }
     const msg = JSON.parse(String(data)) as HubMessage
     if (msg.t === 'settings') {
@@ -3162,13 +3195,17 @@ function connect(attempt = 0) {
       })
     } else if (msg.t === 'ports') reportPorts(msg.id)
     else if (msg.t === 'port.stop') reportPorts(msg.id, msg)
+    else if (msg.t === 'port.connect') carry(msg.stream, msg.port)
     else if (msg.t === 'term.resize') streamShells.get(msg.stream)?.pty.resize(msg.cols, msg.rows)
     else if (msg.t === 'term.kill') {
       // Closing the block forgets the shell, saved state included.
       checking.delete(msg.key)
       shells.get(msg.key)?.pty.kill()
       dirty = saved.delete(msg.key) || dirty
-    } else detach(msg.stream)
+    } else {
+      detach(msg.stream)
+      carried.take(msg)
+    }
   })
   // Logged once per outage; retries follow via 'close'.
   ws.on('error', e => {
@@ -3181,6 +3218,7 @@ function connect(attempt = 0) {
       tell = true
     }
     for (const stream of [...streamShells.keys()]) detach(stream)
+    carried.end()
     for (const w of watches.values()) w.stop?.()
     watches.clear()
     transfer = undefined

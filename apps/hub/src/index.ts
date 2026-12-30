@@ -48,6 +48,7 @@ import {
   originOf,
   type Pairing,
   type PastSession,
+  type PipeMessage,
   PLAN_CUTOFF,
   PLUGIN_ID,
   PROVIDERS,
@@ -66,6 +67,7 @@ import {
   type TerminalSession,
   unframe,
 } from '@machinefish/protocol'
+import { pipes } from '@machinefish/protocol/pipe'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
 import {
   brief,
@@ -102,6 +104,7 @@ import {
   visit,
 } from './p2p.ts'
 import { openPhone } from './phone.ts'
+import { openPort } from './ports.ts'
 import { openTrigger } from './trigger.ts'
 
 const HISTORY = 60
@@ -149,8 +152,10 @@ const agents = new WebSocketServer({ noServer: true })
 const clients = new WebSocketServer({ noServer: true })
 // This computer's views of hubs it joined.
 const views = new WebSocketServer({ noServer: true })
+// What fully trusted computers have connections to this hub's machines' servers carried over.
+const carriers = new WebSocketServer({ noServer: true })
 
-const json = (ws: WebSocket, msg: ClientMessage | HubMessage) =>
+const json = (ws: WebSocket, msg: ClientMessage | HubMessage | PipeMessage) =>
   ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(msg))
 const broadcast = (msg: ClientMessage) => {
   for (const ws of clients.clients) json(ws, msg)
@@ -1665,6 +1670,59 @@ function endStreams(match: (s: { client: WebSocket; agent: WebSocket }) => boole
   }
 }
 
+/** Passes on what `client` sends of the connections it has carried to servers on this hub's machines. */
+function carryFor(client: WebSocket, data: string | Uint8Array) {
+  if (typeof data !== 'string') {
+    const s = streams.get(unframe(data).stream)
+    if (s?.client === client) s.agent.send(data)
+    return
+  }
+  const msg: PipeMessage | { t: 'port.connect'; stream: number; machineId: string; port: number } | undefined =
+    parse(data)
+  if (!msg || !Number.isInteger(msg.stream)) return
+  const s = streams.get(msg.stream)
+  if (msg.t !== 'port.connect') {
+    if (s?.client !== client) return
+    if (msg.t === 'port.close') streams.delete(msg.stream)
+    return json(s.agent, msg)
+  }
+  const { stream, machineId, port } = msg
+  const agent = agentSockets.get(machineId)
+  const error = !agent
+    ? `${machineId} is offline.`
+    : // Another computer shares it with this hub, for chats: its servers are for its own hub to open.
+      via.has(agent)
+      ? `Pair with ${machineId} and get its full trust to open its servers here.`
+      : !machines.get(machineId)?.carries
+        ? `machinefish on ${machineId} needs an update to open its servers here.`
+        : undefined
+  // Nor a number this hub counts up to for its terminals.
+  if (!agent || error || s || stream < 2 ** 31 || stream >= 2 ** 32)
+    return json(client, { t: 'port.close', stream, error })
+  streams.set(stream, { client, agent })
+  json(agent, { t: 'port.connect', stream, port })
+}
+// This computer's own end of those connections, in place of a socket.
+const own = {
+  pipes: pipes(data => carryFor(self, data)),
+  post: (data: string | Uint8Array) => carryFor(self, data),
+}
+const self = {
+  readyState: WebSocket.OPEN,
+  send: (data: string | Uint8Array) =>
+    typeof data === 'string' ? own.pipes.take(JSON.parse(data)) : own.pipes.bytes(data),
+} as WebSocket
+carriers.on('connection', ws => {
+  ws.on('message', (data, binary) => {
+    try {
+      carryFor(ws, binary ? (data as Buffer) : String(data))
+    } catch {
+      ws.terminate() // a bad message ends the link rather than the hub
+    }
+  })
+  ws.on('close', () => endStreams(s => s.client === ws, 'agent'))
+})
+
 // The steers agents sent back that are queued already, by key, as an agent resends one the hub didn't acknowledge.
 const requeued = new Set<string>()
 agents.on('connection', (ws, req: IncomingMessage) => {
@@ -1989,10 +2047,10 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       if (w?.agent === ws && Array.isArray(msg.events))
         json(w.client, { t: 'session.events', ref: w.ref, events: msg.events })
       return
-    } else if (msg.t === 'term.exit') {
+    } else if (msg.t === 'term.exit' || msg.t === 'port.close' || msg.t === 'port.ack' || msg.t === 'port.end') {
       const s = streams.get(msg.stream)
       if (s?.agent !== ws) return
-      streams.delete(msg.stream)
+      if (msg.t === 'term.exit' || msg.t === 'port.close') streams.delete(msg.stream)
       return json(s.client, msg)
     } else if (msg.t === 'config') {
       if (via.has(ws)) return
@@ -2211,6 +2269,16 @@ clients.on('connection', ws => {
       // An agent from before ports never answers; a browser polling it would pile these up.
       setTimeout(() => folderRequests.delete(id), PORTS_WAIT)
       json(agent, msg.t === 'ports' ? { t: 'ports', id } : { t: 'port.stop', id, pid: msg.pid, port: msg.port })
+    } else if (msg.t === 'port.open') {
+      const { machineId, port, network, exact } = msg
+      if (!Number.isInteger(port) || port < 1 || port > 65_535) return
+      openPort(own, machineId, port, network, exact).then(
+        at => json(ws, { t: 'port.opened', machineId, port, network, at }),
+        e => {
+          json(ws, { t: 'port.opened', machineId, port, network, error: e.message })
+          if (!exact) json(ws, { t: 'notice', text: e.message })
+        },
+      )
     } else if (msg.t === 'folder.add') {
       if (agentSockets.has(msg.machineId) && typeof msg.path === 'string' && msg.path)
         addFolder(msg.machineId, msg.path)
@@ -2706,7 +2774,7 @@ const server = createServer(async (req, res) => {
 server.on('upgrade', (req, socket, head) => {
   socket.on('error', () => {}) // one dropped before it's answered mustn't stop the hub
   const network = /^\/network\/([0-9a-f]{64})\/client$/.exec(req.url ?? '')?.[1]
-  const wss = network ? views : { '/agent': agents, '/client': clients }[req.url ?? '']
+  const wss = network ? views : { '/agent': agents, '/client': clients, '/ports': carriers }[req.url ?? '']
   // Browsers always send Origin, so this stops any web page you visit from driving the hub (terminals, pushes).
   // Agents aren't browsers and send none, nor do a paired computer's connections, so a page can't use its tunnel
   // (through DNS rebinding) either.
@@ -2718,6 +2786,8 @@ server.on('upgrade', (req, socket, head) => {
       console.error(`p2p: refused a paired computer's connection ${wss ? 'from a web page' : 'to an unknown path'}`)
     return socket.destroy()
   }
+  // Connections to servers here only for a computer the user fully trusts, as its chats may do as much.
+  if (wss === carriers && !trusted(peer)) return socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n')
   // Another computer may only join as an agent, with the token or paired over the DHT with permission to share, or
   // view this hub, paired with permission to read.
   // A phone, once paired, may only open the UI's connections: an agent's token doesn't work through its address.
@@ -2726,7 +2796,7 @@ server.on('upgrade', (req, socket, head) => {
   if (
     byPhone
       ? !phoneId
-      : !local(req) && !(wss === agents ? joins(req) || may(req, 'share') : wss === clients && may(req, 'read'))
+      : !local(req) && !(wss === agents ? joins(req) || may(req, 'share') : wss !== views && may(req, 'read'))
   ) {
     if (peer) console.error(`p2p: refused a paired computer's ${wss === agents ? 'agent' : 'view'}: not allowed`)
     return socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n')
