@@ -1,5 +1,4 @@
 .bar {
-  --glass: var(--surface);
   grid-column: 1 / -1;
   position: relative;
   display: flex;
@@ -13,17 +12,37 @@
   white-space: nowrap;
 }
 
-.bar[data-sea="sea"] {
-  --glass: var(--sea-2);
+.bar:not([data-sea="off"]) {
+  --bar: var(--sea);
+  --ink: 1;
+  background: var(--bar);
 }
 
-.sea {
+.bar[data-sea="color"] {
+  --bar: var(--bar-color);
+  --ink: var(--bar-ink);
+}
+
+/* Speckles a little lighter than the bar, or darker on a light one. */
+.bar:not([data-sea="off"])::before {
+  content: "";
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
-  image-rendering: pixelated;
   pointer-events: none;
+  background: oklch(from var(--bar) calc(l - 0.18 + 0.44 * var(--ink)) c h);
+  mask:
+    url("./styles/pixels.svg") 0 0 / 128px,
+    url("./styles/pixels.svg") 50px 20px / 192px;
+}
+
+/* What's read over the bar goes light on a dark color and dark on a light one, whatever the theme. */
+.bar:not([data-sea="off"]) :is(.widgets, .customize > button) {
+  --text: oklch(from var(--bar) calc(0.14 + 0.84 * var(--ink)) calc(c * 0.15) h);
+  --muted: oklch(from var(--bar) calc(0.22 + 0.67 * var(--ink)) calc(c * 0.4) h);
+  --hover: color-mix(in srgb, var(--text) 20%, var(--bar));
+  --info: oklch(from var(--bar) calc(0.32 + 0.5 * var(--ink)) calc(c * 1.3) h);
+  --warning: oklch(from var(--bar) calc(0.36 + 0.46 * var(--ink)) 0.15 75);
+  --danger: oklch(from var(--bar) calc(0.36 + 0.42 * var(--ink)) 0.17 30);
 }
 
 /* Widgets with no room left wrap to a line that's clipped, so none is cut in half. */
@@ -46,7 +65,7 @@
 .customize > button {
   display: flex;
   align-items: center;
-  gap: var(--space-4);
+  gap: var(--space-2);
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-sm);
   background: none;
@@ -54,9 +73,9 @@
   font-size: inherit;
 }
 
-/* The fish pass dimly behind what's read. */
+/* The speckles stay dim behind what's read. */
 .bar:not([data-sea="off"]) :is(.widget, .customize > button) {
-  background: color-mix(in srgb, var(--glass) 80%, transparent);
+  background: color-mix(in srgb, var(--bar) 80%, transparent);
 }
 
 .bar :is(button.widget, .customize > button):hover {
@@ -74,10 +93,6 @@
 
 .customize {
   position: relative;
-}
-
-.customize > button {
-  gap: var(--space-2);
 }
 
 .customize .popover {
@@ -162,6 +177,14 @@
   padding: 0 var(--space-3) var(--space-2);
 }
 
+.popover input[type="color"] {
+  width: var(--space-5);
+  height: var(--icon);
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
 .popover fieldset legend {
   margin-inline: 0;
 }
@@ -170,6 +193,10 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+}
+
+.window + .window {
+  margin-left: var(--space-3);
 }
 
 .meter {

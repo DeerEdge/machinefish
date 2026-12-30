@@ -5,6 +5,7 @@ import { firstLine, titleOf } from './activity'
 import { Blocks } from './Blocks'
 import { copiesOf } from './copies'
 import { onPhone } from './hub'
+import { Listening } from './Listening'
 import { Logo } from './Logo'
 import { Machines } from './Machines'
 import { Menu, type Option } from './Menu'
@@ -17,6 +18,7 @@ import { notifying, Settings } from './Settings'
 import { Sidebar } from './Sidebar'
 import { Tasks } from './Tasks'
 import { Timeline } from './Timeline'
+import { useTheme } from './theme'
 import { UpdateNotice } from './UpdateNotice'
 import u from './UpdateNotice.module.css'
 import { Usage } from './Usage'
@@ -26,13 +28,6 @@ import { sessionBlock, useLayout } from './useLayout'
 import { startingMachine, useMachinefish, useNetworks } from './useMachinefish'
 
 const views = onPhone ? (['Workspace'] as const) : (['Workspace', 'Machines', 'Plugins', 'Settings', 'Ports'] as const)
-type Theme = 'light' | 'dark'
-
-function initialTheme(): Theme {
-  const saved = localStorage.getItem('theme')
-  if (saved === 'light' || saved === 'dark') return saved
-  return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-}
 
 export function App() {
   type View = (typeof views)[number] | 'Usage' | 'Tasks'
@@ -47,7 +42,7 @@ export function App() {
   const [chatsOf, setChatsOf] = useState<string>()
   const [timeline, setTimeline] = useState(() => localStorage.getItem('timeline') === 'open')
   useEffect(() => localStorage.setItem('timeline', timeline ? 'open' : 'closed'), [timeline])
-  const [theme, setTheme] = useState(initialTheme)
+  const theme = useTheme()
   const [searching, setSearching] = useState(false)
   const { machines: reported, tasks, requests, pairing, loaded, settings, spent, notice, self } = useMachinefish()
   const machines = onPhone ? reported.map(m => ({ ...m, sessions: undefined, history: undefined })) : reported
@@ -218,11 +213,6 @@ export function App() {
     }
   }, [loaded])
 
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme
-    localStorage.setItem('theme', theme)
-  }, [theme])
-
   const menu: Option[] = [
     ['Tasks', 'Tasks'],
     ['Usage', 'Usage'],
@@ -244,7 +234,7 @@ export function App() {
       ? [...tasks, ...networks.flatMap(n => n.tasks)].find(t => t.id === focused.target)
       : undefined
   const [historyOpen, setHistoryOpen] = useState(false)
-  const toggleTheme = () => setTheme(theme === 'dark' ? 'light' : 'dark')
+  const toggleTheme = () => theme.change({ mode: theme.dark ? 'light' : 'dark' })
   const newTerminal = () =>
     terminalOn &&
     openTerminal(terminalOn.id, {
@@ -300,6 +290,7 @@ export function App() {
           </>
         )}
         {compact && <span className={s.spacer} />}
+        <Listening tasks={tasks} />
         <NeedsYou requests={requests} pairing={onPhone ? [] : pairing} tasks={tasks} />
         {compact ? (
           <Menu
@@ -422,7 +413,7 @@ export function App() {
         ) : view === 'Plugins' ? (
           <Plugins machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
         ) : view === 'Settings' ? (
-          <Settings settings={settings} machines={machines} tasks={tasks} />
+          <Settings settings={settings} machines={machines} tasks={tasks} theme={theme} />
         ) : view === 'Ports' ? (
           <Ports
             copies={copiesOf(machines, networks, self).copies}

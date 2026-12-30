@@ -58,6 +58,7 @@ import {
   Thumb,
 } from './ChatImage'
 import { useDictation } from './dictation'
+import { draftOf, setDraft, useDraft } from './drafts'
 import { Hub, hub, onPhone } from './hub'
 import { ModelOptions } from './ModelOptions'
 import { MAC } from './Search'
@@ -721,12 +722,19 @@ function reveal(el: HTMLElement | null) {
     )
 }
 
-type ComposerProps = { task: TaskState; focus: boolean; onSend?: (text: string, images: Image[]) => boolean }
+type ComposerProps = {
+  task: TaskState
+  focus: boolean
+  draft?: string
+  onSend?: (text: string, images: Image[]) => boolean
+}
 
-/** `onSend`: where a terminal session's chat sends its messages, rather than the task's run. */
-function Composer({ task, focus, onSend }: ComposerProps) {
-  const [text, setText] = useState('')
-  const [images, setImages] = useState<(Image & { url: string })[]>([])
+/** `onSend`: where a terminal session's chat sends its messages, rather than the task's run; `draft`: what its unsent
+ * text is kept under, as such a task has no id. */
+function Composer({ task, focus, onSend, ...props }: ComposerProps) {
+  const draft = props.draft ?? task.id
+  const { text, images } = useDraft(draft)
+  const setText = (text: string) => setDraft(draft, { text })
   const [dropping, setDropping] = useState(false)
   const [note, setNote] = useState('')
   const field = useRef<HTMLTextAreaElement>(null)
@@ -736,7 +744,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
   useEffect(() => {
     if (focusOnOpen.current) field.current?.focus()
   }, [])
-  const mic = useDictation(setText)
+  const mic = useDictation(draft)
   const { machines, tasks } = useContext(Workspace)
   const hub = useContext(Hub)
   const machine = machines.find(m => m.id === task.machineId)
@@ -816,9 +824,8 @@ function Composer({ task, focus, onSend }: ComposerProps) {
       const reader = new FileReader()
       reader.onload = () => {
         const url = String(reader.result)
-        setImages(list =>
-          [...list, { name: file.name, data: url.slice(url.indexOf(',') + 1), url }].slice(0, MAX_FILES),
-        )
+        const image = { name: file.name, data: url.slice(url.indexOf(',') + 1), url }
+        setDraft(draft, { images: [...draftOf(draft).images, image].slice(0, MAX_FILES) })
       }
       reader.readAsDataURL(file)
     }
@@ -854,14 +861,13 @@ function Composer({ task, focus, onSend }: ComposerProps) {
         )
     if (!ok) return
     mic.cancel()
-    setText('')
-    setImages([])
+    setDraft(draft, { text: '', images: [] })
     setNote('')
   }
   // Back into the box, before what's typed there, to send again once edited.
   const edit = (q: { id: string; prompt: string }) => {
     hub.send({ t: 'task.unqueue', id: task.id, item: q.id })
-    setText(t => (t ? `${q.prompt}\n${t}` : q.prompt))
+    setText(text ? `${q.prompt}\n${text}` : q.prompt)
     field.current?.focus()
   }
   return (
@@ -958,7 +964,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
               className={s.image}
               aria-label={`Remove ${image.name}`}
               title={`Remove ${image.name}`}
-              onClick={() => setImages(list => list.filter((_, j) => j !== i))}
+              onClick={() => setDraft(draft, { images: images.filter((_, j) => j !== i) })}
             >
               {image.url.startsWith('data:image/') ? (
                 <img src={image.url} alt={image.name} />
@@ -1054,7 +1060,7 @@ function Composer({ task, focus, onSend }: ComposerProps) {
             title={
               window.machinefish ? 'Dictate (transcribed on this computer)' : "Dictate (your browser's speech service)"
             }
-            onClick={() => field.current && mic.toggle(field.current)}
+            onClick={mic.toggle}
           >
             <Mic />
           </button>

@@ -79,11 +79,11 @@
   --fish-eye: #ffffff;
   --fish-blush: #ff8fab;
   --logo-wag: 900ms;
-  --small-fish-1: #ffc06b;
-  --small-fish-1-tail: #e8894a;
-  --small-fish-2: #8fe0d6;
-  --small-fish-2-tail: #2f8f9c;
+  --sea: #0b2a4a; /* the bottom bar, in both themes too */
+}
 
+:root,
+[data-palette="classic"] {
   --bg: #f5f5f4;
   --surface: #ececea;
   --raised: #fff;
@@ -95,18 +95,12 @@
   --warning: #c98a12;
   --success: #2e9a57;
   --pixel: rgb(40 40 70 / 0.16);
-  /* The sea along the bottom bar, from its surface down; close to the surface's lightness, as text is read over it. */
-  --sea-crest: #6fcdca;
-  --sea-1: #e6f7f2;
-  --sea-2: #d8f7ea;
-  --sea-3: #c8f0e6;
-  --sea-kelp: #3b9a72;
-  --sea-bubble: #6fcdca;
   --drop: color-mix(in srgb, var(--info) 24%, transparent); /* where a dragged block will land */
   color-scheme: light;
 }
 
-[data-theme="dark"] {
+[data-theme="dark"],
+[data-theme="dark"] [data-palette="classic"] {
   --bg: #141414;
   --surface: #1a1a1a;
   --raised: #1e1e1e;
@@ -118,13 +112,56 @@
   --warning: #f0b44a;
   --success: #4fcf7e;
   --pixel: rgb(150 170 255 / 0.22);
-  --sea-crest: #196a85;
-  --sea-1: #0a2b40;
-  --sea-2: #082133;
-  --sea-3: #061927;
-  --sea-kelp: #1c6e5c;
-  --sea-bubble: #2c98a8;
   color-scheme: dark;
+}
+
+/* The other themes: a hue for the grays and one for the accent, each in light and dark. */
+[data-palette="ocean"] {
+  --hue: 235;
+  --accent: 235;
+}
+
+[data-palette="kelp"] {
+  --hue: 165;
+  --accent: 178;
+}
+
+[data-palette="coral"] {
+  --hue: 25;
+  --accent: 5;
+}
+
+[data-palette="plum"] {
+  --hue: 310;
+  --accent: 305;
+}
+
+[data-palette="sand"] {
+  --hue: 80;
+  --accent: 255;
+}
+
+[data-palette]:not([data-palette="classic"]) {
+  --bg: oklch(0.965 0.014 var(--hue));
+  --surface: oklch(0.935 0.022 var(--hue));
+  --raised: oklch(0.99 0.006 var(--hue));
+  --hover: oklch(0.905 0.028 var(--hue));
+  --text: oklch(0.23 0.03 var(--hue));
+  --muted: oklch(0.52 0.035 var(--hue));
+  --info: oklch(0.54 0.15 var(--accent));
+  --pixel: oklch(0.4 0.09 var(--accent) / 0.18);
+}
+
+[data-theme="dark"][data-palette]:not([data-palette="classic"]),
+[data-theme="dark"] [data-palette]:not([data-palette="classic"]) {
+  --bg: oklch(0.19 0.026 var(--hue));
+  --surface: oklch(0.215 0.03 var(--hue));
+  --raised: oklch(0.24 0.033 var(--hue));
+  --hover: oklch(0.29 0.038 var(--hue));
+  --text: oklch(0.94 0.012 var(--hue));
+  --muted: oklch(0.68 0.03 var(--hue));
+  --info: oklch(0.76 0.12 var(--accent));
+  --pixel: oklch(0.78 0.09 var(--accent) / 0.22);
 }
 
 @media (max-width: 640px) {

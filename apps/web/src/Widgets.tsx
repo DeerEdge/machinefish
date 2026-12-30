@@ -53,12 +53,17 @@ export type WidgetId = keyof typeof WIDGETS
 export const widget = (id: WidgetId): Widget => WIDGETS[id]
 const ids = Object.keys(WIDGETS) as WidgetId[]
 
-const SEAS = { sea: 'Sea', fish: 'Just fish', off: 'Off' }
-export type SeaChoice = keyof typeof SEAS
-const seas = Object.keys(SEAS) as SeaChoice[]
+const BACKGROUNDS = { sea: 'Sea', off: 'Off', color: 'Color' }
+type Background = keyof typeof BACKGROUNDS
+const backgrounds = Object.keys(BACKGROUNDS) as Background[]
 
-type Choice = { shown: WidgetId[]; sea: SeaChoice }
-const DEFAULT: Choice = { shown: ['claude-5h', 'claude-7d', 'codex-5h', 'codex-7d', 'agents'], sea: 'sea' }
+/** `color`: the one picked for the Color background, as #rrggbb. */
+type Choice = { shown: WidgetId[]; sea: Background; color: string }
+const DEFAULT: Choice = {
+  shown: ['claude-5h', 'claude-7d', 'codex-5h', 'codex-7d', 'agents'],
+  sea: 'sea',
+  color: '#3d2466',
+}
 
 /** What was picked, less anything this version doesn't know. */
 function load(): Choice {
@@ -69,11 +74,18 @@ function load(): Choice {
       shown: Array.isArray(saved.shown)
         ? [...new Set<WidgetId>(saved.shown)].filter(id => ids.includes(id))
         : DEFAULT.shown,
-      sea: seas.find(v => v === saved.sea) ?? DEFAULT.sea,
+      sea: backgrounds.find(v => v === saved.sea) ?? DEFAULT.sea,
+      color: /^#[\da-f]{6}$/i.test(saved.color) ? saved.color : DEFAULT.color,
     }
   } catch {
     return DEFAULT
   }
+}
+
+/** 1 where light text reads better over the color, 0 where dark does. */
+function ink(color: string) {
+  const [r, g, b] = [1, 3, 5].map(i => (Number.parseInt(color.slice(i, i + 2), 16) / 255) ** 2.2)
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.18 ? 1 : 0
 }
 
 export function useWidgets() {
@@ -83,6 +95,15 @@ export function useWidgets() {
     if (choice === DEFAULT) localStorage.removeItem('widgets')
     else localStorage.setItem('widgets', JSON.stringify(choice))
   }, [choice])
+  const { color } = choice
+  useEffect(() => {
+    const sheet = new CSSStyleSheet()
+    sheet.replaceSync(`:root { --bar-color: ${color}; --bar-ink: ${ink(color)} }`)
+    document.adoptedStyleSheets.push(sheet)
+    return () => {
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== sheet)
+    }
+  }, [color])
   const change = useCallback((next?: Partial<Choice>) => setChoice(old => (next ? { ...old, ...next } : DEFAULT)), [])
   return [choice, change] as const
 }
@@ -94,7 +115,7 @@ type Props = Choice & {
 }
 
 /** Picks and orders the bar's widgets, in a popover above its button. */
-export const Customize = memo(({ shown, sea, missing, onChange }: Props) => {
+export const Customize = memo(({ shown, sea, color, missing, onChange }: Props) => {
   const id = useId()
   const [dragged, setDragged] = useState<WidgetId>()
   const move = (from: WidgetId, to: number) => {
@@ -175,13 +196,19 @@ export const Customize = memo(({ shown, sea, missing, onChange }: Props) => {
         </ul>
         <footer>
           <fieldset>
-            <legend>The sea, just for fun</legend>
-            {seas.map(v => (
+            <legend>Background</legend>
+            {backgrounds.map(v => (
               <label key={v}>
                 <input type="radio" name={id} checked={v === sea} onChange={() => onChange({ sea: v })} />
-                {SEAS[v]}
+                {BACKGROUNDS[v]}
               </label>
             ))}
+            <input
+              type="color"
+              aria-label="Background color"
+              value={color}
+              onChange={e => onChange({ sea: 'color', color: e.target.value })}
+            />
           </fieldset>
           <button type="button" onClick={() => onChange()}>
             Reset

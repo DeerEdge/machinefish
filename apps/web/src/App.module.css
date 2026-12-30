@@ -52,6 +52,19 @@
   flex: 1;
 }
 
+.listening {
+  min-width: 0;
+  max-width: var(--sidebar-width);
+  background: var(--danger);
+  color: var(--raised);
+}
+
+.listening span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .toggle[aria-pressed="true"] {
   color: var(--info);
 }
