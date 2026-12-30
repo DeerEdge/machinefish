@@ -71,6 +71,7 @@ export function SessionChat({ machineId, machine, shellKey, worker, focus, readO
     <Chat
       task={task}
       focus={focus}
+      draft={`${machineId}/${shellKey}`}
       readOnly={readOnly || !!worker || !session}
       onSend={(text, images) => hub.send({ t: 'session.send', machineId, key: shellKey, text, images })}
       onAnswer={(id, answers) => hub.send({ t: 'session.answer', machineId, key: shellKey, id, answers })}

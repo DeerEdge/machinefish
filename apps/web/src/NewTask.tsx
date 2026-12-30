@@ -15,6 +15,7 @@ import { type ReactNode, useContext, useEffect, useId, useRef, useState } from '
 import { createPortal } from 'react-dom'
 import { useCloud } from './CloudSetup'
 import s from './Dialog.module.css'
+import { setDraft, useDraft } from './drafts'
 import { Hub, onPhone } from './hub'
 import type { Run } from './Machines'
 import { ModelOptions } from './ModelOptions'
@@ -199,18 +200,24 @@ function TaskForm({
   const ready =
     !(triggerless && known) && !problem && !off && !rivalOff && !same && (checked !== undefined || unanswered)
 
-  function submit(form: FormData) {
-    for (const pick of rival ? [choice, rival] : [choice])
-      hub.send({
+  // A folder's own form keeps its own prompt.
+  const draft = start?.folder ? `new:${start.machine}:${start.folder}` : 'new'
+  const { text } = useDraft(draft)
+  function submit() {
+    for (const pick of rival ? [choice, rival] : [choice]) {
+      const sent = hub.send({
         t: 'task.start',
         machineId: machine,
         // As the agent resolved it (home as `~`, a subfolder as its repository), so equal folders group as one.
         repo: checked?.root ?? checked?.path ?? repo,
-        prompt: String(form.get('prompt')),
+        prompt: text,
         ...pick,
         cloud,
         title: rival && labelOf(pick.model),
       })
+      if (!sent) return
+    }
+    setDraft(draft, { text: '' })
     onStart(rival ? 2 : 1)
   }
 
@@ -277,8 +284,9 @@ function TaskForm({
       <label>
         Prompt
         <textarea
-          name="prompt"
           required
+          value={text}
+          onChange={e => setDraft(draft, { text: e.target.value })}
           rows={5}
           placeholder="What should the agent do?"
           onKeyDown={e => {

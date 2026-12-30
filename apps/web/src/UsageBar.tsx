@@ -3,7 +3,6 @@ import { memo, useContext } from 'react'
 import { AgentLogo } from './AgentLogo'
 import { onPhone } from './hub'
 import { bytes, duration } from './Machines'
-import { Sea } from './Sea'
 import s from './UsageBar.module.css'
 import { Now, ownMachine } from './useMachinefish'
 import { Customize, useWidgets, type View, type WidgetId, widget } from './Widgets'
@@ -57,9 +56,9 @@ type Props = {
   onOpen: (view: View) => void
 }
 
-/** The widgets the user picked, along the bottom of the window, over a small sea. */
+/** The widgets the user picked, along the bottom of the window. */
 export function UsageBar({ machines, shared, tasks, requests, spent, onOpen }: Props) {
-  const [{ shown, sea }, change] = useWidgets()
+  const [{ shown, sea, color }, change] = useWidgets()
   const now = useContext(Now)
   const all = [...machines, ...shared]
   const own = ownMachine(machines)
@@ -134,7 +133,6 @@ export function UsageBar({ machines, shared, tasks, requests, spent, onOpen }: P
   }
   return (
     <footer className={s.bar} data-sea={sea}>
-      {sea !== 'off' && <Sea running={running} water={sea === 'sea'} />}
       <div className={s.widgets}>
         {groups.map(({ id, readings }) => {
           const { name, tool, icon: Icon, view } = widget(id)
@@ -159,7 +157,7 @@ export function UsageBar({ machines, shared, tasks, requests, spent, onOpen }: P
           )
         })}
       </div>
-      <Customize shown={shown} sea={sea} missing={missing.join()} onChange={change} />
+      <Customize shown={shown} sea={sea} color={color} missing={missing.join()} onChange={change} />
     </footer>
   )
 }

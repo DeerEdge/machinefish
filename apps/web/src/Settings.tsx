@@ -19,6 +19,7 @@ import d from './Dialog.module.css'
 import { hub, onPhone } from './hub'
 import { Phone } from './Phone'
 import s from './Settings.module.css'
+import { MODES, PALETTES, type useTheme } from './theme'
 import { checkUpdate, installUpdate, restartLater, running, useUpdate } from './UpdateNotice'
 
 const LIMITS = Object.keys(AGENT_LIMITS) as (keyof AgentLimits)[]
@@ -202,10 +203,12 @@ export function Settings({
   settings,
   machines,
   tasks,
+  theme,
 }: {
   settings: SettingsType
   machines: MachineState[]
   tasks: TaskState[]
+  theme: ReturnType<typeof useTheme>
 }) {
   // The form resets to the saved values when they change, but not as the sidebar folds or gets a folder.
   const saved = JSON.stringify({ ...settings, folded: undefined, added: undefined })
@@ -268,6 +271,34 @@ export function Settings({
         // Those without a name act at once.
         onChange={e => (e.target as Partial<HTMLInputElement>).name && setEdited(saved)}
       >
+        <section className={`${s.card} ${s.wide} ${s.looks}`}>
+          <h3>Theme</h3>
+          <div>
+            {(Object.keys(PALETTES) as (keyof typeof PALETTES)[]).map(p => (
+              <button
+                type="button"
+                key={p}
+                data-palette={p}
+                aria-pressed={p === theme.palette}
+                onClick={() => theme.change({ palette: p })}
+              >
+                <i />
+                {PALETTES[p]}
+              </button>
+            ))}
+          </div>
+          <select
+            aria-label="Light or dark"
+            value={theme.mode}
+            onChange={e => theme.change({ mode: e.target.value as keyof typeof MODES })}
+          >
+            {Object.entries(MODES).map(([mode, name]) => (
+              <option key={mode} value={mode}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </section>
         <section className={s.card}>
           <h3>Agents</h3>
           {LIMITS.map(k => (

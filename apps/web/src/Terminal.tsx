@@ -127,7 +127,7 @@ export function Terminal({ machineId, shellKey, cwd, command, focus, onScreen }:
     const retheme = new MutationObserver(() => {
       xterm.options.theme = themeFromTokens()
     })
-    retheme.observe(document.documentElement, { attributeFilter: ['data-theme'] })
+    retheme.observe(document.documentElement, { attributeFilter: ['data-theme', 'data-palette'] })
     open()
     if (focusOnOpen.current) xterm.focus()
 

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
+import { draftOf, setDraft } from './drafts'
 
 // lib.dom types the events but not the recognizer itself.
 type Recognition = {
@@ -24,6 +25,8 @@ const QUIET = new Set(['aborted', 'no-speech'])
 const BLOCKED = 'Microphone blocked'
 
 let worker: Worker | undefined
+// One at a time, as a take's last pass may overlap the next one's first.
+let turn: Promise<unknown> = Promise.resolve()
 function transcribe(audio: Float32Array, final: boolean, onDownload: () => void) {
   worker ??= new Worker(new URL('./speech.worker.ts', import.meta.url), { type: 'module' })
   const w = worker
@@ -31,20 +34,26 @@ function transcribe(audio: Float32Array, final: boolean, onDownload: () => void)
   let energy = 0
   for (const x of audio) energy += x * x
   if (energy / audio.length < 1e-5) return Promise.resolve('')
-  return new Promise<string>((resolve, reject) => {
-    w.onmessage = ({ data }: MessageEvent<{ download?: true; text?: string; error?: string }>) => {
-      if (data.download) onDownload()
-      else if (data.error !== undefined) reject(new Error(data.error))
-      else resolve(data.text ?? '')
-    }
-    w.postMessage({ audio, final }, [audio.buffer])
-  })
+  const ask = () =>
+    new Promise<string>((resolve, reject) => {
+      w.onmessage = ({ data }: MessageEvent<{ download?: true; text?: string; error?: string }>) => {
+        if (data.download) onDownload()
+        else if (data.error !== undefined) reject(new Error(data.error))
+        else resolve(data.text ?? '')
+      }
+      w.postMessage({ audio, final }, [audio.buffer])
+    })
+  const said = turn.then(ask, ask)
+  turn = said
+  return said
 }
 
 const RATE = 16000
 // A long take is cut into segments, so each pass over what's been said stays quick.
 const SEGMENT = 20 * RATE
 const FRAME = RATE / 10
+// How long the microphone stays on for a chat nobody looks at.
+const AWAY = 15 * 60_000
 const concat = (parts: Float32Array[]) => {
   const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0))
   let at = 0
@@ -72,8 +81,10 @@ const join = (...parts: string[]) =>
     .join(' ')
 
 /** Records the microphone at 16 kHz mono until `stop`, transcribing what's been said again and again as it goes
- * (`onText`, the take so far), then once more in full; `abort` drops it. */
+ * (`onText`, the take so far), then once more in full; `abort` drops it. While not `watched` it only transcribes each
+ * finished segment, which costs little, and it stops by itself once that lasts. */
 async function record(
+  watched: () => boolean,
   onText: (text: string) => void,
   onStatus: (status: string) => void,
   onEnd: (error?: string) => void,
@@ -85,7 +96,7 @@ async function record(
   // Deprecated, but it needs no module of its own, and its blocks of a quarter second are plenty.
   const node = context.createScriptProcessor(4096, 1, 1)
   let chunks: Float32Array[] = []
-  let state: 'on' | 'stop' | 'abort' = 'on'
+  let state = 'on' as 'on' | 'stop' | 'abort'
   node.onaudioprocess = e => {
     if (state === 'on') chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)))
   }
@@ -97,9 +108,12 @@ async function record(
   // Nothing after an abort: a message just sent mustn't come back with these words.
   const tell = (text: string) => state !== 'abort' && onText(text)
   let said = ''
+  let left: number | undefined
   ;(async () => {
     try {
       while (state === 'on') {
+        left = watched() ? undefined : (left ?? Date.now())
+        if (left && Date.now() - left > AWAY) break
         const audio = concat(chunks)
         if (audio.length > SEGMENT) {
           const cut = quietest(audio)
@@ -107,8 +121,8 @@ async function record(
           // What came in meanwhile stays.
           chunks = [concat(chunks).slice(cut)]
           tell(said)
-        } else if (audio.length > RATE / 2) tell(join(said, await heard(audio)))
-        await new Promise(r => setTimeout(r, 150))
+        } else if (!left && audio.length > RATE / 2) tell(join(said, await heard(audio)))
+        await new Promise(r => setTimeout(r, left ? 1000 : 150))
       }
       for (const track of stream.getTracks()) track.stop()
       node.disconnect()
@@ -133,71 +147,141 @@ async function record(
   }
 }
 
-/** Voice input for a text field: adds what it hears, live, to the end of the field's text. In a browser that's its
- * speech recognition, until a pause or `toggle` again; in the desktop app, this computer's, until `toggle`. */
-export function useDictation(setText: (text: string) => void) {
-  const [listening, setListening] = useState(false)
-  const [status, setStatus] = useState('')
-  const [error, setError] = useState('')
-  const current = useRef<Pick<Recognition, 'stop' | 'abort'>>(undefined)
-  useEffect(() => () => current.current?.abort(), [])
+/** One use of the microphone for a chat; `done` once its last words are in. */
+type Take = { listening: boolean; done: boolean; status: string; error: string; stop: () => void; abort: () => void }
+const takes = new Map<string, Take>()
+// The chats on screen.
+const open = new Set<string>()
+const listeners = new Set<() => void>()
+const subscribe = (l: () => void) => {
+  listeners.add(l)
+  return () => listeners.delete(l)
+}
+const notify = () => {
+  for (const l of listeners) l()
+}
 
-  function toggle(field: HTMLTextAreaElement) {
-    if (current.current) return current.current.stop()
-    setError('')
-    if (window.machinefish) {
-      // What this take has put at the end of the field, replaced as it hears more; typing elsewhere keeps it.
-      let shown = ''
-      const show = (words: string) => {
-        const text = field.value
-        const base = shown && text.endsWith(shown) ? text.slice(0, -shown.length) : text
-        shown = words && `${base && !/\s$/.test(base) ? ' ' : ''}${words}`
-        setText(base + shown)
-      }
-      const end = (error = '') => {
-        current.current = undefined
-        setListening(false)
-        setStatus('')
-        setError(error)
-      }
-      return record(show, setStatus, end).then(
-        r => {
-          // The button goes off at stop; until the last pass ends, a send still drops the words.
-          current.current = {
-            stop: () => {
-              r.stop()
-              setListening(false)
-            },
-            abort: r.abort,
-          }
-          setListening(true)
-        },
-        (e: Error) =>
-          setError(e.name === 'NotAllowedError' || e.message === BLOCKED ? BLOCKED : `Dictation: ${e.message}`),
-      )
-    }
-    if (!Speech) return
-    const before = field.value.trimEnd()
-    const r = new Speech()
-    r.interimResults = true
-    r.onresult = e => {
-      const words = Array.from(e.results, result => result[0].transcript).join('')
-      setText([before, words.trim()].filter(Boolean).join(' '))
-    }
-    r.onerror = e => {
-      if (!QUIET.has(e.error)) setError(e.error === 'not-allowed' ? BLOCKED : `Dictation: ${e.error}`)
-    }
-    r.onend = () => {
-      current.current = undefined
-      setListening(false)
-    }
-    setError('')
-    r.start()
-    current.current = r
-    setListening(true)
+/** Drops the words still to come: a message just sent mustn't come back with them. */
+function cancel(chat: string) {
+  takes.get(chat)?.abort()
+  takes.delete(chat)
+  notify()
+}
+
+/** How many characters two texts share at the start, and then at the end. */
+function sameEnds(a: string, b: string) {
+  const most = Math.min(a.length, b.length)
+  let head = 0
+  while (head < most && a[head] === b[head]) head++
+  let tail = 0
+  while (tail < most - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++
+  return [head, tail]
+}
+
+function toggle(chat: string) {
+  const last = takes.get(chat)
+  if (last && !last.done) return last.stop()
+  let take: Take = {
+    listening: false,
+    done: false,
+    status: '',
+    error: '',
+    stop: () => cancel(chat),
+    abort: () => {},
   }
+  takes.set(chat, take)
+  const dropped = () => takes.get(chat) !== take
+  const set = (next: Partial<Take>) => {
+    if (dropped()) return
+    take = { ...take, ...next }
+    takes.set(chat, take)
+    notify()
+  }
+  const end = (error = '') => set({ listening: false, done: true, status: '', error })
+  // What this take has put in the draft and where, replaced as it hears more; what's typed around it stays.
+  let shown = ''
+  let at = 0
+  let wrote = ''
+  let heard = 0
+  let skip = 0
+  const show = (words: string) => {
+    if (dropped()) return
+    const { text } = draftOf(chat)
+    if (shown && text !== wrote) {
+      const [head, tail] = sameEnds(wrote, text)
+      if (wrote.length - tail <= at) at += text.length - wrote.length
+      // Edited, they're the user's: only what's heard since is added.
+      else if (head < at + shown.length) [shown, skip] = ['', heard]
+    }
+    if (!shown) at = text.length
+    const all = words.split(/\s+/).filter(Boolean)
+    heard = all.length
+    const before = text.slice(0, at)
+    const after = text.slice(at + shown.length)
+    const own = all.slice(skip).join(' ')
+    shown = own && `${before && !/\s$/.test(before) ? ' ' : ''}${own}`
+    wrote = before + shown + after
+    setDraft(chat, { text: wrote })
+  }
+  const begin = ({ stop, abort }: Pick<Take, 'stop' | 'abort'>) => {
+    if (dropped()) return abort()
+    // One chat has the microphone at a time.
+    for (const t of takes.values()) if (t.listening) t.stop()
+    // The button goes off at stop; until the last pass ends, a send still drops the words.
+    const off = () => {
+      stop()
+      set({ listening: false })
+    }
+    set({ listening: true, stop: off, abort })
+  }
+  if (window.machinefish) {
+    const watched = () => open.has(chat) && !document.hidden
+    record(watched, show, status => set({ status }), end).then(begin, (e: Error) =>
+      end(e.name === 'NotAllowedError' || e.message === BLOCKED ? BLOCKED : `Dictation: ${e.message}`),
+    )
+    return
+  }
+  if (!Speech) return
+  const r = new Speech()
+  r.interimResults = true
+  r.onresult = e =>
+    show(
+      Array.from(e.results, result => result[0].transcript)
+        .join('')
+        .trim(),
+    )
+  r.onerror = e => {
+    if (!QUIET.has(e.error)) end(e.error === 'not-allowed' ? BLOCKED : `Dictation: ${e.error}`)
+  }
+  r.onend = () => end(take.error)
+  begin({ stop: () => r.stop(), abort: () => r.abort() })
+  r.start()
+}
 
-  // Abort, not stop: a message just sent mustn't come back with the last words appended.
-  const cancel = () => current.current?.abort()
-  return { supported: !!(Speech || window.machinefish), listening, status, error, toggle, cancel }
+/** Voice input for a chat: adds what it hears, live, to the end of its draft, on screen or not. In a browser that's its
+ * speech recognition, until a pause or `toggle` again; in the desktop app, this computer's, until `toggle`. */
+export function useDictation(chat: string) {
+  const take = useSyncExternalStore(subscribe, () => takes.get(chat))
+  useEffect(() => {
+    open.add(chat)
+    notify()
+    return () => {
+      open.delete(chat)
+      notify()
+    }
+  }, [chat])
+  return {
+    supported: !!(Speech || window.machinefish),
+    listening: !!take?.listening,
+    status: take?.status,
+    error: take?.error,
+    toggle: () => toggle(chat),
+    cancel: () => cancel(chat),
+  }
+}
+
+/** The chat the microphone is on for while it isn't on screen, and what turns it off. */
+export function useListening() {
+  const chat = useSyncExternalStore(subscribe, () => [...takes].find(([c, t]) => t.listening && !open.has(c))?.[0])
+  return chat === undefined ? undefined : { chat, stop: () => toggle(chat) }
 }
