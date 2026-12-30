@@ -192,13 +192,17 @@ const tools = {
     "List the machines on this hub with their load and the agents running on each, other chats' too (yours: true are this chat's), their latest open chats that aren't running, busy terminal sessions, free agent slots, whether each has your repository (null: unknown) and its subscriptions' plan limits (the same numbers on machines sharing one, as sharedWith names), then a ranked recommended list of where to start an agent of yours, with why, and the cloud, where workers run without taking a machine's slot, with whether each provider's is ready. Chats other computers' hubs started aren't included.",
   ),
   models: tool(
-    "The models each online machine can run now, to pick a worker's: what each is best for, what it takes in, how it's paid for there (subscription, api or local), how much of its subscription's plan limits are used (where the machine knows; usedUp: at the cutoff the user set) or of its provider's monthly budget is left in USD (where it's paid by API key and has one), its price in USD per million input and output tokens (null: unknown or free) and the efforts it takes, then the models each local server has. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
+    "The models the online machines can run now, to pick a worker's: what each is best for, what it takes in, its price in USD per million input and output tokens (null: unknown or free), the efforts it takes, and `on` which machines, with how it's paid for there (subscription, api or local; usedUp: its plan is at the cutoff the user set) and how much of its provider's monthly budget is left in USD (where it's paid by API key and has one), then the models each local server has. The machines tool has the plans' limits. Codex workers (OpenAI and open models) can't commit themselves; their changes are committed for them when they finish.",
   ),
   start_worker: tool(
     'Start a worker agent on a task, on any model the models tool lists. It runs in parallel in its own git worktree and branch, from the last commit on your branch (so commit what it needs first), on this machine and repo unless you name others; on another machine, its clone of the repo gets your branch, one without the repo gets it cloned from its origin, and a missing Claude Code or Codex is installed (a paired computer without Full trust gets neither, and asks the user first). Machine "cloud" runs it in Codex cloud (OpenAI models) or Claude cloud (Claude models, though the scheduled task behind its trigger sets which one runs), at default effort: best for running a lot of development work and tests in parallel, not for browser or computer use, local files or accounts. It needs a GitHub origin, where your branch is pushed for it. Returns its id.',
     {
       prompt: { ...str, description: 'Everything the worker needs to know; it sees nothing else.' },
-      machine: { ...str, description: 'An id the machines tool lists, or "cloud". Unset: yours.' },
+      machine: {
+        ...str,
+        description:
+          'An id the machines tool lists, "cloud", or "any" for the best one now that needs no asking: use it for whatever doesn\'t need this machine itself, with no call to machines first. Unset: yours.',
+      },
       repo,
       ...model,
     },
@@ -229,14 +233,14 @@ const tools = {
     },
     ['command'],
   ),
-  agents: tool('List the workers and verifiers you started, with their status, closed ones too.'),
+  agents: tool('List the workers and verifiers you started, with their status: all open ones and the latest closed.'),
   read: tool(
     "A worker's final answer, or what it last said while it is still running; closed ones' too.",
     { id: str },
     ['id'],
   ),
   wait: tool(
-    'Wait until workers finish (all of yours by default), up to a timeout; returns their status and answers (long ones cut; read has the rest), then closes the finished ones: their worktrees go, and their branches once merged, so merge or verify what they committed.',
+    'Wait until workers finish (all of yours by default), up to a timeout; returns their status and answers (long ones cut; read has the rest), then closes the finished ones: their worktrees go, and their branches once merged, so merge or verify what they committed. send resumes a closed one.',
     {
       ids: { type: 'array', items: str },
       any: { type: 'boolean', description: 'Return as soon as one of them finishes; the rest keep running.' },
@@ -244,7 +248,7 @@ const tools = {
     },
   ),
   send: tool(
-    'Send a worker a message: a finished one resumes its conversation, a running one gets it as `when` says. Tells what became of it.',
+    'Send a worker a message: a finished one, closed too, resumes its conversation with what it knows, a running one gets it as `when` says. Tells what became of it.',
     { id: str, prompt: str, ...sending },
     ['id'],
   ),
@@ -354,9 +358,9 @@ type Candidate = {
   plans: ReturnType<typeof plans>
 }
 /** The machines an agent of `caller`'s could start on now, best first, each with a line on why; the orchestrator still
- * decides. Its own machine first, then room: free slots, its plan's limits, CPU and memory. */
-function recommend(hub: Pick<Hub, 'cutoff' | 'machines'>, caller: TaskState, list: Candidate[]) {
-  const m = findModel(caller.model) ?? CATALOG.find(m => m.cli === (caller.cli ?? 'claude'))
+ * decides. By room: free slots, its plan's limits, CPU and memory; its own machine first only among equals. */
+function recommend(hub: Pick<Hub, 'cutoff' | 'machines'>, caller: TaskState, list: Candidate[], model = caller.model) {
+  const m = findModel(model) ?? CATALOG.find(m => m.cli === (caller.cli ?? 'claude'))
   return list
     .flatMap(c => {
       const machine = hub.machines.get(c.id)
@@ -368,7 +372,7 @@ function recommend(hub: Pick<Hub, 'cutoff' | 'machines'>, caller: TaskState, lis
       const used = plan?.limits?.length ? Math.max(...plan.limits.map(l => l.usedPercent)) : undefined
       const busy = (c.cpuPercent ?? 0) > 85 || c.memUsedPercent > 90
       const score =
-        (own ? 3 : 0) +
+        (own ? 1 : 0) +
         (2 * c.freeSlots) / c.slots +
         (plan ? (plan.usedUp ? -3 : 2) : m && costBasis(m, machine) === 'local' ? 2 : 0) -
         (busy ? 2 : 0) -
@@ -391,7 +395,6 @@ function recommend(hub: Pick<Hub, 'cutoff' | 'machines'>, caller: TaskState, lis
       return [{ machine: c.id, score, reason: why.filter(Boolean).join(', ') }]
     })
     .toSorted((a, b) => b.score - a.score)
-    .slice(0, 3)
     .map(({ machine, reason }) => ({ machine, reason }))
 }
 
@@ -474,6 +477,45 @@ function reviewer(hub: Pick<Hub, 'cutoff'>, author: Cli, machine?: MachineState)
   )[0]?.id
 }
 
+/** What the machines tool tells of each machine. */
+function machineList(hub: Hub, caller: TaskState) {
+  const hasRepo = repoOn(hub, caller)
+  return [...hub.machines.values()].map(m => {
+    const agents = [...hub.tasks.values()].filter(t => t.machineId === m.id && t.status === 'running' && !t.cloud)
+    const busyTerminals = (m.online ? (m.sessions ?? []) : []).filter(s => s.status === 'busy')
+    const slots = slotsOf(m)
+    return {
+      id: m.id,
+      os: m.os,
+      online: m.online,
+      cores: m.cores,
+      cpuPercent: m.cpu.at(-1),
+      memUsedPercent: Math.round(((m.mem.at(-1) ?? 0) / m.memTotal) * 100),
+      agents: agents.map(t => ({
+        id: t.id,
+        role: t.role,
+        model: t.model ?? 'default',
+        task: t.prompt.split('\n')[0].slice(0, 120),
+        yours: root(hub, t.id) === root(hub, caller.id),
+      })),
+      // Asked what a machine is working on, an orchestrator otherwise can't tell an idle chat from none.
+      idleChats: [...hub.tasks.values()]
+        .filter(t => t.machineId === m.id && !t.parentId && !t.closed && t.status !== 'running')
+        .slice(-5)
+        .map(t => ({ id: t.id, task: t.prompt.split('\n')[0].slice(0, 120), status: t.status })),
+      busyTerminals: busyTerminals.map(s => ({
+        name: s.name,
+        cli: s.cli,
+        subagents: s.workers.filter(w => w.status === 'running').length,
+      })),
+      slots,
+      freeSlots: m.online ? Math.max(0, slots - agents.length - busyTerminals.length) : 0,
+      hasRepo: hasRepo(m),
+      plans: plans(hub, m),
+    }
+  })
+}
+
 const repoAt = (m: MachineState, repo: string) =>
   m.repos?.find(r => folderKey(r.path, m.home) === folderKey(repo, m.home))
 
@@ -495,6 +537,16 @@ async function startChild(
   const efforts = m?.efforts ?? EFFORTS
   if (effort && !efforts.includes(effort))
     throw new Error(`${m?.id ?? 'The default model'} takes no effort ${effort}; pick one of ${efforts.join(', ')}.`)
+  if (args.machine === 'any') {
+    // Only one that has the repository (another's path or URL says nothing of the others) and starts it unasked.
+    const list = args.repo
+      ? []
+      : machineList(hub, caller).filter(({ id, hasRepo }) => {
+          const peer = hub.machines.get(id)?.peer
+          return hasRepo && (!peer || trusted(peer))
+        })
+    args = { ...args, machine: recommend(hub, caller, list, m?.id)[0]?.machine }
+  }
   const cloud = args.machine === 'cloud' || undefined
   if (cloud && fields.role !== 'worker') throw new Error('Only workers run in the cloud.')
   if (cloud && effort) throw new Error('The cloud takes no effort; leave it unset.')
@@ -598,41 +650,7 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
     return t
   }
   if (name === 'machines') {
-    const hasRepo = repoOn(hub, caller)
-    const machines = [...hub.machines.values()].map(m => {
-      const agents = [...hub.tasks.values()].filter(t => t.machineId === m.id && t.status === 'running' && !t.cloud)
-      const busyTerminals = (m.online ? (m.sessions ?? []) : []).filter(s => s.status === 'busy')
-      const slots = slotsOf(m)
-      return {
-        id: m.id,
-        os: m.os,
-        online: m.online,
-        cores: m.cores,
-        cpuPercent: m.cpu.at(-1),
-        memUsedPercent: Math.round(((m.mem.at(-1) ?? 0) / m.memTotal) * 100),
-        agents: agents.map(t => ({
-          id: t.id,
-          role: t.role,
-          model: t.model ?? 'default',
-          task: t.prompt.split('\n')[0].slice(0, 120),
-          yours: root(hub, t.id) === root(hub, caller.id),
-        })),
-        // Asked what a machine is working on, an orchestrator otherwise can't tell an idle chat from none.
-        idleChats: [...hub.tasks.values()]
-          .filter(t => t.machineId === m.id && !t.parentId && !t.closed && t.status !== 'running')
-          .slice(-5)
-          .map(t => ({ id: t.id, task: t.prompt.split('\n')[0].slice(0, 120), status: t.status })),
-        busyTerminals: busyTerminals.map(s => ({
-          name: s.name,
-          cli: s.cli,
-          subagents: s.workers.filter(w => w.status === 'running').length,
-        })),
-        slots,
-        freeSlots: m.online ? Math.max(0, slots - agents.length - busyTerminals.length) : 0,
-        hasRepo: hasRepo(m),
-        plans: plans(hub, m),
-      }
-    })
+    const machines = machineList(hub, caller)
     const ready = hub.cloud(caller)
     const here = hub.machines.get(caller.machineId)
     const pool = here && repoAt(here, caller.repo)?.pool
@@ -650,27 +668,30 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
       limits: `needs a GitHub origin; at most ${hub.limits().cloud ?? AGENTS_DEFAULT} running per chat. Claude returns commits only, about 30 starts an hour`,
       agents: [...hub.tasks.values()].filter(t => t.cloud && t.status === 'running').map(t => t.id),
     }
-    return { recommended: recommend(hub, caller, machines), machines, cloud }
+    return { recommended: recommend(hub, caller, machines).slice(0, 3), machines, cloud }
   }
-  if (name === 'models')
-    return [...hub.machines.values()]
-      .filter(m => m.online)
-      .map(machine => ({
-        machine: machine.id,
-        models: CATALOG.filter(m => !unavailable(m, machine)).map(m => ({
-          id: m.id,
-          label: m.label,
-          bestFor: m.bestFor,
-          input: m.modalities.in,
-          costBasis: costBasis(m, machine),
-          planLimits: planLimits(m, machine),
-          usedUp: usedUp(hub, planLimits(m, machine)),
-          budgetLeft: budgetLeft(hub, m, machine),
-          price: m.price,
-          efforts: m.efforts,
+  if (name === 'models') {
+    const online = [...hub.machines.values()].filter(m => m.online)
+    const models = CATALOG.map(m => ({
+      id: m.id,
+      bestFor: m.bestFor,
+      input: m.modalities.in,
+      price: m.price,
+      efforts: m.efforts,
+      on: online
+        .filter(o => !unavailable(m, o))
+        .map(o => ({
+          machine: o.id,
+          costBasis: costBasis(m, o),
+          usedUp: usedUp(hub, planLimits(m, o)),
+          budgetLeft: budgetLeft(hub, m, o),
         })),
-        localServers: machine.runtimes?.local,
-      }))
+    }))
+    return {
+      models: models.filter(m => m.on.length),
+      localServers: online.map(o => ({ machine: o.id, servers: o.runtimes?.local })),
+    }
+  }
   if (name === 'start_worker' || name === 'start_orchestrator')
     return startChild(hub, caller, args, { prompt: String(args.prompt), role: name.slice(6) as Role })
   if (name === 'start_verifier') {
@@ -706,12 +727,18 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
     if (epoch < 0 || hub.epoch(caller.id) !== epoch) throw new Error('This run was stopped.')
     return hub.run(machineId, command, folder, timeout)
   }
-  if (name === 'agents')
-    return children().map(t => {
-      const { id, role, status, closed } = t
-      if (closed) return { id, role, status, closed, verdict: verdictOf(t), prompt: t.prompt.slice(0, 60) }
-      return { ...summary(t), prompt: t.prompt.slice(0, 200) }
-    })
+  if (name === 'agents') {
+    const latest = children()
+      .filter(t => t.closed)
+      .slice(-10)
+    return children()
+      .filter(t => !t.closed || latest.includes(t))
+      .map(t => {
+        const { id, role, status, closed } = t
+        if (closed) return { id, role, status, closed, verdict: verdictOf(t), prompt: t.prompt.slice(0, 60) }
+        return { ...summary(t), prompt: t.prompt.slice(0, 200) }
+      })
+  }
   // A finished agent's report, once its branch is in this repository if it ran on another machine.
   const told = async (t: TaskState, tell: typeof report = brief) => ({
     ...tell(t),
@@ -728,17 +755,18 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
     // Asked again with the same ids, those it already returned aren't the next to finish.
     const fresh = asked.filter(t => !settled(t))
     const waitFor = args.any === true && fresh.length ? fresh : asked
-    const running = (t: TaskState) => t.status === 'running'
+    // Or about to, on a message it got as it was being closed.
+    const running = (t: TaskState) => t.status === 'running' || !!t.queue?.length
     const waiting = () => (args.any === true ? waitFor.every(running) : waitFor.some(running))
     const deadline = Date.now() + Math.min(Number(args.timeout_seconds) || 300, 600) * 1000
-    while (waitFor.length && waiting() && Date.now() < deadline && !gone()) await new Promise(r => setTimeout(r, 1000))
+    while (waitFor.length && waiting() && Date.now() < deadline && !gone()) await new Promise(r => setTimeout(r, 100))
     const reports = await Promise.all(waitFor.map(t => told(t)))
     // Its client gave up, so they stay unread for the next wait or a wake.
     if (gone()) return []
     // Like a CLI's subagents, they're done once their answer is in: it stays in this chat, their branches in git. One
     // that finished while a branch was on its way isn't in these reports, so it waits for the next.
     for (const t of new Set(waitFor))
-      if (reports[waitFor.indexOf(t)].status !== 'running') {
+      if (reports[waitFor.indexOf(t)].status !== 'running' && !running(t)) {
         hub.markRead(t)
         hub.close(t)
       }
@@ -746,12 +774,16 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
   }
   if (name === 'send') {
     const t = child(args.id)
-    if (t.closed) throw new Error(`Worker ${t.id} is closed, its worktree gone; start another.`)
     if (t.status === 'running' || t.queue?.length)
       return hub.pass(t, String(args.prompt ?? ''), sendingOf(args), root(hub, caller.id))
     const over = runRefused(hub, t)
     if (over) throw new Error(over)
     if (!args.prompt) throw new Error('Send a prompt: nothing runs there.')
+    if (t.closed) {
+      // Its worktree is made again; queued while it's still being removed.
+      t.closed = false
+      return hub.pass(t, String(args.prompt), {}, root(hub, caller.id))
+    }
     if (!hub.send(t, String(args.prompt))) throw new Error(`Worker ${t.id}'s machine is offline.`)
     return summary(t)
   }
@@ -793,7 +825,7 @@ async function respond(hub: Hub, caller: TaskState, { method, params = {} }: Req
     try {
       if (!offered(caller).some(([name]) => name === params.name)) throw new Error(`No tool ${params.name} here.`)
       const result = await call(hub, caller, String(params.name), (params.arguments ?? {}) as Args, gone)
-      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
+      return { content: [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result) }] }
     } catch (e) {
       return { content: [{ type: 'text', text: (e as Error).message }], isError: true }
     }

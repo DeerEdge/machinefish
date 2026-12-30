@@ -306,7 +306,8 @@ export type Task = {
   /** Removed from the sidebar, until its folder is opened again; its chat and worktree stay. False, not unset, once
    * shown again, as browsers merge a task's changes into what they have. */
   hidden?: boolean
-  /** Closed by its orchestrator's `wait`, or by the hub once it's done with: its worktree is gone, but its chat stays, read-only, until that closes. */
+  /** Closed by its orchestrator's `wait`, or by the hub once it's done with: its worktree is gone, but its chat stays,
+   * read-only, until that closes, or its orchestrator sends it a follow-up. */
   closed?: boolean
   /** An agent's result its orchestrator hasn't been given yet (by wait, read or a wake), so wait still returns it even
    * once it's closed. */
@@ -318,8 +319,10 @@ export type Task = {
   /** Its latest goal list, which the hub keeps from its events. */
   goals?: Goal[]
   /** The CLI session it was opened from (a PastSession's id): its agent shows that session's transcript instead of
-   * starting a run, and its first message resumes it. */
+   * starting a run, and its first message resumes it. Or a closed agent's own, which a follow-up resumes. */
   session?: string
+  /** The commit a closed agent's deleted branch was at. */
+  tip?: string
   /** What its runs used: their tokens, and the USD of the metered ones (an API key; plans and local models add $0). */
   spend?: Spend
   /** Whether a paired computer's view started it, set by the hub unless it fully trusts that computer: it runs
@@ -605,7 +608,7 @@ export type AgentMessage =
   | { t: 'term.exit'; stream: number; error?: string; unpushed?: string }
   | TaskReport
   /** `kept`: its branch stayed because it isn't merged yet (or cleaning up failed, with `error`). */
-  | { t: 'task.closed'; id: string; kept: boolean; error?: string }
+  | { t: 'task.closed'; id: string; kept: boolean; error?: string; session?: string; tip?: string }
   /** How `task.move` went: the repository the chat's worktree is in now (home as `~`), moved or not, and any error. */
   | { t: 'task.moved'; id: string; repo?: string; error?: string }
   | ({ t: 'task.steer' } & Bounced)
@@ -688,7 +691,7 @@ export type HubMessage =
   | { t: 'task.follow'; task: Task; completed?: boolean }
   | { t: 'task.diff'; id: string }
   | { t: 'task.pr'; task: Task }
-  | { t: 'task.send'; task: Task; prompt: string; token?: string; trigger?: boolean; images?: Image[] }
+  | { t: 'task.send'; task: Task; prompt: string; token?: string; trigger?: boolean; images?: Image[]; hub?: string }
   /** Answers `cloud.fire`: the new session's `url`, if Claude told it, or why there's none. */
   | { t: 'cloud.fired'; id: string; url?: string; error?: string }
   /** Checks what cloud runs need of the machine, its accounts too; `id` is the hub's, as for `folder`. */

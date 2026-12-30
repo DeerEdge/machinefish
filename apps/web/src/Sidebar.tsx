@@ -76,7 +76,7 @@ export const Dot = ({ status, at, title }: DotProps) =>
     <i className={cx(s.dot, s[status])} title={title} />
   )
 
-// How long a finished agent its orchestrator hasn't closed stays listed under it; its chat still shows it.
+// How long a finished agent its orchestrator hasn't closed stays listed under it, before it's behind "Show finished".
 const LINGER = 5 * 60_000
 const recent = (t: TaskState) => t.status === 'running' || Date.now() - (t.last ?? 0) < LINGER
 
@@ -122,7 +122,11 @@ type RowProps = {
 /** An agent and, indented under it, the agents it started, wherever they run. */
 function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, onSelect }: RowProps) {
   const waiting = useContext(Waiting).some(r => r.taskId === t.id)
-  const children = all.filter(c => c.parentId === t.id && recent(c))
+  const agents = all.filter(c => c.parentId === t.id)
+  const children = agents.filter(c => !c.closed && recent(c))
+  const older = agents.filter(c => !children.includes(c)).toReversed()
+  const [open, setOpen] = useState(false)
+  const showOlder = older.length > 0 && (open || t.id === selected || older.some(c => c.id === selected))
   const tree = rollup(t.id, all)
   const from = theirs.get(t)
   const to = from?.hub ?? hub
@@ -199,7 +203,7 @@ function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, 
               }}
             />
           )}
-          {online && !onPhone && !from && finished(t, all) && (
+          {online && !onPhone && !from && !t.closed && finished(t, all) && (
             <button
               type="button"
               className={s.close}
@@ -212,9 +216,9 @@ function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, 
           )}
         </span>
       </div>
-      {children.length > 0 && (
+      {(children.length > 0 || showOlder) && (
         <div className={s.children}>
-          {children.map(c => (
+          {[...children, ...(open ? older : [])].map(c => (
             <AgentRow
               key={c.id}
               task={c}
@@ -226,6 +230,11 @@ function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, 
               onSelect={onSelect}
             />
           ))}
+          {showOlder && (
+            <button type="button" className={s.all} aria-expanded={open} onClick={() => setOpen(!open)}>
+              {open ? 'Hide' : 'Show'} {older.length} finished
+            </button>
+          )}
         </div>
       )}
     </>
@@ -250,7 +259,7 @@ function SessionRow({
   local: boolean
   onOpen: (worker?: string) => void
 }) {
-  const agents = all.filter(c => c.parentId === t.key && recent(c))
+  const agents = all.filter(c => c.parentId === t.key && !c.closed && recent(c))
   return (
     <>
       <button
@@ -447,7 +456,7 @@ function MachineTree({
         onStart: () => {},
       }
     : start
-  const tasks = all.filter(t => copies.some(c => theirs.get(t) === c.n && t.machineId === c.m.id))
+  const tasks = all.filter(t => !t.closed && copies.some(c => theirs.get(t) === c.n && t.machineId === c.m.id))
   // Agents a terminal started show under its Claude session, or without one (or once it's gone) at the top.
   const top = (t: TaskState) => !t.parentId || (!sessionKeys.has(t.parentId) && !all.some(p => p.id === t.parentId))
   // Chats outside any project go in its Chats group, keyed '' here.
@@ -717,7 +726,7 @@ export function Sidebar({
   ...props
 }: SidebarProps) {
   // One list: each machine once, with the chats joined hubs have on it, and the machines only they have.
-  const theirs = new Map(networks.flatMap(n => n.tasks.filter(t => !t.closed).map(t => [t, n] as const)))
+  const theirs = new Map(networks.flatMap(n => n.tasks.map(t => [t, n] as const)))
   const all = [...tasks, ...theirs.keys()]
   const { list, owner, copies } = copiesOf(machines, networks, self)
   // This computer's own machine, not one a paired computer shares or that joined from elsewhere: listed first.

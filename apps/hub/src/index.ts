@@ -510,18 +510,24 @@ function tick() {
 const wakes = new Map<string, number[]>()
 // Each orchestrator's held wake, retried once the hour's oldest wake is past or, for a spent budget, in 10 minutes.
 const heldWakes = new Map<string, NodeJS.Timeout>()
-/** Tells `agent`'s idle orchestrator how its agents did once the last of them ends, as its wait would have had it not
- * ended its turn first, and closes them likewise, unless it has read all their results; at most 10 times an hour for
- * all under one chat. */
-function wakeParent(agent: Task) {
+/** Tells `agent`'s idle orchestrator how its agents that ended did, as its wait would have had it not ended its turn
+ * first, and closes them likewise, unless it has read their results; at most 10 times an hour for all under one chat.
+ * While others still run, only once `batched`: a moment later, with those ending by then, and for half those times. */
+function wakeParent(agent: Task, batched = false) {
   const parent = tasks.get(agent.parentId ?? '')
   const agents = [...tasks.values()].filter(t => t.parentId === agent.parentId && !settled(t))
-  if (!parent || parent.closed || parent.status === 'running' || !agents.some(t => t.unread)) return
   // One still looping has more to do; one whose loop is paused waits for the user, not to be waited for. A
   // sub-orchestrator isn't done while its own agents are: their end wakes it first.
-  if (agents.flatMap(family).some(t => t.status === 'running' || (t.loop && !t.loop.paused))) return
+  // Nor is one whose branch is on its way, or with a message to go.
+  const busy = (t: TaskState) => t.status === 'running' || t.queue?.length || (t.loop && !t.loop.paused)
+  const ended = agents.filter(a => !landing.has(a.id) && !family(a).some(busy))
+  const news = ended.filter(t => t.unread)
+  if (!parent || parent.closed || parent.status === 'running' || !news.length) return
   const chat = root(hub, parent.id)
   const recent = (wakes.get(chat) ?? []).filter(at => at > Date.now() - 3_600_000)
+  const going = agents.length - ended.length
+  if (going && !batched) return void setTimeout(() => wakeParent(agent, true), 10_000)
+  if (going && (recent.length >= 5 || runRefused(hub, parent))) return
   const why = recent.length >= 10 ? 'they woke this chat 10 times in an hour' : runRefused(hub, parent)
   if (why) {
     if (!parent.wakeHeld) {
@@ -538,14 +544,12 @@ function wakeParent(agent: Task) {
   }
   unhold(parent)
   wakes.set(chat, [...recent, Date.now()])
-  const text = `Your agents have all finished, and are closed as after wait (read has the rest of a cut answer): their worktrees are gone, their branches yours to merge or verify. Their reports:\n\n${JSON.stringify(
-    agents.map(t => ({ ...brief(t), branchError: unlanded.get(t) })),
-    null,
-    2,
+  const text = `${going ? `Agents of yours have finished; ${going} still ${going === 1 ? 'runs' : 'run'}, and you're told once they end too, so act on these and end your turn` : 'Your agents have all finished'}. These are closed as after wait (read has the rest of a cut answer, send resumes one): their branches are yours to merge or verify. Their reports:\n\n${JSON.stringify(
+    news.map(t => ({ ...brief(t), branchError: unlanded.get(t) })),
   )}`
   // With its machine away, it waits in the chat's queue.
   if (!sendPrompt(parent, text, [], undefined, 'Agents finished') && enqueue(parent, text)) taskChanged(parent)
-  for (const t of agents) {
+  for (const t of ended) {
     markRead(t)
     closeTask(t, true)
   }
@@ -636,7 +640,7 @@ function pass(task: TaskState, prompt: string, { when = 'now', withdraw }: Sendi
   if (!next) return took.trim()
   if (running)
     return `${took}${interrupt ? 'Its run is being stopped, and what waits goes next.' : `Queued until its run ends, behind ${kept.length} more.`}`
-  return `${took}${task.status === 'running' ? 'It was idle, so this started it.' : 'Queued: its machine is away or its budget is used up.'}`
+  return `${took}${task.status === 'running' ? 'It was idle, so this started it.' : 'Queued: it is still being closed, its machine is away or its budget is used up.'}`
 }
 // When each chat's agents last messaged other orchestrators, so two can't keep each other running.
 const messaged = new Map<string, number[]>()
@@ -855,7 +859,8 @@ function startTask({ role, ...fields }: StartFields) {
  * message it is; `label`: what the chat calls one the hub sends by itself. */
 function sendPrompt(task: TaskState, prompt: string, images: Image[] = [], key?: string, label?: string) {
   const agent = agentSockets.get(task.machineId)
-  if (agent?.readyState !== WebSocket.OPEN || task.status === 'running' || moving.has(task.id)) return false
+  if (agent?.readyState !== WebSocket.OPEN || task.status === 'running' || moving.has(task.id) || closing.has(task.id))
+    return false
   task.status = 'running'
   if (task.cloud) task.cloudRun = crypto.randomUUID()
   bump(task.id)
@@ -881,6 +886,7 @@ function sendPrompt(task: TaskState, prompt: string, images: Image[] = [], key?:
     images,
     token: tokenFor(task),
     trigger: task.cloud && mayFire(task),
+    hub: hubId,
   })
   // After the send, so its agent never hears of a shorter queue without the message that left it.
   taskChanged(task)
@@ -1876,6 +1882,13 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       const task = closing.get(msg.id)
       if (!task || task.machineId !== machine?.id) return
       closing.delete(msg.id)
+      const closed = tasks.get(msg.id)
+      if (closed) {
+        if (typeof msg.session === 'string') closed.session = msg.session
+        closed.tip = !msg.kept && typeof msg.tip === 'string' ? msg.tip : undefined
+      }
+      // A follow-up may have come meanwhile.
+      if (closed && !sendQueued(closed)) taskChanged(closed)
       const branch = `machinefish/${task.id}`
       const text = msg.error
         ? `Couldn't clean up ${task.role} ${task.id}: ${msg.error}`
@@ -2057,6 +2070,7 @@ agents.on('connection', (ws, req: IncomingMessage) => {
     endStreams(s => s.agent === ws, 'client')
     for (const [id, w] of watches) if (w.agent === ws) watches.delete(id)
     if (!machine) return
+    for (const [id, t] of closing) if (t.machineId === machine.id) closing.delete(id)
     for (const [id, r] of gitRequests) if (r.agent === ws) r.take({ t: 'git', id, error: `${machine.id} went offline` })
     if (agentSockets.get(machine.id) === ws) {
       for (const [id, r] of folderRequests) if (r.machineId === machine.id) folderRequests.delete(id)
