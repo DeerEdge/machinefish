@@ -1767,6 +1767,7 @@ agents.on('connection', (ws, req: IncomingMessage) => {
         ...msg.machine,
         cloud: msg.machine.cloud,
         online: true,
+        arriving: true,
         remote: remote.has(ws) || undefined,
         peer: key,
       }
@@ -2048,6 +2049,7 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       machine.netRx = push(machine.netRx, stats.netRx)
       machine.netTx = push(machine.netTx, stats.netTx)
       machine.stats = stats
+      delete machine.arriving
     }
     if (machine) broadcastMachine(machine)
   }

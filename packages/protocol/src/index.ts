@@ -62,6 +62,8 @@ export type Stats = {
 /** What the hub tells browsers about a machine: its info, the latest sample, and recent history, oldest first. */
 export type MachineState = MachineInfo & {
   online: boolean
+  /** It just connected: its first sample is still to come. */
+  arriving?: true
   cpu: number[]
   mem: number[]
   netRx: number[]

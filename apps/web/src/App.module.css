@@ -1,7 +1,7 @@
 .app {
   position: relative;
   display: grid;
-  grid-template: var(--header-height) 1fr / var(--sidebar-width) 1fr;
+  grid-template: var(--header-height) minmax(0, 1fr) auto / var(--sidebar-width) 1fr;
   height: 100vh;
 }
 
@@ -84,7 +84,7 @@
 @media (max-width: 860px) {
   .app,
   .wide.withTimeline {
-    grid-template: var(--header-height) 1fr / 1fr;
+    grid-template: var(--header-height) minmax(0, 1fr) auto / 1fr;
   }
 
   .brand {

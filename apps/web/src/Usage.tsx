@@ -1,6 +1,7 @@
 import {
   CATALOG,
   costBasis,
+  type Limit,
   type MachineState,
   PROVIDERS,
   type Provider,
@@ -45,21 +46,24 @@ function sum(days: TokenDay[]) {
   return out
 }
 
+/** How much of a window is used; a reading taken before it reset says nothing about the new one. */
+export const isReset = (l: Limit) => l.resetsAt !== undefined && l.resetsAt <= Date.now()
+export const usedOf = (l: Limit) => (isReset(l) ? 0 : Math.round(l.usedPercent))
+
 function Limits({ tool, usage }: { tool: keyof typeof tools; usage: ToolUsage }) {
   if (!usage.limits?.length)
     return (
       <p className={m.meta}>
         {tool === 'claude'
-          ? 'Plan limits: Claude Code keeps none on disk and reports them only while it runs, so they show here after a machinefish chat runs on this machine.'
+          ? 'Plan limits: none yet. Claude Code tells them for a subscription, or once a chat runs on this machine.'
           : 'Plan limits: none yet. Codex records them once it runs on this machine.'}
       </p>
     )
   return (
     <>
       {usage.limits.map(l => {
-        // A reading taken before its window reset says nothing about the new window.
-        const reset = l.resetsAt !== undefined && l.resetsAt <= Date.now()
-        const used = reset ? 0 : Math.round(l.usedPercent)
+        const reset = isReset(l)
+        const used = usedOf(l)
         return (
           <div key={l.window} className={s.limit}>
             <span className={s.window}>{l.window}</span>

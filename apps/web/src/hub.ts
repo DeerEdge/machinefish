@@ -13,8 +13,9 @@ const subscribe = <T>(set: Set<T>, l: T) => {
   }
 }
 
-/** A self-reconnecting connection to this hub, or (`view`) to a joined hub it relays, which decides what it may do. */
-export function connect(view?: string) {
+/** A self-reconnecting connection to this hub, or (`view`) to a joined hub it relays, which decides what it may do;
+ * `onClose`: that one dropped, and what it showed is out of date until it's back. */
+export function connect(view?: string, onClose?: () => void) {
   const listeners = new Set<Listener>()
   const byteListeners = new Set<ByteListener>()
   let ws: WebSocket | undefined
@@ -23,10 +24,12 @@ export function connect(view?: string) {
   let closed = false
   // Unreachable, a view tries again less and less often.
   let wait = 2000
+  let retry: ReturnType<typeof setTimeout> | undefined
   // Sent while connecting, e.g. by components mounting with the app; flushed once the socket opens.
   const outbox: (string | Uint8Array<ArrayBuffer>)[] = []
 
   function open() {
+    clearTimeout(retry)
     if (closed) return
     const socket = new WebSocket(
       `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/${view ? `network/${view}/` : ''}client`,
@@ -48,6 +51,7 @@ export function connect(view?: string) {
       }
     }
     socket.onclose = e => {
+      if (closed) return
       // Unpaired on the computer, a phone shows how to pair again rather than trying on.
       if (onPhone)
         fetch('/phone/me').then(
@@ -62,7 +66,8 @@ export function connect(view?: string) {
           l({ t: 'notice', text: e.reason })
         }
       refused ||= view !== undefined && e.code === 4003
-      setTimeout(open, refused ? 10_000 : wait)
+      if (!refused) onClose?.()
+      retry = setTimeout(open, refused ? 10_000 : wait)
       if (view) wait = Math.min(wait * 2, 60_000)
     }
   }
@@ -86,6 +91,8 @@ export function connect(view?: string) {
       return subscribe(listeners, l)
     },
     onBytes: (l: ByteListener) => subscribe(byteListeners, l),
+    /** Connects now if it's waiting to try again. */
+    retry: () => ws?.readyState === WebSocket.CLOSED && open(),
     close: () => {
       closed = true
       listeners.clear()

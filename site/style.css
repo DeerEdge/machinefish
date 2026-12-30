@@ -1,106 +1,220 @@
+@font-face {
+  font-family: Geist;
+  src: url(geist.woff2);
+  font-weight: 100 900;
+}
+
+@font-face {
+  font-family: "Geist Pixel";
+  src: url(geist-pixel.woff2);
+}
+
 :root {
-  color-scheme: light dark;
-  --bg: #f6f8fc;
-  --text: #202d49;
-  --muted: #56647a;
-  --accent: #286ac7;
-  --line: #d9e1ed;
+  --abyss: #04151d;
+  --mid: #0f5f69;
+  --light: #a9d8d3;
+  --foam: #eef8f3;
+  --edge: clamp(20px, 4.5vw, 72px);
+  color-scheme: dark;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #111a2b;
-    --text: #edf4ff;
-    --muted: #b1c0d5;
-    --accent: #8abaff;
-    --line: #31415a;
-  }
-}
+
 * {
   box-sizing: border-box;
 }
+
 body {
   margin: 0;
-  background: var(--bg);
-  color: var(--text);
+  background: var(--abyss) linear-gradient(#1f8088, var(--mid) 30%, var(--abyss)) fixed;
+  color: var(--foam);
   font:
-    16px / 1.6 system-ui,
+    400 18px / 1.55 Geist,
+    system-ui,
     sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
+
+#water,
+.grain {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+#water {
+  opacity: 0;
+  transition: opacity 1.2s;
+}
+
+#water.on {
+  opacity: 1;
+}
+
+.grain {
+  inset: -128px;
+  width: auto;
+  height: auto;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='256' height='256'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='256' height='256' filter='url(%23n)'/%3E%3C/svg%3E");
+  mix-blend-mode: overlay;
+  opacity: 0.38;
+  pointer-events: none;
+  animation: grain 0.6s steps(1) infinite;
+}
+
+@keyframes grain {
+  17% {
+    transform: translate(-70px, 40px);
+  }
+  33% {
+    transform: translate(50px, -90px);
+  }
+  50% {
+    transform: translate(-110px, -30px);
+  }
+  67% {
+    transform: translate(90px, 70px);
+  }
+  83% {
+    transform: translate(20px, -60px);
+  }
+}
+
+header,
 main {
-  max-width: 1100px;
-  margin: auto;
-  padding: 0 24px;
+  position: relative;
 }
-a {
-  color: var(--accent);
-}
+
 header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 24px 0;
+  padding: 28px var(--edge);
+  text-shadow: 0 0 14px rgb(2 40 50 / 0.75);
 }
+
+a {
+  color: inherit;
+  text-underline-offset: 0.25em;
+  text-decoration-color: rgb(238 248 243 / 0.4);
+}
+
+a:hover {
+  text-decoration-color: currentcolor;
+}
+
+a:focus-visible {
+  outline: 2px solid var(--foam);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  color: var(--text);
-  font-weight: 750;
+  gap: 12px;
+  font:
+    24px / 1 "Geist Pixel",
+    monospace;
   text-decoration: none;
 }
-.brand img {
-  width: 42px;
-  image-rendering: pixelated;
-}
+
 .hero {
-  padding: 90px 0 55px;
-  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  min-height: calc(80svh - 88px);
+  padding: 0 var(--edge) clamp(36px, 7vh, 80px);
 }
-.eyebrow {
-  color: var(--accent);
-  font-weight: 700;
-}
+
 h1 {
-  font-size: clamp(3rem, 7vw, 5.5rem);
-  line-height: 1.05;
-  letter-spacing: -0.05em;
-  margin: 20px 0;
+  max-width: 13em;
+  margin: 0 0 24px;
+  font:
+    400 clamp(38px, 6vw, 88px) / 1.02 "Geist Pixel",
+    monospace;
+  letter-spacing: -0.02em;
+  text-shadow: 0 0 24px rgb(2 40 50 / 0.5);
+  text-wrap: balance;
 }
-.intro {
-  color: var(--muted);
-  font-size: 1.2rem;
+
+.hero p {
+  max-width: 33em;
+  margin: 0;
+  text-wrap: pretty;
 }
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 28px;
+  margin: 32px 0 20px;
+}
+
 .button {
-  display: inline-block;
-  margin-top: 18px;
-  padding: 12px 22px;
-  border-radius: 8px;
-  background: var(--accent);
-  color: var(--bg);
-  font-weight: 700;
+  padding: 14px 26px;
+  border-radius: 10px;
+  background: var(--foam);
+  color: var(--abyss);
+  font-weight: 600;
   text-decoration: none;
+  transition: background 0.2s;
 }
-.screenshot {
+
+.button:hover {
+  background: var(--light);
+}
+
+.hero .note,
+.deep p {
+  color: var(--light);
+  font-size: 15px;
+}
+
+.deep {
+  padding: 0 var(--edge) 12vh;
+}
+
+.deep video {
   display: block;
-  width: 100%;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  box-shadow: 0 20px 60px #0002;
+  width: min(100%, 1240px);
+  height: auto;
+  margin: 0 auto;
+  border-radius: 14px;
+  box-shadow: 0 40px 120px rgb(0 8 12 / 0.7);
 }
-.features {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 36px;
-  padding: 70px 0;
+
+.deep p {
+  max-width: 40em;
+  margin: 40px auto 0;
+  text-align: center;
+  text-wrap: balance;
 }
-h2 {
-  font-size: 1.2rem;
+
+/* The film tips upright as it rises into view. */
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) {
+    .deep video {
+      animation: rise linear both;
+      animation-timeline: view();
+      animation-range: entry 0% cover 48%;
+    }
+  }
 }
-.features p {
-  color: var(--muted);
+
+@keyframes rise {
+  from {
+    transform: perspective(1600px) rotateX(18deg) scale(0.9);
+  }
 }
-footer {
-  border-top: 1px solid var(--line);
-  padding: 24px 0 40px;
-  color: var(--muted);
+
+@media (prefers-reduced-motion: reduce) {
+  .grain {
+    animation: none;
+  }
+
+  #water {
+    transition: none;
+  }
 }

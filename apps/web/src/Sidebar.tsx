@@ -419,11 +419,12 @@ function MachineTree({
   onViewChats,
   sessionKeys,
   own,
+  opening,
   folded,
   toggle,
 }: Props &
   Pick<RowProps, 'all' | 'theirs'> &
-  Pick<SidebarProps, 'onViewChats'> &
+  Pick<SidebarProps, 'onViewChats' | 'opening'> &
   ReturnType<typeof useFolded> & {
     machine: string
     name: string
@@ -481,6 +482,10 @@ function MachineTree({
   }
   // A joined hub that can't be reached still reports its machines as they last were.
   const up = m.online && !n?.error
+  // Its hub's view or its first sample is on the way, or the chat being opened is.
+  const loading =
+    copies.some(c => c.m.online && (c.n ? !c.n.error && !c.n.loaded : c.m.arriving)) ||
+    tasks.some(t => t.id === opening)
   const sessions = [
     ...terminals.flatMap(({ id, target, cwd, command, title }) => {
       if (n || target !== m.id || !cwd || typeof command !== 'object') return []
@@ -584,8 +589,8 @@ function MachineTree({
           title={n ? `Show ${name} on ${n.name}, read only` : `Show ${name}${own ? ', this computer' : ''}`}
           onClick={() => (onPhone ? toggle(machine) : onOpenMachine(m.id, n?.key))}
         >
-          <Monitor /> <span className={s.title}>{name}</span> {tag && <span className={s.tag}>{tag}</span>}{' '}
-          {n && <From n={n} />}
+          <Monitor /> <span className={cx(s.title, loading && s.loading)}>{name}</span>{' '}
+          {tag && <span className={s.tag}>{tag}</span>} {n && <From n={n} />}
           <span className={s.meta}>{n?.error ? 'unreachable' : m.online ? tasks.length : 'offline'}</span>
           {up && m.cpu.length > 1 && <Spark values={m.cpu} />}
         </button>
@@ -685,6 +690,8 @@ type SidebarProps = Props & {
   loaded: boolean
   /** This hub's own key. */
   self?: string
+  /** The chat whose events are loading, if any. */
+  opening?: string
   onSearch: () => void
   onShowTasks: () => void
   /** Shows the Tasks view with only this machine's chats outside any project. */
@@ -812,6 +819,16 @@ export function Sidebar({
               {...fold}
               {...props}
             />
+          ))}
+        {/* A joined computer whose machines are still to come. */}
+        {networks
+          .filter(n => !n.loaded && !n.error && !list.some(c => owner(c) === n.key))
+          .map(n => (
+            <div key={n.key} className={s.machineRow}>
+              <span className={cx(s.row, s.machine)}>
+                <Monitor /> <span className={cx(s.title, s.loading)}>{n.name}</span>
+              </span>
+            </div>
           ))}
       </nav>
     </Waiting>

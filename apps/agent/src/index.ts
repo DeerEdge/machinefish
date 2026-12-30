@@ -102,7 +102,7 @@ import {
   sessionFile,
   terminalSessions,
 } from './sessions.ts'
-import { claudeRateLimit, readUsage } from './usage.ts'
+import { claudeRateLimit, claudeUsage, readUsage } from './usage.ts'
 
 const HUB_URL = process.env.MACHINEFISH_HUB ?? `ws://127.0.0.1:${HUB_PORT}/agent`
 const STATS_MS = 2000
@@ -2370,10 +2370,22 @@ async function readRuntimes(): Promise<Runtimes> {
   const keys = Object.values(PROVIDERS).flatMap(p => ('key' in p && process.env[p.key] ? [p.key] : []))
   return { clis: found.filter(Boolean), keys, local }
 }
+// Claude Code answers /usage itself, without a model; bare of the user's hooks and servers, in a second or two.
+const CLAUDE_USAGE = [
+  '-p',
+  '/usage',
+  '--no-session-persistence',
+  '--strict-mcp-config',
+  '--setting-sources=',
+  '--tools=',
+]
 const reportAccounts = () =>
-  Promise.all([readAccounts(), readRuntimes()]).then(([accounts, runtimes]) =>
-    send({ t: 'accounts', accounts, runtimes }),
-  )
+  Promise.all([readAccounts(), readRuntimes()]).then(async ([accounts, runtimes]) => {
+    send({ t: 'accounts', accounts, runtimes })
+    if (accounts.claude?.method !== 'subscription') return
+    claudeUsage(await run('claude', CLAUDE_USAGE, os.homedir(), 30_000, '').catch(() => ''))
+    reportUsage()
+  })
 
 // Claude Code connects to every server to check it.
 const MCP_TIMEOUT = 60_000

@@ -3,26 +3,40 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="An IDE for AI coding agents across your machines.">
-  <title>machinefish</title>
+  <meta name="description" content="A Mac app for running Claude and Codex coding agents on every computer you own.">
+  <meta name="theme-color" content="#04151d">
+  <meta property="og:title" content="machinefish">
+  <meta property="og:description" content="Run Claude and Codex coding agents on every computer you own.">
+  <meta property="og:image" content="https://deeredge.github.io/machinefish/film.jpg">
+  <title>machinefish: coding agents on every computer you own</title>
+  <link rel="icon" href="fish.svg">
+  <link rel="preload" href="geist-pixel.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
+  <script type="module" src="water.js"></script>
+  <script type="module" src="download.js"></script>
+  <script type="module" src="film.js"></script>
 </head>
 <body>
+  <canvas id="water" aria-hidden="true"></canvas>
+  <div class="grain" aria-hidden="true"></div>
+  <header>
+    <a class="brand" href="./"><img src="fish.svg" alt="" width="36" height="32"> machinefish</a>
+    <a href="https://github.com/DeerEdge/machinefish">GitHub</a>
+  </header>
   <main>
-    <header><a class="brand" href="https://github.com/DeerEdge/machinefish"><img src="fish.svg" alt=""> machinefish</a><a href="https://github.com/DeerEdge/machinefish">GitHub ↗</a></header>
     <section class="hero">
-      <p class="eyebrow">Your machines, working together</p>
-      <h1>A home for your<br>coding agents.</h1>
-      <p class="intro">Run chats, workers and terminals across your machines, all from one desktop IDE.</p>
-      <a class="button" href="https://github.com/DeerEdge/machinefish/releases/latest">Download machinefish ↗</a>
+      <h1>Coding agents on every computer you own</h1>
+      <p>machinefish is a Mac app that runs Claude and Codex across all your machines. Start one chat, and its agents work on whichever of them you like.</p>
+      <div class="actions">
+        <a class="button" id="download" href="https://github.com/DeerEdge/machinefish/releases/latest">Download for Mac</a>
+        <a href="https://github.com/DeerEdge/machinefish">View the source</a>
+      </div>
+      <p class="note"><span id="version">Free.</span> Needs macOS 13 or later.</p>
     </section>
-    <img class="screenshot" src="demo.png" alt="machinefish desktop showing a demo project and agent chats">
-    <section class="features" aria-label="Features">
-      <article><h2>Work together</h2><p>Organize orchestrator chats, workers, verifiers and terminals by machine and folder.</p></article>
-      <article><h2>Choose your models</h2><p>Use Claude, Codex or local models for your coding agents.</p></article>
-      <article><h2>Connect your machines</h2><p>Pair hubs over an encrypted peer-to-peer link and choose how much access to share.</p></article>
+    <section class="deep">
+      <video src="film.mp4" poster="film.jpg" width="1920" height="1200" muted loop playsinline controls preload="none" aria-label="One prompt becomes four agents on three computers and in the cloud, with their chats and terminals side by side, until their work is merged and checked"></video>
+      <p>The first time you open it, macOS will block it, because the app isn’t signed with Apple yet. Go to System Settings, then Privacy &amp; Security, and choose Open Anyway.</p>
     </section>
-    <footer>machinefish · <a href="https://github.com/DeerEdge/machinefish">View the source on GitHub</a></footer>
   </main>
 </body>
 </html>
