@@ -1,5 +1,5 @@
 import type { ClientMessage } from '@machinefish/protocol'
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { encode } from 'uqr'
 import { copy } from './CloudSetup'
 import s from './Dialog.module.css'
@@ -7,6 +7,7 @@ import { hub } from './hub'
 import c from './Phone.module.css'
 import p from './Settings.module.css'
 import { ago } from './Timeline'
+import { Now } from './useMachinefish'
 
 const DOWNLOAD = 'https://tailscale.com/download'
 
@@ -23,6 +24,7 @@ function QrCode({ text }: { text: string }) {
 
 /** Turns on opening machinefish on the user's phones over their Tailscale network, and pairs and removes them. */
 export function Phone() {
+  const now = useContext(Now)
   const [state, setState] = useState<Extract<ClientMessage, { t: 'phone' }>>()
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState('')
@@ -97,7 +99,7 @@ export function Phone() {
             <li key={id} className={p.row}>
               <span>
                 {name}
-                <small>{seen ? `Last seen ${ago(seen)}` : 'Not opened yet'}</small>
+                <small>{seen ? `Last seen ${ago(seen, now)}` : 'Not opened yet'}</small>
               </span>
               <button
                 type="button"

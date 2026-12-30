@@ -41,7 +41,7 @@ import { OpenSession } from './OpenSession'
 import { MAC, SHORTCUT } from './Search'
 import s from './Sidebar.module.css'
 import { type Block, sessionBlock } from './useLayout'
-import type { Network } from './useMachinefish'
+import { type Network, Now } from './useMachinefish'
 
 const Waiting = createContext<Handshake[]>([])
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
@@ -63,12 +63,12 @@ function Spark({ values }: { values: number[] }) {
 // Red and green tell what happened lately: a chat or session idle this long sleeps instead, whatever it last did.
 const SLEEPY = 60 * 60_000
 /** How a status shows, given `at`, its last activity: `idle` once that's long ago, unless it still runs. */
-export const look = (status: Task['status'], at = Date.now()) =>
-  status !== 'running' && Date.now() - at > SLEEPY ? 'idle' : status
+const look = (status: Task['status'], now: number, at = now) =>
+  status !== 'running' && now - at > SLEEPY ? 'idle' : status
 
 type DotProps = { status: Task['status']; at?: number; title?: string }
 export const Dot = ({ status, at, title }: DotProps) =>
-  look(status, at) === 'idle' ? (
+  look(status, useContext(Now), at) === 'idle' ? (
     <span className={s.idle} role="img" aria-label="idle" title="idle">
       zᶻ
     </span>
@@ -78,7 +78,7 @@ export const Dot = ({ status, at, title }: DotProps) =>
 
 // How long a finished agent its orchestrator hasn't closed stays listed under it, before it's behind "Show finished".
 const LINGER = 5 * 60_000
-const recent = (t: TaskState) => t.status === 'running' || Date.now() - (t.last ?? 0) < LINGER
+const recent = (t: TaskState, now: number) => t.status === 'running' || now - (t.last ?? 0) < LINGER
 
 /** Marks what's on a joined hub, rather than this one. */
 const From = ({ n }: { n: Network }) => {
@@ -120,10 +120,12 @@ type RowProps = {
 }
 
 /** An agent and, indented under it, the agents it started, wherever they run. */
-function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, onSelect }: RowProps) {
+function AgentRow({ task: t, all, theirs, online, host: on, selected, onSelect }: RowProps) {
+  const host = on ?? t.machineId
   const waiting = useContext(Waiting).some(r => r.taskId === t.id)
   const agents = all.filter(c => c.parentId === t.id)
-  const children = agents.filter(c => !c.closed && recent(c))
+  const time = useContext(Now)
+  const children = agents.filter(c => !c.closed && recent(c, time))
   const older = agents.filter(c => !children.includes(c)).toReversed()
   const [open, setOpen] = useState(false)
   const showOlder = older.length > 0 && (open || t.id === selected || older.some(c => c.id === selected))
@@ -170,9 +172,9 @@ function AgentRow({ task: t, all, theirs, online, host = t.machineId, selected, 
               <span className={s.title}>{titleOf(t)}</span>
               <span className={waiting ? s.waiting : s.status}>{waiting ? 'Needs you' : t.status}</span>
               {(t.status === 'running' || tree?.running || t.loop) && (
-                <span className={s.now} title={t.loop && loopLine(t.loop, t.status === 'running')}>
+                <span className={s.now} title={t.loop && loopLine(t.loop, t.status === 'running', time)}>
                   {t.loop && <Repeat aria-label="Looping" />}
-                  {[tree?.running, t.status === 'running' ? now(t, all) : t.loop && loopNext(t.loop, false, true)]
+                  {[tree?.running, t.status === 'running' ? now(t, all) : t.loop && loopNext(t.loop, false, time, true)]
                     .filter(Boolean)
                     .join(' · ')}
                 </span>
@@ -259,7 +261,8 @@ function SessionRow({
   local: boolean
   onOpen: (worker?: string) => void
 }) {
-  const agents = all.filter(c => c.parentId === t.key && !c.closed && recent(c))
+  const time = useContext(Now)
+  const agents = all.filter(c => c.parentId === t.key && !c.closed && recent(c, time))
   return (
     <>
       <button
@@ -709,6 +712,12 @@ type SidebarProps = Props & {
   onUsage: () => void
 }
 
+function foldAll(saved: string) {
+  try {
+    for (const key of JSON.parse(saved)) hub.send({ t: 'folded', key, folded: true })
+  } catch {} // not a list kept by an earlier version: dropped
+}
+
 export function Sidebar({
   compact,
   hidden,
@@ -743,10 +752,7 @@ export function Sidebar({
     const old = localStorage.getItem('folded')
     if (onPhone || !loaded || !old) return
     localStorage.removeItem('folded')
-    if (settings.folded) return
-    try {
-      for (const key of JSON.parse(old)) hub.send({ t: 'folded', key, folded: true })
-    } catch {} // not a list kept by an earlier version: dropped
+    if (!settings.folded) foldAll(old)
   }, [loaded, settings.folded])
   // Folded before machines went by their computer and id (`name`, `name:folder`, `name:chats`): moved, here only, to
   // the one machine that has that name, if just one does.

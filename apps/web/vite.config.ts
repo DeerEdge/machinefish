@@ -1,9 +1,11 @@
 import { HUB_PORT } from '@machinefish/protocol'
-import react from '@vitejs/plugin-react'
+import babel from '@rolldown/plugin-babel'
+import react, { reactCompilerPreset } from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
 export default defineConfig({
-  plugins: [react()],
+  // The compiler keeps what didn't change from rendering again: machines report every 2 s, a reply grows 10 times a second.
+  plugins: [react(), babel({ presets: [reactCompilerPreset()] })],
   // The desktop window loads 127.0.0.1:5173; "localhost" can resolve to ::1 only.
   server: {
     host: '127.0.0.1',

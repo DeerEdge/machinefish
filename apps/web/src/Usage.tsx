@@ -12,6 +12,7 @@ import {
   unavailable,
 } from '@machinefish/protocol'
 import { Monitor } from 'lucide-react'
+import { useContext } from 'react'
 import { AgentLogo } from './AgentLogo'
 import { hub, onPhone } from './hub'
 import { AccountsList, duration, type Run } from './Machines'
@@ -19,6 +20,7 @@ import m from './Machines.module.css'
 import { Menu } from './Menu'
 import { modelOptions } from './ModelOptions'
 import s from './Usage.module.css'
+import { Now } from './useMachinefish'
 
 const cx = (...names: (string | false)[]) => names.filter(Boolean).join(' ')
 
@@ -28,11 +30,11 @@ const kindKeys = Object.keys(kinds) as (keyof typeof kinds)[]
 const tools = { claude: 'Claude Code', codex: 'Codex' }
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format
 const total = (d: Pick<TokenDay, keyof typeof kinds>) => kindKeys.reduce((n, k) => n + d[k], 0)
-const ago = (at: number) => `${duration(Math.max(0, (Date.now() - at) / 1000))} ago`
+const ago = (at: number, now: number) => `${duration(Math.max(0, (now - at) / 1000))} ago`
 
 // The agent names days by its own local date; the last DAYS of them here, oldest first.
-function lastDays() {
-  const day = new Date()
+function lastDays(now: number) {
+  const day = new Date(now)
   day.setDate(day.getDate() - DAYS)
   return Array.from({ length: DAYS }, () => {
     day.setDate(day.getDate() + 1)
@@ -47,10 +49,11 @@ function sum(days: TokenDay[]) {
 }
 
 /** How much of a window is used; a reading taken before it reset says nothing about the new one. */
-export const isReset = (l: Limit) => l.resetsAt !== undefined && l.resetsAt <= Date.now()
-export const usedOf = (l: Limit) => (isReset(l) ? 0 : Math.round(l.usedPercent))
+const isReset = (l: Limit, now: number) => l.resetsAt !== undefined && l.resetsAt <= now
+const usedOf = (l: Limit, now: number) => (isReset(l, now) ? 0 : Math.round(l.usedPercent))
 
 function Limits({ tool, usage }: { tool: keyof typeof tools; usage: ToolUsage }) {
+  const now = useContext(Now)
   if (!usage.limits?.length)
     return (
       <p className={m.meta}>
@@ -62,8 +65,8 @@ function Limits({ tool, usage }: { tool: keyof typeof tools; usage: ToolUsage })
   return (
     <>
       {usage.limits.map(l => {
-        const reset = isReset(l)
-        const used = usedOf(l)
+        const reset = isReset(l, now)
+        const used = usedOf(l, now)
         return (
           <div key={l.window} className={s.limit}>
             <span className={s.window}>{l.window}</span>
@@ -77,7 +80,7 @@ function Limits({ tool, usage }: { tool: keyof typeof tools; usage: ToolUsage })
               {reset
                 ? 'window reset since this reading'
                 : l.resetsAt
-                  ? `resets in ${duration((l.resetsAt - Date.now()) / 1000)}`
+                  ? `resets in ${duration((l.resetsAt - now) / 1000)}`
                   : 'reset time unknown'}
             </span>
           </div>
@@ -85,7 +88,7 @@ function Limits({ tool, usage }: { tool: keyof typeof tools; usage: ToolUsage })
       })}
       <p className={m.meta}>
         {usage.plan && `${usage.plan} plan · `}
-        {usage.limitsAt && `reported ${ago(usage.limitsAt)}`}
+        {usage.limitsAt && `reported ${ago(usage.limitsAt, now)}`}
       </p>
     </>
   )
@@ -93,8 +96,9 @@ function Limits({ tool, usage }: { tool: keyof typeof tools; usage: ToolUsage })
 
 /** Tokens per day, stacked by kind, with totals by kind and by model. */
 function Tokens({ days }: { days: TokenDay[] }) {
+  const now = useContext(Now)
   if (!days.length) return <p className={m.meta}>No sessions in the last {DAYS} days.</p>
-  const dates = lastDays()
+  const dates = lastDays(now)
   const perDay = dates.map(day => sum(days.filter(d => d.day === day)))
   const max = Math.max(1, ...perDay.map(total))
   const models = [...Map.groupBy(days, d => d.model)]

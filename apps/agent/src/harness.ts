@@ -16,6 +16,7 @@ import {
   type Task,
   type TaskEvent,
 } from '@machinefish/protocol'
+import { TURNS } from './queue.ts'
 
 // Each CLI's own plan tool, whose steps the chat and the Tasks view show.
 const PLAN = {
@@ -27,8 +28,11 @@ redirect", "Test rigorously", "Bump the release"). Then update it as you start e
 }
 // What slows runs down most: waiting blind, and output read again with every step after it.
 const THRIFT = `Make every command count: run independent ones in one step, ask for only the output you need (quiet \
-flags, grep, head, line ranges) and read files once. Never sleep: wait on what you wait for (gh run watch, wait), or run \
-it in the background and go on. Run checks once the work is ready, only what the change touches while you iterate.`
+flags, grep, head, line ranges) and read files once. Before each step, think what the next ones will need and ask for it \
+all now: several tool calls at once, one command that reads every file you need, all edits to a file in one go. Never \
+sleep: wait on what you wait for (gh run watch, wait), or run it in the background and go on. Run checks once the work \
+is ready, only what the change touches while you iterate. A test proves something only if it fails without the change: \
+see it fail once, and take what it expects from the request, never from what your code returns.`
 const ORCHESTRATOR = (
   cli: Cli,
   repo: string,
@@ -73,11 +77,22 @@ it and moves this chat into it, and the conversation carries on there.`
 const WORKER = (commit: string) => `You are a machinefish worker: an orchestrator gave you this task and sees only \
 your final message. Work in your worktree, ${commit}, and end with a short summary of what you did and anything \
 left undone. ${THRIFT}`
-const VERIFIER = `You are a machinefish verifier. Strictly check, and never change, the code in your worktree: the \
-branch under review. Run its type checks, linters and tests (install dependencies first if needed), check it \
-against the repository's rules (CLAUDE.md, contributing docs, conventions), and review it for security problems \
-(injection, secrets, unsafe input handling, missing auth). End with one line, exactly "VERDICT: PASS" or \
-"VERDICT: FAIL", then the findings (file:line, problem, fix), most severe first.`
+// Tests an author's model writes for its own code mostly repeat its assumptions, so a verifier starts from the request
+// and looks for what breaks it.
+const VERIFIER = `You are a machinefish verifier: find what is wrong with the branch under review, rather than confirm \
+it. Its own tests passing says little, as they share its author's assumptions. Never change the code in your worktree; \
+your own tests and scripts go in a temp folder. First, from the request alone and before you read the change, list what \
+must hold: behaviour, edge cases, what must stay as it was. Then run the type checks, linters and the tests the change \
+touches, once (install dependencies first if needed), and try to break it, with what fits the change: properties over \
+many generated inputs (round trips, invariants, the old version as the reference); for state, concurrency, retries or \
+permissions, a small model of it checked over every order of events (a short exhaustive script, or TLA+ or Z3 where \
+installed); hostile and boundary input; the real thing run end to end. Judge its new tests too: one that also passes \
+on the old code, or still does once you break the line it covers in a copy, proves nothing. Check the repository's \
+rules (CLAUDE.md, contributing docs, conventions) and security (injection, secrets, unsafe input handling, missing \
+auth). Put the effort where a bug would hurt most; a small change needs minutes, not hours. Report only what you \
+reproduced or can prove from the code, never a guess. End with one line, exactly "VERDICT: PASS" or "VERDICT: FAIL", \
+then the findings (file:line, the input, what should happen, what does, fix), most severe first, and what you \
+couldn't check. ${THRIFT}`
 // Told only while the chat loops, with every run, as neither CLI keeps instructions in the session.
 const LOOP = ({ every, runs, max }: Loop) => `This chat is in a loop: machinefish sends you the loop's prompt again \
 ${every ? `every ${Math.round(every / 60_000)} min` : 'when you ask it to'}, in this same conversation, ${runs} of \
@@ -362,7 +377,7 @@ export async function roleArgs(
     return [
       '--permission-mode',
       'default',
-      ...settings('sandboxed', reads('sandboxed', task.id, gitDir), [gitDir], undefined, !!task.fast),
+      ...settings('sandboxed', reads('sandboxed', task.id, gitDir), [gitDir], { PreToolUse: [TURNS] }, !!task.fast),
       ...system(VERIFIER),
       '--allowedTools',
       ...WEB,
@@ -370,19 +385,13 @@ export async function roleArgs(
       ...wake,
     ]
   const worker = task.role === 'worker' || task.peer || !token
-  const hooks = [...(worker ? [] : [WEB_FETCH_ONLY]), ...(access === 'tools' ? [CONNECTORS] : [])]
+  const hooks = [TURNS, ...(worker ? [] : [WEB_FETCH_ONLY]), ...(access === 'tools' ? [CONNECTORS] : [])]
   // acceptEdits: file edits in the worktree run unprompted; edits elsewhere need an approval nobody can give. Full
   // access skips every check, as the run can't ask.
   const allowed = [
     '--permission-mode',
     access === 'full' ? 'bypassPermissions' : 'acceptEdits',
-    ...settings(
-      access,
-      reads(access, task.id, gitDir),
-      [],
-      hooks.length ? { PreToolUse: hooks } : undefined,
-      !!task.fast,
-    ),
+    ...settings(access, reads(access, task.id, gitDir), [], { PreToolUse: hooks }, !!task.fast),
     ...(access === 'sandboxed' ? [] : ['--chrome']),
     '--allowedTools',
     'Bash(git add:*)',

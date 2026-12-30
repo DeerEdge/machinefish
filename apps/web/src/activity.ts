@@ -120,17 +120,17 @@ const span = (ms: number) => {
   return `${Math.round((ms / size) * 10) / 10}${unit}`
 }
 /** When a loop next runs, as a time of day or (`soon`) how long until then, or that it's running, due or paused. */
-export function loopNext(l: Loop, running: boolean, soon?: boolean) {
+export function loopNext(l: Loop, running: boolean, now: number, soon?: boolean) {
   if (l.paused) return soon ? 'paused' : l.paused
   if (running || !l.next) return running ? 'running' : ''
-  const wait = l.next - Date.now()
+  const wait = l.next - now
   if (wait <= 0) return 'due'
   if (soon) return `next in ${wait < UNITS.h ? `${Math.ceil(wait / UNITS.m)}m` : span(wait)}`
   return `next ${new Date(l.next).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
 }
 /** A loop in a line: how often it runs, how far along it is, and when it next runs or why it doesn't. */
-export const loopLine = (l: Loop, running: boolean) =>
-  [l.every ? `Every ${span(l.every)}` : 'Self-paced', `run ${l.runs}/${l.max}`, loopNext(l, running)]
+export const loopLine = (l: Loop, running: boolean, now: number) =>
+  [l.every ? `Every ${span(l.every)}` : 'Self-paced', `run ${l.runs}/${l.max}`, loopNext(l, running, now)]
     .filter(Boolean)
     .join(' · ')
 
