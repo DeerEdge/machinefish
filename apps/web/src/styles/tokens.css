@@ -42,6 +42,9 @@
   --gallery-row: 180px; /* the height a reply's images share in a row */
   --limit-label: 3ch; /* a limit window's name: 5h, 7d */
   --meter-height: 8px;
+  --usage-bar-height: 28px;
+  --usage-meter-width: 48px;
+  --usage-meter-height: 4px;
   --core-height: 10px;
   --num-col: 64px;
   --chat-width: 760px; /* a readable line length for prose */

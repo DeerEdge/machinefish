@@ -20,6 +20,7 @@ import { Timeline } from './Timeline'
 import { UpdateNotice } from './UpdateNotice'
 import u from './UpdateNotice.module.css'
 import { Usage } from './Usage'
+import { UsageBar } from './UsageBar'
 import { useCompact } from './useCompact'
 import { sessionBlock, useLayout } from './useLayout'
 import { startingMachine, useMachinefish, useNetworks } from './useMachinefish'
@@ -228,6 +229,11 @@ export function App() {
         menu.push([`block:${b.id}`, b.title || `${b.kind} ${b.target}`, { group: 'Open blocks' }])
     }
   }
+  // Its events load once it shows.
+  const opening =
+    !home && view === 'Workspace' && focused?.kind === 'task'
+      ? [...tasks, ...networks.flatMap(n => n.tasks)].find(t => t.id === focused.target)
+      : undefined
   const [historyOpen, setHistoryOpen] = useState(false)
   const toggleTheme = () => setTheme(theme === 'dark' ? 'light' : 'dark')
   const newTerminal = () =>
@@ -344,6 +350,7 @@ export function App() {
           settings={settings}
           loaded={loaded}
           self={self}
+          opening={opening?.count && opening.from === undefined ? opening.id : undefined}
           selected={(focused?.kind === 'task' ? focused.target : focused?.id) ?? ''}
           onSelect={(id, network) => {
             layout.open('task', id, { network })
@@ -456,6 +463,9 @@ export function App() {
           }}
           onClose={() => (compact ? setHistoryOpen(false) : setTimeline(false))}
         />
+      )}
+      {!compact && (
+        <UsageBar machines={[...machines, ...networks.flatMap(n => n.machines)]} onOpen={() => setView('Usage')} />
       )}
     </div>
   )

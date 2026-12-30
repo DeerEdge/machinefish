@@ -198,6 +198,30 @@ a.row:hover,
   }
 }
 
+/* Light runs through the name, left to right. */
+.loading {
+  background:
+    linear-gradient(90deg, var(--muted) 35%, var(--info) 46%, var(--text) 50%, var(--info) 54%, var(--muted) 65%) 100% 0
+    / 300% 100%;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 1.6s linear infinite;
+}
+
+@keyframes shimmer {
+  to {
+    background-position-x: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loading {
+    animation: none;
+    background: none;
+    color: var(--muted);
+  }
+}
+
 @media (max-width: 860px) {
   .nav {
     display: none;

@@ -2,10 +2,11 @@
 
 An IDE for running AI coding agents across your machines.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/demo.png">
-  <img alt="machinefish desktop with a demo chat" src=".github/assets/demo-light.png">
-</picture>
+**[Download for Mac](https://github.com/DeerEdge/machinefish/releases/latest)** or see the
+[website](https://deeredge.github.io/machinefish/). Needs macOS 13 or later. The app isn't signed with Apple yet, so
+macOS blocks it the first time: choose Open Anyway in System Settings › Privacy & Security.
+
+![One prompt becomes agents on three computers and in the cloud, side by side](.github/assets/demo.gif)
 
 ## Features
 
@@ -14,10 +15,6 @@ An IDE for running AI coding agents across your machines.
 - Send chats and workers to [Codex or Claude cloud](#cloud-runs).
 - Pair computers over an encrypted peer-to-peer connection, with read, read and share, or full trust access.
 - Manage plugins, skills, usage and accounts across your setup.
-
-## Download
-
-Get the latest desktop build from [GitHub Releases](https://github.com/DeerEdge/machinefish/releases/latest).
 
 ## Build from source
 

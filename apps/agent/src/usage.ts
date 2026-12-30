@@ -148,9 +148,35 @@ function days(parsed: Parsed[], cutoff: number) {
   return [...out.values()].filter(d => d.input + d.output + d.cacheRead + d.cacheWrite)
 }
 
-// Claude Code keeps its plan limits nowhere on disk; it reports them only in the stream of a run, so the agent
-// remembers the latest from the runs it starts.
+// Claude Code keeps its plan limits nowhere on disk, so the agent remembers the latest it told: in the stream of a run
+// the agent started, or asked for its /usage.
 let claudeLimits: Reading = {}
+/** A reading may tell of only some of the windows; the rest stay as last told. */
+function toldLimits(limits: Limit[]) {
+  if (!limits.length) return
+  const others = claudeLimits.limits?.filter(o => !limits.some(l => l.window === o.window)) ?? []
+  claudeLimits = {
+    limits: [...others, ...limits].sort((a, b) => a.window.localeCompare(b.window)),
+    limitsAt: Date.now(),
+  }
+}
+/** Takes the limits in what /usage says, if any:
+ * `Current week (all models): 97% used · resets Dec 31 at 1:30am (Asia/Calcutta)`. */
+export function claudeUsage(text: string) {
+  const limits: Limit[] = []
+  for (const [, name, used, resets = ''] of text.matchAll(
+    /^\s*Current (session|week \(all models\)): (\d+)% used(?:.*resets (.+?) \()?/gm,
+  )) {
+    const [, date, h, m = '00', half] = /^(?:(\w+ \d+) at )?(\d+)(?::(\d+))?([ap]m)$/.exec(resets) ?? []
+    const now = new Date()
+    const at = new Date(`${date ? `${date} ${now.getFullYear()}` : now.toDateString()} ${h}:${m} ${half}`)
+    // It names no year, nor a day when that's today or the coming night.
+    if (at.getTime() < now.getTime() - 86_400_000) at.setFullYear(at.getFullYear() + 1)
+    else if (!date && at < now) at.setDate(at.getDate() + 1)
+    limits.push({ window: name === 'session' ? '5h' : '7d', usedPercent: +used, resetsAt: at.getTime() || undefined })
+  }
+  toldLimits(limits)
+}
 type ClaudeWindow = { utilization?: number; resetsAt?: number }
 export function claudeRateLimit(event: TaskEvent) {
   const info = (event.rate_limit_info ?? {}) as ClaudeWindow & { rateLimitType?: string; unifiedWindows?: object }
@@ -166,7 +192,7 @@ export function claudeRateLimit(event: TaskEvent) {
       usedPercent: Math.round((w.utilization ?? 0) * 100),
       resetsAt: w.resetsAt && w.resetsAt * 1000,
     }))
-  if (limits.length) claudeLimits = { limits, limitsAt: Date.now() }
+  toldLimits(limits)
 }
 
 export async function readUsage(): Promise<Usage> {

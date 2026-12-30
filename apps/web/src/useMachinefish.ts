@@ -39,7 +39,8 @@ const initial: State = {
   notice: '',
 }
 
-function reduce(s: State, msg: ClientMessage): State {
+function reduce(s: State, msg: ClientMessage | { t: 'closed' }): State {
+  if (msg.t === 'closed') return { ...s, loaded: false }
   if (msg.t === 'snapshot')
     return {
       ...s,
@@ -135,7 +136,8 @@ export function useMachinefish() {
 /** `mutual`: each computer shares with the other, so this one may use that hub's chats; `trusted`: that hub fully
  * trusts this computer, so this one may use all of them. */
 type Joined = Peer & { mutual: boolean; trusted: boolean }
-export type Network = Joined & Pick<ReturnType<typeof shown>, 'machines' | 'tasks' | 'settings'> & { hub: Connection }
+export type Network = Joined &
+  Pick<ReturnType<typeof shown>, 'machines' | 'tasks' | 'settings' | 'loaded'> & { hub: Connection }
 
 /** The hubs this computer joined, each with its live machines and tasks, and its view to talk to it through. */
 export function useNetworks() {
@@ -158,14 +160,22 @@ export function useNetworks() {
   }, [])
   const keys = joined.map(n => n.key).join()
   useEffect(() => {
-    const views = Object.fromEntries(keys ? keys.split(',').map(key => [key, connect(key)]) : [])
-    for (const [key, view] of Object.entries(views))
-      view.on(msg => setStates(s => ({ ...s, [key]: reduce(s[key] ?? initial, msg) })))
+    const take = (key: string, msg: Parameters<typeof reduce>[1]) =>
+      setStates(s => ({ ...s, [key]: reduce(s[key] ?? initial, msg) }))
+    const views = Object.fromEntries(
+      keys ? keys.split(',').map(key => [key, connect(key, () => take(key, { t: 'closed' }))]) : [],
+    )
+    for (const [key, view] of Object.entries(views)) view.on(msg => take(key, msg))
     setViews(views)
     return () => {
       for (const view of Object.values(views)) view.close()
     }
   }, [keys])
+  // One that can be reached again shows at once, not when its view next tries.
+  const reachable = joined.flatMap(n => (n.error ? [] : n.key)).join()
+  useEffect(() => {
+    for (const key of reachable.split(',')) views[key]?.retry()
+  }, [reachable, views])
   return joined.flatMap((n): Network[] => {
     const view = views[n.key]
     return view ? [{ ...n, ...shown(states[n.key] ?? initial), hub: view }] : []
