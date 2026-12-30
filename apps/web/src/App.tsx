@@ -165,9 +165,14 @@ export function App() {
         }
       } catch {} // a mobile browser notifies only through a service worker
     }
+    // A finished agent's orchestrator is told, but one that failed may need the user.
     for (const t of tasks)
-      if (!t.parentId && before.running.has(t.id) && !running.has(t.id))
-        notify(t.status === 'done' ? 'Chat finished' : 'Chat failed', firstLine(titleOf(t)), t.id)
+      if ((!t.parentId || (t.status === 'failed' && t.unread)) && before.running.has(t.id) && !running.has(t.id))
+        notify(
+          t.status === 'done' ? 'Chat finished' : t.parentId ? 'Agent failed' : 'Chat failed',
+          firstLine(titleOf(t)),
+          t.id,
+        )
     for (const r of requests) if (!before.requests.has(r.id)) notify(`${r.from} needs you`, r.action, r.taskId)
   }, [loaded, tasks, requests])
 
@@ -346,7 +351,7 @@ export function App() {
           hidden={compact && detail}
           machines={machines}
           networks={networks}
-          tasks={listed}
+          tasks={tasks}
           settings={settings}
           loaded={loaded}
           self={self}

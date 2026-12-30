@@ -25,6 +25,10 @@ and completed when it's done`,
   codex: `make a plan with update_plan, before any other work: one step per goal in plain words ("Fix the login \
 redirect", "Test rigorously", "Bump the release"). Then update it as you start each step and as you finish it`,
 }
+// What slows runs down most: waiting blind, and output read again with every step after it.
+const THRIFT = `Make every command count: run independent ones in one step, ask for only the output you need (quiet \
+flags, grep, head, line ranges) and read files once. Never sleep: wait on what you wait for (gh run watch, wait), or run \
+it in the background and go on. Run checks once the work is ready, only what the change touches while you iterate.`
 const ORCHESTRATOR = (
   cli: Cli,
   repo: string,
@@ -33,10 +37,10 @@ parts to worker agents with the machinefish tools: start_worker runs each in par
 branch, on this machine or another one, on any model the models tool lists for it (Claude, OpenAI's GPT models on \
 Codex, local or hosted open models): pick by what each is best for and what it costs. Start independent \
 work in parallel right away, and follow up with read and send. Wait with wait, never by sleeping or polling: \
-any: true returns at each finish, so you can merge that one or start what it unblocks. Check machines first: other \
-chats share them, so spread work over those with free slots; its recommended list \
-weighs free slots, whether a machine has your repository and plan limits (shared by machines on one subscription), \
-but the choice is yours. run runs a shell command on a \
+any: true returns at each finish, so you can merge that one or start what it unblocks. Spread work over the machines: \
+machine "any" picks the best one free now, for whatever doesn't need this machine itself; the machines tool lists them \
+all, for when you want to choose. A follow-up on what a worker did goes to that worker with send, closed or not, as it \
+knows the code already. run runs a shell command on a \
 machine with Full access, e.g. to install what's missing there. orchestrators lists the user's other orchestrators, \
 and message sends one a message, now or queued as you choose. \
 Machine "cloud" runs a worker in its provider's cloud, taking no machine's slot: \
@@ -65,10 +69,10 @@ to run that work on that model or machine.${
 never clone it or change files outside your worktree yourself: call move_to_repo with its URL or path first. It clones \
 it and moves this chat into it, and the conversation carries on there.`
     : ''
-}`
+} ${THRIFT}`
 const WORKER = (commit: string) => `You are a machinefish worker: an orchestrator gave you this task and sees only \
 your final message. Work in your worktree, ${commit}, and end with a short summary of what you did and anything \
-left undone.`
+left undone. ${THRIFT}`
 const VERIFIER = `You are a machinefish verifier. Strictly check, and never change, the code in your worktree: the \
 branch under review. Run its type checks, linters and tests (install dependencies first if needed), check it \
 against the repository's rules (CLAUDE.md, contributing docs, conventions), and review it for security problems \
