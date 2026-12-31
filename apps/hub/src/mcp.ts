@@ -205,6 +205,11 @@ const tools = {
       },
       repo,
       ...model,
+      tools: {
+        type: 'boolean',
+        description:
+          "Load the user's plugins, connectors and browser too, which about doubles what each of its requests sends: only for work that needs them, such as testing in a browser or using the user's accounts.",
+      },
     },
     ['prompt'],
   ),
@@ -641,6 +646,7 @@ async function startChild(
     repo,
     parentId: caller.id,
     cloud,
+    tools: args.tools === true || undefined,
     model: m?.id,
     effort: effort ?? (model || cloud ? undefined : caller.effort),
   })

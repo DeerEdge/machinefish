@@ -67,6 +67,7 @@ import {
   type TerminalSession,
   unframe,
 } from '@machinefish/protocol'
+import { stayAwake } from '@machinefish/protocol/awake'
 import { pipes } from '@machinefish/protocol/pipe'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
 import {
@@ -316,8 +317,13 @@ async function sweep() {
 const sweeping = () => sweep().catch(e => console.error('retention:', e))
 setInterval(sweeping, 3_600_000)
 
+/** Keeps this computer awake while agents run, here or on other machines: they report to it, and it wakes their
+ * orchestrators. */
+const awake = () =>
+  stayAwake([...tasks.values()].some(t => t.status === 'running' && machines.get(t.machineId)?.online))
 /** Saves and broadcasts a new or changed task. */
 function taskChanged(task: Task) {
+  awake()
   const dir = path.join(TASKS, task.id)
   const saved = taskOnly({ events: [], ...task })
   persist(async () => {
@@ -483,6 +489,7 @@ function endLoop(task: TaskState, why = '', pause?: true) {
  * asleep or offline is one run, not one per interval missed, and not while the chat, an agent it started or a message
  * queued for it is still at it. Run every 15 s, and as runs end and machines connect. */
 function tick() {
+  awake()
   const now = Date.now()
   for (const task of tasks.values()) {
     const { loop } = task
@@ -2144,6 +2151,7 @@ agents.on('connection', (ws, req: IncomingMessage) => {
     seen[machine.id] = Date.now()
     saveSeen()
     machine.online = false
+    awake()
     broadcastMachine(machine)
   })
 })

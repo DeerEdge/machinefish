@@ -77,6 +77,8 @@ it and moves this chat into it, and the conversation carries on there.`
 const WORKER = (commit: string) => `You are a machinefish worker: an orchestrator gave you this task and sees only \
 your final message. Work in your worktree, ${commit}, and end with a short summary of what you did and anything \
 left undone. ${THRIFT}`
+const LEAN = `You run without the user's plugins, connectors and browser. If the task can't be done without them, stop \
+and say so, and the orchestrator can start you again with them.`
 // Tests an author's model writes for its own code mostly repeat its assumptions, so a verifier starts from the request
 // and looks for what breaks it.
 const VERIFIER = `You are a machinefish verifier: find what is wrong with the branch under review, rather than confirm \
@@ -254,9 +256,10 @@ function settings(
   denyWrite: string[] = [],
   hooks?: object,
   fast?: boolean,
+  lean?: object,
 ) {
   const sources = ['--setting-sources', access === 'sandboxed' ? 'project,local' : 'user,project,local']
-  if (access === 'full') return [...sources, '--settings', JSON.stringify({ hooks, fastMode: fast })]
+  if (access === 'full') return [...sources, '--settings', JSON.stringify({ hooks, fastMode: fast, ...lean })]
   const tools = access === 'tools'
   return [
     ...sources,
@@ -272,9 +275,41 @@ function settings(
         filesystem: { ...read, allowWrite: stores(), denyWrite },
         network: { allowedDomains: ['*'], allowLocalBinding: tools || undefined },
       },
+      ...lean,
     }),
   ]
 }
+/** Whether a run goes without the user's own tools: a worker's does unless it was started with them. */
+const isLean = ({ role, peer, tools }: Task) => role === 'worker' && !peer && !tools
+/** Settings that leave the user's plugins and connectors out of a run, but for the plugins its project turns on. */
+async function leanSettings(id: string) {
+  const json = (...file: string[]) =>
+    readFile(path.join(...file), 'utf8')
+      .then(JSON.parse)
+      .catch(() => ({}))
+  const dir = path.join(MACHINEFISH, 'worktrees', id, '.claude')
+  const [{ plugins }, ...project] = await Promise.all([
+    json(os.homedir(), '.claude', 'plugins', 'installed_plugins.json'),
+    json(dir, 'settings.json'),
+    json(dir, 'settings.local.json'),
+  ])
+  const off = Object.keys(plugins ?? {}).filter(p => !project.some(s => s.enabledPlugins?.[p]))
+  return { disableClaudeAiConnectors: true, enabledPlugins: Object.fromEntries(off.map(p => [p, false])) }
+}
+// The tools of Claude's own that agents use; the rest would only add to every request. MCP servers' come besides.
+const BUILT_IN = [
+  'Bash',
+  'Read',
+  'Edit',
+  'Write',
+  'WebSearch',
+  'WebFetch',
+  'Skill',
+  'ToolSearch',
+  'TaskOutput',
+  'TaskStop',
+]
+const ONLY_BUILT_IN = ['--tools', BUILT_IN.join(',')]
 export const UNSANDBOXED = `Unsandboxed: Claude Code's sandbox can't run here (it needs macOS, or Linux or WSL2 with \
 bubblewrap and socat), so this run's commands aren't contained and only allowlisted checks and git commands run.`
 // Where the sandbox can't run, commands fall back to permission rules: these run without an approval nobody can give.
@@ -379,20 +414,22 @@ export async function roleArgs(
       'default',
       ...settings('sandboxed', reads('sandboxed', task.id, gitDir), [gitDir], { PreToolUse: [TURNS] }, !!task.fast),
       ...system(VERIFIER),
+      ...ONLY_BUILT_IN,
       '--allowedTools',
       ...WEB,
       ...CHECKS,
       ...wake,
     ]
   const worker = task.role === 'worker' || task.peer || !token
+  const lean = isLean(task) ? await leanSettings(task.id) : undefined
   const hooks = [TURNS, ...(worker ? [] : [WEB_FETCH_ONLY]), ...(access === 'tools' ? [CONNECTORS] : [])]
   // acceptEdits: file edits in the worktree run unprompted; edits elsewhere need an approval nobody can give. Full
   // access skips every check, as the run can't ask.
   const allowed = [
     '--permission-mode',
     access === 'full' ? 'bypassPermissions' : 'acceptEdits',
-    ...settings(access, reads(access, task.id, gitDir), [], { PreToolUse: hooks }, !!task.fast),
-    ...(access === 'sandboxed' ? [] : ['--chrome']),
+    ...settings(access, reads(access, task.id, gitDir), [], { PreToolUse: hooks }, !!task.fast, lean),
+    ...(lean ? ONLY_BUILT_IN : access === 'sandboxed' ? [] : ['--chrome']),
     '--allowedTools',
     'Bash(git add:*)',
     'Bash(git commit:*)',
@@ -400,7 +437,12 @@ export async function roleArgs(
     ...CHECKS,
     ...(await pluginTools(access === 'tools')),
   ]
-  if (worker) return [...allowed, ...wake, ...system(WORKER('commit your changes to your branch with a clear message'))]
+  if (worker)
+    return [
+      ...allowed,
+      ...wake,
+      ...system(`${WORKER('commit your changes to your branch with a clear message')}${lean ? ` ${LEAN}` : ''}`),
+    ]
   return [
     ...allowed,
     'mcp__machinefish',
@@ -524,6 +566,7 @@ export function codexArgs(
   access: ChatAccess = 'sandboxed',
 ) {
   const level = task.role === 'verifier' ? 'sandboxed' : access
+  const mine = level !== 'sandboxed' && !isLean(task)
   // Its wait blocks for up to 600 s, past Codex's default tool timeout, and approval_policy never would refuse its
   // tools unless they're approved up front.
   const machinefish = orchestrator && {
@@ -537,7 +580,7 @@ export function codexArgs(
   const args = [
     '--json',
     ...modelArgs(task),
-    ...codexMcp(level !== 'sandboxed'),
+    ...codexMcp(mine),
     ...(machinefish
       ? [
           '-c',
@@ -565,7 +608,7 @@ export function codexArgs(
     // the browser is the user's to allow, as Claude in Chrome is.
     '-c',
     'features.computer_use=false',
-    ...(level === 'sandboxed' ? ['-c', 'features.browser_use_external=false'] : []),
+    ...(mine ? [] : ['-c', 'features.browser_use_external=false']),
     ...(shared ? ['-c', `developer_instructions=${toml(shared)}`] : []),
     ...images.flatMap(file => ['-i', file]),
     '--',
