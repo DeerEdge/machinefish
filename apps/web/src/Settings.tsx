@@ -117,7 +117,7 @@ function KeepAwake() {
     <>
       <Row
         title="Keep this computer awake"
-        hint="Chats and clusters keep running when it's idle or the lid is closed. Asks for your password, and drains the battery if left on."
+        hint="Chats already keep it awake while they work. This also covers a closed lid and clusters. Asks for your password, and drains the battery if left on."
       >
         <input type="checkbox" checked={!!on} disabled={on === undefined} onChange={e => change(e.target.checked)} />
       </Row>
@@ -130,7 +130,7 @@ function KeepAwake() {
       {on === false && !!why?.by.length && (
         <p>
           Off, but kept awake right now by {why.by.join(', ')}.
-          {why.by.includes('caffeinate') && ' Claude Code runs caffeinate while it works.'}
+          {why.by.includes('caffeinate') && ' machinefish and Claude Code run caffeinate while they work.'}
         </p>
       )}
       {error && <span className={d.error}>{error}</span>}

@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./awake": "./src/awake.ts",
     "./pipe": "./src/pipe.ts"
   }
 }

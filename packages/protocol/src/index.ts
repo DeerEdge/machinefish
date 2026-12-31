@@ -304,6 +304,8 @@ export type Task = {
   effort?: string
   /** Its next run is served faster for more, where its model takes that. */
   fast?: boolean
+  /** A worker whose runs load the user's plugins, connectors and browser too, as every other chat's do. */
+  tools?: boolean
   /** Its runs are in the provider's cloud, on its branch as pushed to GitHub; its machine starts and follows them. */
   cloud?: boolean
   /** Unique to this turn, so a returning machine can recognize its final push. */

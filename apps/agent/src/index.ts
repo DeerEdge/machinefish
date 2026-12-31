@@ -1,5 +1,6 @@
 import { type ChildProcess, execFile, execFileSync, spawn as spawnProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
+import { once } from 'node:events'
 import {
   appendFileSync,
   existsSync,
@@ -49,6 +50,7 @@ import {
   DEFAULT_FOLDER,
   type DirectoryEntry,
   type Folder,
+  findModel,
   frame,
   type GithubCheck,
   HUB_PORT,
@@ -79,6 +81,7 @@ import {
   type TerminalSession,
   unframe,
 } from '@machinefish/protocol'
+import { stayAwake } from '@machinefish/protocol/awake'
 import { pipes } from '@machinefish/protocol/pipe'
 import { type IPty, spawn } from 'node-pty'
 import { WebSocket } from 'ws'
@@ -893,13 +896,14 @@ function spawnRun(
     return
   }
   // Codex's sandbox can't write the repository's .git, so its `git status` mustn't try to lock the index there.
-  const env = cmd === 'codex' ? { ...process.env, GIT_OPTIONAL_LOCKS: '0', ...extraEnv } : process.env
+  const env = cmd === 'codex' ? { ...process.env, GIT_OPTIONAL_LOCKS: '0', ...extraEnv } : claudeEnv(task)
   // Claude takes its messages on stdin (see claude()).
   const stdin = cmd === 'claude' && !cloud ? 'pipe' : 'ignore'
   // Why a cloud run can't start (its environment is wrong, say) is told only there.
   const stderr = cloud ? 'pipe' : 'inherit'
   const child = spawnProcess(cmd, args, { cwd: path.join(WORKTREES, id), env, stdio: [stdin, 'pipe', stderr] })
   children.set(id, child)
+  awake()
   if (child.pid) writeFileSync(pidFile(id), String(child.pid))
   child.on('exit', () => rmSync(pidFile(id), { force: true }))
   // Below the window and the user's own apps, with all it starts, so agents never make this computer feel slow.
@@ -941,6 +945,7 @@ function spawnRun(
     // A lost stream says nothing about the remote outcome. Claude exits as soon as it queues the turn.
     if (remote === 'done' || (cloud && !child.killed && (remote === 'running' || (!remote && code === null)))) {
       children.delete(id)
+      awake()
       if (code && why) report(id, { type: 'note', text: why })
       return followCloud(task, remote === 'done')
     }
@@ -957,6 +962,7 @@ function spawnRun(
         },
       )
     children.delete(id)
+    awake()
     deliver({ t: 'task.exit', id, ok })
     reportBranches()
   })
@@ -992,9 +998,85 @@ function bounce(id: string, { key, text }: Steer) {
   send({ t: 'task.steer', ...b })
 }
 
+// How big a chat gets before Claude summarizes it (it starts some 30k short of this): each request sends the whole
+// chat, and its own limit lets it grow half as big again. Models that hold less keep theirs.
+const CHAT_TOKENS = 280_000
+const claudeEnv = ({ model }: Task) => {
+  const holds = findModel(model)?.context
+  return holds && holds <= CHAT_TOKENS
+    ? process.env
+    : { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(CHAT_TOKENS), ...process.env }
+}
+// A subscription's prompt cache lasts an hour, after which a chat's next message sends all of it anew, at many times
+// the price: one this big that rests nearly that long is summarized while that's still cheap.
+const REST = 50 * 60_000
+const CACHED = 58 * 60_000
+const BIG = 100_000
+const resting = new Map<string, { timer: NodeJS.Timeout; child?: ChildProcess }>()
+process.on('exit', () => {
+  for (const { child } of resting.values()) child?.kill()
+})
+/** Keeps this computer awake while a run or a summary goes on. */
+const awake = () => stayAwake(children.size > 0 || [...resting.values()].some(r => r.child))
+/** Ends a chat's rest, for its next run or its end: a summary under way is dropped, and the chat stays as it was. */
+async function rouse(id: string) {
+  const { timer, child } = resting.get(id) ?? {}
+  clearTimeout(timer)
+  if (child?.pid && child.exitCode === null && child.signalCode === null) {
+    const force = setTimeout(() => child.kill('SIGKILL'), 2000)
+    child.kill()
+    await once(child, 'exit')
+    clearTimeout(force)
+  }
+  resting.delete(id)
+  awake()
+}
+/** `last`: when its last request was, from when the cache lasts. */
+function rest(task: Task, last: number, token?: string) {
+  const { id } = task
+  const cwd = path.join(WORKTREES, id)
+  const mine: { timer: NodeJS.Timeout; child?: ChildProcess } = {
+    timer: setTimeout(
+      async () => {
+        const session = await run('git', ['config', sessionKey(id)], cwd).catch(() => '')
+        const args = session && (await claudeArgs(task, token).catch(() => undefined))
+        // Not if this computer slept past the hour, nor if a message came meanwhile.
+        if (!args || Date.now() - last > CACHED || resting.get(id) !== mine) return
+        const flags = ['-p', '--output-format', 'stream-json', '--verbose']
+        const child = spawnProcess('claude', ['--resume', session, ...args, ...flags], {
+          cwd,
+          env: claudeEnv(task),
+          stdio: ['pipe', 'pipe', 'ignore'],
+        })
+        mine.child = child
+        awake()
+        const over = () => {
+          mine.child = undefined
+          awake()
+        }
+        child.on('error', over).on('exit', over)
+        child.stdin.on('error', () => {})
+        child.stdin.end('/compact')
+        createInterface({ input: child.stdout }).on('line', line => {
+          if (!line.includes('"compact_boundary"')) return
+          const { pre_tokens: from, post_tokens: to } = JSON.parse(line).compact_metadata ?? {}
+          const size = from && to ? `, from ${Math.round(from / 1000)}k tokens to ${Math.round(to / 1000)}k` : ''
+          const text = `Summarized while idle, so your next message uses less of your plan${size}`
+          report(id, { type: 'note', text })
+        })
+      },
+      Math.max(0, last + REST - Date.now()),
+    ),
+  }
+  mine.timer.unref()
+  resting.set(id, mine)
+}
+
 /** A Claude run that reads its prompt, and any the user sends while it runs (task.steer), from stdin. */
-function claude(task: Task, prompt: string, args: string[]) {
+function claude(task: Task, prompt: string, args: string[], token?: string) {
   const { id, fast } = task
+  let size = 0
+  let last = 0
   // What an orchestrator's agent leaves uncommitted, or a chat that started from another machine's branch, is
   // committed when it finishes, so its branch holds it all when that goes to the other machine.
   const leaves = (task.parentId || task.home) && task.role !== 'verifier'
@@ -1029,6 +1111,11 @@ function claude(task: Task, prompt: string, args: string[]) {
     }
     // Claude sends each block complete as it ends, and that replaces the partial.
     if (event.type === 'assistant') {
+      const { usage } = event.message as { usage?: Record<string, number> }
+      if (usage && !event.parent_tool_use_id) {
+        size = usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens
+        last = Date.now()
+      }
       clearTimeout(timer)
       timer = undefined
       partial = undefined
@@ -1058,6 +1145,7 @@ function claude(task: Task, prompt: string, args: string[]) {
   child?.stdin?.write(userMessage(prompt))
   child?.on('close', () => {
     for (const [uuid, s] of unread) if (s.id === id && unread.delete(uuid)) bounce(id, s)
+    if (size > BIG && !task.parentId && account === 'subscription') rest(task, last, token)
   })
 }
 
@@ -1355,7 +1443,7 @@ async function runTask(task: Task, token?: string, trigger?: boolean, hubId?: st
     }
     if (task.cli === 'codex') await codex(task, task.prompt, token)
     else if (task.cloud) await claudeCloud(task, task.prompt, dir, undefined, trigger)
-    else claude(task, task.prompt, await claudeArgs(task, token))
+    else claude(task, task.prompt, await claudeArgs(task, token), token)
   } catch (e) {
     fail(task.id, errorText(e))
   }
@@ -1388,6 +1476,7 @@ async function continueTask(
   preparing.add(task.id)
   try {
     const dir = path.join(WORKTREES, task.id)
+    await rouse(task.id)
     await closings.get(task.id)
     // A closed agent's follow-up: on its branch if that was kept, else on its orchestrator's, which has its work.
     if (task.parentId && !existsSync(dir)) {
@@ -1415,7 +1504,7 @@ async function continueTask(
     // Claude reads them with its Read tool, which needs their folder added.
     const dirs = files.length ? ['--add-dir', path.join(IMAGES, task.id)] : []
     const resume = session ? ['--resume', session] : []
-    claude(task, withFiles(prompt, files), [...resume, ...dirs, ...(await claudeArgs(task, token))])
+    claude(task, withFiles(prompt, files), [...resume, ...dirs, ...(await claudeArgs(task, token))], token)
   } catch (e) {
     fail(task.id, errorText(e))
   }
@@ -1612,6 +1701,7 @@ async function closeTask(
   // A terminal's agents have the terminal for a parent, which has no branch.
   const parent = parentId && TASK_ID.test(parentId) ? parentId : undefined
   if (children.has(id) || preparing.has(id) || alive(id)) throw new Error('still running')
+  await rouse(id)
   const dir = path.join(WORKTREES, id)
   const cwd = expandHome(repo)
   shells.get(id)?.pty.kill()
@@ -2416,8 +2506,11 @@ const CLAUDE_USAGE = [
   '--setting-sources=',
   '--tools=',
 ]
+// How Claude is paid for here.
+let account: Account['method'] | undefined
 const reportAccounts = () =>
   Promise.all([readAccounts(), readRuntimes()]).then(async ([accounts, runtimes]) => {
+    account = accounts.claude?.method
     send({ t: 'accounts', accounts, runtimes })
     if (accounts.claude?.method !== 'subscription') return
     claudeUsage(await run('claude', CLAUDE_USAGE, os.homedir(), 30_000, '').catch(() => ''))
