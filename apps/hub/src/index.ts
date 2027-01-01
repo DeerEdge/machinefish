@@ -56,9 +56,12 @@ import {
   QUEUE_FULL,
   questionKeys,
   queueFits,
+  type Refused,
   type Sending,
   type Settings,
   type Spent,
+  type Storage,
+  type StorageAct,
   summary,
   type Task,
   type TaskEvent,
@@ -132,6 +135,9 @@ const directoryRequests = new Set<WebSocket>()
 // for a list of sessions).
 const folderRequests = new Map<number, { client: WebSocket; machineId: string; path: string }>()
 let nextFolder = 1
+// What the Git drawer asked, by the same ids: who did, and what the answer goes back with.
+type GitAsk = Extract<ClientRequest, { t: 'git.view' | 'git.show' | 'git.do' }>
+const gitAsked = new Map<number, { agent: WebSocket; answer: (a: object) => void }>()
 // How long a ports list or stop is waited for; a stop alone may take several seconds.
 const PORTS_WAIT = 30_000
 // Images and file lists a chat asked its task's machine for, by the hub's id likewise.
@@ -1038,17 +1044,52 @@ const family = (task: TaskState): TaskState[] => [
 ]
 /** Closes a finished task with the agents it started; not while any runs, moves or sits on a machine that can't clean up.
  * `keep`: an orchestrator's wait closing its worker, whose chat stays, read-only, until the orchestrator closes;
- * `discard`: the task's own work goes, merged or not. */
+ * `discard`: the task's own work goes, merged or not. Returns whether it did. */
 function closeTask(task: TaskState, keep = false, discard = false) {
   const open = family(task).filter(t => !t.closed)
-  if (open.some(t => t.status === 'running' || moving.has(t.id) || !agentSockets.has(t.machineId))) return
-  if (!keep) return forget(family(task), discard ? task : undefined)
-  for (const t of open) {
-    cleanUp(t)
-    t.closed = true
-    t.loop = undefined
-    taskChanged(t)
+  if (open.some(t => t.status === 'running' || moving.has(t.id) || !agentSockets.has(t.machineId))) return false
+  if (!keep) forget(family(task), discard ? task : undefined)
+  else
+    for (const t of open) {
+      cleanUp(t, (discard && t === task) || undefined)
+      t.closed = true
+      t.loop = undefined
+      taskChanged(t)
+    }
+  return true
+}
+
+// Each machine's storage as last measured, shown while it's measured again.
+const stored = new Map<string, Storage>()
+// Deleting many large worktrees takes minutes.
+const STORAGE_WAIT = 15 * 60_000
+/** Measures a machine's storage, after freeing or removing worktrees there; those of open chats go by closing these. */
+async function storageOf(machineId: string, { free, remove, discard, broken, safe }: StorageAct) {
+  const { online, storage: able } = machines.get(machineId) ?? {}
+  if (!online) throw new Error(offline(machineId))
+  if (!able) throw new Error(`Update machinefish on ${machineId} to see its storage`)
+  const kept: Refused[] = []
+  // Agents before the chat that started them, whose closing would take them along with their branches kept.
+  const open = [...new Set(remove)].flatMap(id => tasks.get(id) ?? []).filter(t => !t.closed)
+  // Asked first, as a chat whose worktree has to stay should too.
+  const check = [...new Set(open.flatMap(family))].filter(t => !t.closed && t.machineId === machineId).map(t => t.id)
+  const first = check.length
+    ? await askGit(machineId, id => [{ t: 'storage', id, check, remove, discard }], STORAGE_WAIT)
+    : undefined
+  const held = new Map(first?.refused?.map(r => [r.id, r.why]))
+  for (const t of open.sort((a, b) => family(a).length - family(b).length)) {
+    const bar = tasks.has(t.id) && family(t).find(f => held.has(f.id))
+    if (t.machineId !== machineId) kept.push({ id: t.id, why: `Its chat is on ${t.machineId}` })
+    else if (bar) kept.push({ id: t.id, why: `${bar === t ? '' : 'An agent it started: '}${held.get(bar.id)}` })
+    // An agent's chat stays, read-only, until the one that started it goes.
+    else if (!closeTask(t, tasks.has(t.parentId ?? ''), discard))
+      kept.push({ id: t.id, why: 'It, or an agent it started, is working or on a machine that is offline' })
   }
+  const rest = remove?.filter(id => !kept.some(k => k.id === id))
+  const ask = (id: number): HubMessage[] => [{ t: 'storage', id, free, remove: rest, broken, safe }]
+  const { storage, refused = [] } = await askGit(machineId, ask, STORAGE_WAIT)
+  if (storage) stored.set(machineId, storage)
+  return { storage, refused: [...kept, ...refused] }
 }
 
 // Merged branches of closed agents asked to go, by machine and id: once each, so one git refuses to delete isn't asked
@@ -1264,6 +1305,8 @@ function viewMay(key: string, msg?: ClientRequest) {
   }
   // Its ports, as it sees those machines; stopping one, trusted only.
   if (msg.t === 'ports' || msg.t === 'port.stop') return ours(msg.machineId) && (msg.t === 'ports' || !!trust)
+  if (msg.t === 'git.view' || msg.t === 'git.show' || msg.t === 'git.do') return !!trust && ours(msg.machineId)
+  if (msg.t === 'storage') return !!trust && ours(msg.machineId)
   // A computer picks its own permission as it pairs, so this hub's choice to share there counts too.
   // A loop keeps prompting by itself, so only a trusted computer's view may start or change one.
   if (!CHAT.has(msg.t) || !mutual(key) || (msg.t === 'task.loop' && !trust)) return false
@@ -1291,6 +1334,32 @@ function phoneMay(ws: WebSocket, data: RawData, binary: boolean) {
 }
 const NAME_TAKEN = 4009
 const offline = (machineId: string) => `${machineId} is offline; try again once it's back`
+/** Passes what the Git drawer asks on to the machine, and its answer, or why there's none, back. */
+function relayGit(ws: WebSocket, msg: GitAsk) {
+  const { machineId, repo, task } = msg
+  if (!fits(machineId, 200) || !fits(repo, MAX_PATH) || (task !== undefined && !fits(task, 100))) return
+  const id = nextFolder++
+  const about = { machineId, repo, task, ...(msg.t === 'git.do' && { act: msg.act?.act }) }
+  const answer = (a: object) => {
+    clearTimeout(timer)
+    gitAsked.delete(id)
+    json(ws, { ...a, ...about, t: msg.t } as ClientMessage)
+  }
+  // An agent from before the drawer never answers.
+  const timer = setTimeout(
+    () => answer({ error: `${machineId} didn't answer; it may need a newer machinefish` }),
+    msg.t === 'git.do' ? GIT_WAIT + 30_000 : PORTS_WAIT,
+  )
+  const agent = agentSockets.get(machineId)
+  if (!agent) return answer({ error: offline(machineId) })
+  if (via.has(agent)) return answer({ error: `Only ${machineId}'s own hub can open its repositories` })
+  gitAsked.set(id, { agent, answer })
+  if (msg.t === 'git.view') {
+    const limit = Math.min(Math.max(Math.trunc(Number(msg.limit)) || 200, 1), 5000)
+    json(agent, { t: msg.t, id, repo, task, limit, key: msg.key })
+  } else if (msg.t === 'git.show') json(agent, { t: msg.t, id, repo, task, sha: msg.sha })
+  else json(agent, { t: msg.t, id, repo, task, act: msg.act })
+}
 // Browsers with Add machine open, while which this computer shows itself on the local network.
 const looking = new Set<WebSocket>()
 
@@ -1346,7 +1415,12 @@ function shareConfig(from: WebSocket) {
 }
 
 // What agents are asked about a repository's code (see carry), by the hub's id: the agent, and who takes its answers.
-type GitAnswer = Extract<AgentMessage, { t: 'git' }> & { code?: number; output?: string }
+type GitAnswer = Extract<AgentMessage, { t: 'git' }> & {
+  code?: number
+  output?: string
+  storage?: Storage
+  refused?: Refused[]
+}
 const gitRequests = new Map<number, { agent: WebSocket; take: (answer: GitAnswer) => void }>()
 // How long an agent has to answer; and to make or take a bundle, which may be all of MAX_BUNDLE and is checked whole.
 const GIT_WAIT = 2 * 60_000
@@ -1612,6 +1686,7 @@ const hub: Hub = {
     const { code, output } = await askGit(machineId, id => [{ t: 'run', id, command, cwd, timeout }], wait)
     return { code, output }
   },
+  storage: storageOf,
   landed: async task => landing.get(task.id) ?? land(task),
   epoch: id => (stopping.has(id) ? -1 : (epochs.get(id) ?? 0)),
   limits: () => settings.limits ?? {},
@@ -1996,12 +2071,11 @@ agents.on('connection', (ws, req: IncomingMessage) => {
         .filter(s => ['claude', 'codex'].includes(s?.cli) && [s.id, s.title, s.cwd].every(v => typeof v === 'string'))
         .map(s => ({ ...s, at: past(s.at) }))
       return json(asked.client, { t: 'sessions.list', machineId: asked.machineId, sessions })
-    } else if (msg.t === 'worktrees') {
-      const asked = folderRequests.get(msg.id)
-      if (!asked || asked.machineId !== machine?.id) return
-      if (!msg.task) folderRequests.delete(msg.id)
-      const { task, size, error } = msg
-      return json(asked.client, { t: 'worktrees', machineId: asked.machineId, task, size, error })
+    } else if (msg.t === 'git.view' || msg.t === 'git.show' || msg.t === 'git.do') {
+      const asked = gitAsked.get(msg.id)
+      if (asked?.agent !== ws) return
+      const { t, id, ...answer } = msg
+      asked.answer(answer)
     } else if (msg.t === 'ports') {
       const asked = folderRequests.get(msg.id)
       if (!asked || asked.machineId !== machine?.id) return
@@ -2087,7 +2161,7 @@ agents.on('connection', (ws, req: IncomingMessage) => {
         machine.repos = msg.repos
           .filter(r => fits(r?.path, MAX_PATH) && [r.origin, r.root].every(v => v === undefined || fits(v, 200)))
           .map(({ path, origin, root, pool }) => ({ path, origin, root, pool: pool === true || undefined }))
-    } else if (msg.t === 'git' || msg.t === 'run') {
+    } else if (msg.t === 'git' || msg.t === 'run' || msg.t === 'storage') {
       const asked = gitRequests.get(msg.id)
       if (asked?.agent === ws) asked.take(msg as GitAnswer)
       return
@@ -2137,6 +2211,7 @@ agents.on('connection', (ws, req: IncomingMessage) => {
     if (!machine) return
     for (const [id, t] of closing) if (t.machineId === machine.id) closing.delete(id)
     for (const [id, r] of gitRequests) if (r.agent === ws) r.take({ t: 'git', id, error: `${machine.id} went offline` })
+    for (const r of gitAsked.values()) if (r.agent === ws) r.answer({ error: offline(machine.id) })
     if (agentSockets.get(machine.id) === ws) {
       for (const [id, r] of folderRequests) if (r.machineId === machine.id) folderRequests.delete(id)
       agentSockets.delete(machine.id)
@@ -2252,15 +2327,19 @@ clients.on('connection', ws => {
         folderRequests.set(id, { client: ws, machineId, path: '' })
         json(agent, { t: 'sessions.list', id })
       }
-    } else if (msg.t === 'worktrees') {
-      const { machineId, clean } = msg
+    } else if (msg.t === 'storage') {
+      const { machineId } = msg
       const agent = agentSockets.get(machineId)
-      if (!agent || via.has(agent) || (clean !== undefined && !Array.isArray(clean))) return
-      const finished = [...tasks.values()].filter(t => t.machineId === machineId && t.status !== 'running')
-      const ids = finished.map(t => t.id).filter(id => !clean || clean.includes(id))
-      const id = nextFolder++
-      folderRequests.set(id, { client: ws, machineId, path: '' })
-      json(agent, { t: 'worktrees', id, tasks: ids, clean: !!clean })
+      // Shared to run agents on, not to show or remove what its owner keeps.
+      if (agent && via.has(agent)) return
+      const ids = msg.free ?? msg.remove
+      if (ids && !(Array.isArray(ids) && ids.every(id => typeof id === 'string'))) return
+      const last = stored.get(machineId)
+      if (last && !ids) json(ws, { t: 'storage', machineId, storage: last, more: true })
+      storageOf(machineId, msg).then(
+        done => json(ws, { t: 'storage', machineId, ...done }),
+        e => json(ws, { t: 'storage', machineId, error: e.message }),
+      )
     } else if (msg.t === 'repo.clone') {
       const { machineId, url, parent } = msg
       const agent = agentSockets.get(machineId)
@@ -2268,6 +2347,8 @@ clients.on('connection', ws => {
       const id = nextFolder++
       folderRequests.set(id, { client: ws, machineId, path: url })
       json(agent, { t: 'repo.clone', id, url, parent })
+    } else if (msg.t === 'git.view' || msg.t === 'git.show' || msg.t === 'git.do') {
+      relayGit(ws, msg)
     } else if (msg.t === 'ports' || msg.t === 'port.stop') {
       const { machineId } = msg
       const agent = agentSockets.get(machineId)

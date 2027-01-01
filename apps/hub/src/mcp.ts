@@ -18,13 +18,17 @@ import {
   type Orchestrator,
   PROVIDERS,
   type Provider,
+  type Refused,
   type Repo,
   type Role,
   type Sending,
+  type Storage,
+  type StorageAct,
   type Task,
   type TaskState,
   unavailable,
   WHEN,
+  worktreeState,
 } from '@machinefish/protocol'
 import { trusted } from './p2p.ts'
 
@@ -77,6 +81,8 @@ export type Hub = {
   message: (caller: TaskState, id: string, text: string, sending: Sending) => Promise<string>
   /** Runs a shell command in a folder on a machine; resolves to its exit code and last output. */
   run: (machineId: string, command: string, cwd: string, timeout: number) => Promise<{ code?: number; output?: string }>
+  /** Measures a machine's storage, after freeing or removing worktrees there, closing the chats they're of. */
+  storage: (machineId: string, act: StorageAct) => Promise<{ storage?: Storage; refused: Refused[] }>
   /** Resolves once a finished agent's branch is in its caller's repository too, if it ran on another machine: to why
    * it isn't, if it can't be. */
   landed: (task: TaskState) => Promise<string | undefined>
@@ -243,6 +249,14 @@ const tools = {
       timeout_seconds: { type: 'number', description: 'Default 120, max 600.' },
     },
     ['command'],
+  ),
+  storage: tool(
+    "List the git worktrees on a machine, biggest first, with their id, size, state, owner and chat, and how full its disk is. To clean up, always use this, never rm or git worktree remove: free deletes only what a build or install makes again (node_modules, dist…), remove the worktree, closing its agent (work that isn't merged stays on its branch). Both act only on finished agents you started and on worktrees of chats that are gone, with no work in them.",
+    {
+      machine: { ...str, description: 'An id the machines tool lists. Unset: yours.' },
+      free: { type: 'array', items: str },
+      remove: { type: 'array', items: str },
+    },
   ),
   agents: tool('List the workers and verifiers you started, with their status: all open ones and the latest closed.'),
   read: tool(
@@ -430,6 +444,44 @@ function overBudget(hub: Pick<Hub, 'budget'>, m: Model = CATALOG[0], machine: Ma
 export function root(hub: Pick<Hub, 'tasks'>, id: string): string {
   const parent = hub.tasks.get(id)?.parentId
   return parent ? root(hub, parent) : id
+}
+
+const MAX_WORKTREES = 20
+const space = (n: number) => (n < 2 ** 30 ? `${Math.round(n / 2 ** 20)} MB` : `${(n / 2 ** 30).toFixed(1)} GB`)
+/** A machine's worktrees for `caller`, in few words: the biggest, and its own agents' further down. */
+function worktreeList(hub: Hub, caller: TaskState, { total, free, worktrees }: Storage) {
+  const all = worktrees
+    .toSorted((a, b) => b.size - a.size)
+    .map(w => ({ w, ...ownerOf(hub, caller, w.id), state: worktreeState(w, hub.tasks.get(w.id)) }))
+  const mine = all.slice(MAX_WORKTREES).filter(o => o.yours)
+  const listed = [...all.slice(0, MAX_WORKTREES), ...mine.slice(0, MAX_WORKTREES)]
+  const sum = (list: typeof all, of: 'size' | 'rebuildable' = 'size') => space(list.reduce((n, o) => n + o.w[of], 0))
+  const rest = all.filter(o => !listed.includes(o))
+  return [
+    `Disk: ${space(free)} of ${space(total)} free. ${all.length} worktrees: ${sum(all)}, ${sum(all, 'rebuildable')} of it rebuildable.`,
+    'id | size (rebuildable) | state | owner | chat',
+    ...listed.map(({ w, state, owner, title }) => {
+      const work = state.is !== 'work' && (w.changes || w.only) ? ', holds work' : ''
+      return `${w.id} | ${space(w.size)} (${space(w.rebuildable)}) | ${state.text}${work} | ${owner} | ${title}`
+    }),
+    ...(rest.length ? [`${rest.length} more: ${sum(rest)}`] : []),
+  ].join('\n')
+}
+/** Whose worktree `id` is, as `caller` sees it: `yours` only if it started its agent, however deep. */
+function ownerOf(hub: Pick<Hub, 'tasks'>, caller: TaskState, id: string) {
+  const title = (t?: TaskState) => (t ? (t.name || t.title || t.prompt).split('\n')[0].slice(0, 60) : '')
+  const chat = hub.tasks.get(id)
+  for (let t = chat; t?.parentId; t = hub.tasks.get(t.parentId))
+    if (t.parentId === caller.id) return { yours: true, owner: 'yours', title: title(chat) }
+  const top = hub.tasks.get(root(hub, id))
+  const owner = !chat
+    ? 'none'
+    : id === caller.id
+      ? 'you'
+      : top && top !== chat
+        ? `chat "${title(top)}"`
+        : 'another chat'
+  return { yours: false, owner, title: title(chat) }
 }
 
 /** How many agents a machine has room for. */
@@ -744,6 +796,49 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
     await hub.permit(caller, machineId, `Run in ${folder}: ${command.replaceAll('\n', ' ⏎ ')}`)
     if (epoch < 0 || hub.epoch(caller.id) !== epoch) throw new Error('This run was stopped.')
     return hub.run(machineId, command, folder, timeout)
+  }
+  if (name === 'storage') {
+    const machineId = String(args.machine ?? caller.machineId)
+    const target = hub.machines.get(machineId)
+    if (!target) throw new Error(`No machine ${machineId}; see machines.`)
+    if (!hub.own(caller)) throw new Error("storage is only for the user's own chats.")
+    if (target.peer) throw new Error(`${machineId} is a paired computer, whose worktrees are its own hub's to manage.`)
+    const act = args.remove !== undefined ? 'remove' : args.free !== undefined ? 'free' : undefined
+    const ids = act && args[act]
+    if (act && (!Array.isArray(ids) || (args.free !== undefined && args.remove !== undefined)))
+      throw new Error('Give either free or remove, as a list of ids.')
+    const asked = (Array.isArray(ids) ? ids : []).map(String)
+    const epoch = hub.epoch(caller.id)
+    await hub.permit(caller, machineId, act ? `${act} worktrees: ${asked.join(', ')}` : 'List its worktrees')
+    const { storage } = await hub.storage(machineId, {})
+    if (!storage) throw new Error(`${machineId} didn't say what it keeps.`)
+    if (!act) return worktreeList(hub, caller, storage)
+    const why = (id: string) => {
+      const w = storage.worktrees.find(w => w.id === id)
+      if (!w) return 'no such worktree'
+      const { yours, owner, title } = ownerOf(hub, caller, id)
+      const { is, text } = worktreeState(w, hub.tasks.get(id))
+      if (!yours && owner !== 'none')
+        return `not yours: ${owner === 'you' ? 'it is where you work' : `${owner}, ${title}`}`
+      if (is === 'used' || is === 'held') return text
+      // Of an agent of the caller's, closing it commits that to its branch, which stays.
+      if (is === 'work' && !yours) return `no chat's, but it holds work (${text}); ask the user`
+    }
+    const refused = asked.flatMap((id): Refused[] => {
+      const reason = why(id)
+      return reason ? [{ id, why: reason }] : []
+    })
+    const may = asked.filter(id => !refused.some(r => r.id === id))
+    if (epoch < 0 || hub.epoch(caller.id) !== epoch) throw new Error('This run was stopped.')
+    const done = may.length
+      ? await hub.storage(machineId, { [act]: may, safe: may.filter(id => !hub.tasks.has(id)) })
+      : { storage, refused: [] }
+    const not = [...refused, ...done.refused]
+    const did = may.filter(id => !done.refused.some(r => r.id === id))
+    return [
+      `${act === 'free' ? 'Freed' : 'Removed'}: ${did.join(', ') || 'none'}. ${space(done.storage?.free ?? storage.free)} free now.`,
+      ...not.map(r => `Left ${r.id}: ${r.why}`),
+    ].join('\n')
   }
   if (name === 'agents') {
     const latest = children()

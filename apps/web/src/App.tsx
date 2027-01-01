@@ -1,9 +1,10 @@
-import { ArrowLeft, Ellipsis, Globe, History, Plus, SquareTerminal, SunMoon } from 'lucide-react'
+import { ArrowLeft, Ellipsis, GitGraph, Globe, History, Plus, SquareTerminal, SunMoon } from 'lucide-react'
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import s from './App.module.css'
 import { firstLine, titleOf } from './activity'
 import { Blocks } from './Blocks'
 import { copiesOf } from './copies'
+import { Git } from './Git'
 import { onPhone } from './hub'
 import { Listening } from './Listening'
 import { Logo } from './Logo'
@@ -17,6 +18,7 @@ import { Ports } from './Ports'
 import { Search } from './Search'
 import { notifying, Settings } from './Settings'
 import { Sidebar } from './Sidebar'
+import { Storage } from './Storage'
 import { Tasks } from './Tasks'
 import { Timeline } from './Timeline'
 import { useTheme } from './theme'
@@ -28,7 +30,9 @@ import { useCompact } from './useCompact'
 import { sessionBlock, useLayout } from './useLayout'
 import { startingMachine, useMachinefish, useNetworks } from './useMachinefish'
 
-const views = onPhone ? (['Workspace'] as const) : (['Workspace', 'Machines', 'Plugins', 'Settings', 'Ports'] as const)
+const views = onPhone
+  ? (['Workspace'] as const)
+  : (['Workspace', 'Machines', 'Plugins', 'Settings', 'Storage', 'Ports'] as const)
 
 export function App() {
   type View = (typeof views)[number] | 'Usage' | 'Tasks'
@@ -41,8 +45,16 @@ export function App() {
   useEffect(() => localStorage.setItem('view', view), [view])
   // The machine whose Chats group the Tasks view shows in full, if it opened for that.
   const [chatsOf, setChatsOf] = useState<string>()
-  const [timeline, setTimeline] = useState(() => localStorage.getItem('timeline') === 'open')
-  useEffect(() => localStorage.setItem('timeline', timeline ? 'open' : 'closed'), [timeline])
+  // What the right column shows, if anything.
+  const [drawer, setDrawer] = useState(() =>
+    (['timeline', 'git'] as const).find(d => localStorage.getItem(d) === 'open' && !(d === 'git' && onPhone)),
+  )
+  useEffect(() => {
+    for (const d of ['timeline', 'git']) localStorage.setItem(d, d === drawer ? 'open' : 'closed')
+  }, [drawer])
+  const timeline = drawer === 'timeline'
+  const gitOpen = !compact && drawer === 'git'
+  const [counts, setCounts] = useState('')
   const theme = useTheme()
   const [searching, setSearching] = useState(false)
   const { machines: reported, tasks, requests, pairing, loaded, settings, spent, notice, self } = useMachinefish()
@@ -105,6 +117,9 @@ export function App() {
   const focusedTask = focused?.kind === 'task' ? tasks.find(t => t.id === focused.target) : undefined
   const near = focused?.kind === 'task' ? focusedTask?.machineId : focused?.network ? undefined : focused?.target
   const terminalOn = startingMachine(machines, near)
+  const gitTask = focused?.network
+    ? networks.find(n => n.key === focused.network)?.tasks.find(t => t.id === focused.target)
+    : focusedTask
   const openTerminal = (id: string, options?: Parameters<typeof layout.open>[2]) => {
     layout.open('terminal', id, options)
     setView('Workspace')
@@ -147,10 +162,10 @@ export function App() {
   // notification, which opens it.
   const seen = useRef<{ running: Set<string>; requests: Set<string> }>(undefined)
   // Clicked later, so it opens the chat into the layout as it is by then.
-  const openChat = useRef<(id: string) => void>(undefined)
+  const openChat = useRef<(id: string, network?: string) => void>(undefined)
   useEffect(() => {
-    openChat.current = id => {
-      layout.open('task', id)
+    openChat.current = (id, network) => {
+      layout.open('task', id, { network })
       setView('Workspace')
     }
   })
@@ -249,7 +264,11 @@ export function App() {
     setView('Workspace')
   }
   return (
-    <div className={[s.app, wide && s.wide, !compact && timeline && s.withTimeline].filter(Boolean).join(' ')}>
+    <div
+      className={[s.app, wide && s.wide, !compact && timeline && s.withTimeline, gitOpen && s.withGit]
+        .filter(Boolean)
+        .join(' ')}
+    >
       {/* On a phone an open chat has a bar of its own. */}
       <header className={s.header} hidden={compact && detail && view === 'Workspace' && !!focused && !requests.length}>
         {compact && detail && (view !== 'Workspace' || !focused) ? (
@@ -318,9 +337,24 @@ export function App() {
           />
         ) : (
           <>
-            <button type="button" className={s.toggle} aria-pressed={timeline} onClick={() => setTimeline(!timeline)}>
+            <button
+              type="button"
+              className={s.toggle}
+              aria-pressed={timeline}
+              onClick={() => setDrawer(timeline ? undefined : 'timeline')}
+            >
               <History /> Timeline
             </button>
+            {!onPhone && (
+              <button
+                type="button"
+                className={s.toggle}
+                aria-pressed={gitOpen}
+                onClick={() => setDrawer(gitOpen ? undefined : 'git')}
+              >
+                <GitGraph /> Git {gitOpen && counts && <span className={s.counts}>{counts}</span>}
+              </button>
+            )}
             <button type="button" aria-label="Toggle theme" onClick={toggleTheme}>
               <SunMoon />
             </button>
@@ -417,7 +451,17 @@ export function App() {
         ) : view === 'Plugins' ? (
           <Plugins machines={machines} onRun={(id, command) => openTerminal(id, { command })} />
         ) : view === 'Settings' ? (
-          <Settings settings={settings} machines={machines} tasks={tasks} theme={theme} />
+          <Settings settings={settings} machines={machines} theme={theme} />
+        ) : view === 'Storage' ? (
+          <Storage
+            machines={machines}
+            networks={networks}
+            tasks={tasks}
+            onOpenTask={(id, network) => {
+              layout.open('task', id, { network })
+              setView('Workspace')
+            }}
+          />
         ) : view === 'Ports' ? (
           <Ports
             copies={copiesOf(machines, networks, self).copies}
@@ -465,7 +509,21 @@ export function App() {
             layout.open('task', id)
             setView('Workspace')
           }}
-          onClose={() => (compact ? setHistoryOpen(false) : setTimeline(false))}
+          onClose={() => (compact ? setHistoryOpen(false) : setDrawer(undefined))}
+        />
+      )}
+      {gitOpen && (
+        <Git
+          focused={
+            gitTask && { machineId: gitTask.machineId, repo: gitTask.repo, task: gitTask.id, network: focused?.network }
+          }
+          machines={machines}
+          networks={networks}
+          tasks={tasks}
+          onCounts={setCounts}
+          onOpen={(id, network) => openChat.current?.(id, network)}
+          onStart={startingTask}
+          onClose={() => setDrawer(undefined)}
         />
       )}
       {!compact && (

@@ -85,6 +85,7 @@ import { stayAwake } from '@machinefish/protocol/awake'
 import { pipes } from '@machinefish/protocol/pipe'
 import { type IPty, spawn } from 'node-pty'
 import { WebSocket } from 'ws'
+import { gitAct, gitShow, gitView } from './git.ts'
 import {
   type CodexOrchestrator,
   cloudArgs,
@@ -107,6 +108,7 @@ import {
   sessionFile,
   terminalSessions,
 } from './sessions.ts'
+import { baseKey, hubFile, openStorage, TASK_ID } from './storage.ts'
 import { claudeRateLimit, claudeUsage, readUsage } from './usage.ts'
 
 const HUB_URL = process.env.MACHINEFISH_HUB ?? `ws://127.0.0.1:${HUB_PORT}/agent`
@@ -387,6 +389,7 @@ const info: MachineInfo = {
   steers: true,
   bundles: true,
   carries: SHARED ? undefined : true,
+  storage: SHARED ? undefined : true,
   // A paired computer's code mustn't go out on this machine's accounts.
   cloud: SHARED ? undefined : 'both',
 }
@@ -605,8 +608,6 @@ function gitWrite(args: string[], cwd: string) {
   return done
 }
 
-// Recorded at creation: the branch the task forked from, or the commit if HEAD was detached.
-const baseKey = (id: string) => `branch.machinefish/${id}.machinefishbase`
 // The id of the hub that started an orchestrator's agent, since several can run agents on one computer: each sweeps up
 // only its own.
 const ownerKey = (id: string) => `branch.machinefish/${id}.machinefishowner`
@@ -632,6 +633,8 @@ function alive(id: string) {
 const stopped = new Set<string>()
 // Runs still being prepared, which a hello names as running too so the hub doesn't count them out.
 const preparing = new Set<string>()
+/** Whether a run uses a chat's worktree, or is about to. */
+const working = (id: string) => children.has(id) || preparing.has(id) || alive(id)
 // A run outliving its agent can't report anything, so stop runs with it (node --watch restarts send SIGTERM).
 process.once('SIGTERM', () => {
   saveTerminals()
@@ -1397,6 +1400,7 @@ async function addWorktree({ id, parentId }: Task, repo: string, ref?: string, h
   await gitWrite(['worktree', 'add', ...start], repo)
   await gitWrite(['config', baseKey(id), base], repo)
   if (parentId && hubId) await gitWrite(['config', ownerKey(id), hubId], repo)
+  if (hubId) await writeFile(hubFile(await run('git', ['rev-parse', '--absolute-git-dir'], dir)), hubId)
   reportBranches()
 }
 
@@ -1654,9 +1658,6 @@ async function moveTask(task: Task, typed: string, parent: string) {
   return shown(top)
 }
 
-// The hub's ids name folders and branches here, so only its own shape passes.
-const TASK_ID = /^[0-9a-f]{8}$/
-
 const MAX_IMAGE = 10e6
 // For the @ menu: enough for most repositories, few enough to send each time it opens.
 const MAX_FILES = 20_000
@@ -1690,6 +1691,25 @@ async function readImage(id: string, asked: string) {
   return imageIn(path.resolve(dir, expandHome(asked)), [dir, path.join(IMAGES, id)])
 }
 
+/** Removes the worktrees an agent made inside its own, which would go along with it; fails if one holds work. */
+async function closeInside(dir: string) {
+  const own = await realpath(dir)
+  const list = await run('git', ['worktree', 'list', '--porcelain'], dir)
+  const within = [...list.matchAll(/^worktree (.*)$/gm)]
+    .map(([, inner]) => inner)
+    .filter(inner => inner.startsWith(own + path.sep) && existsSync(inner))
+  for (const inner of within) {
+    const changes = await run('git', ['status', '--porcelain'], inner)
+    if (changes || (await loose(inner))) throw new Error(`The worktree ${shown(inner)} inside it holds work`)
+  }
+  // Those inside another of them first. Force twice: locked ones too, as Claude Code leaves its own.
+  for (const inner of within.sort((a, b) => b.length - a.length))
+    await gitWrite(['worktree', 'remove', '--force', '--force', inner], dir)
+}
+/** Whether a worktree has commits that are on no branch. */
+const loose = async (dir: string) =>
+  !!(await run('git', ['rev-list', '-1', 'HEAD', '--not', '--branches', '--tags', '--remotes'], dir))
+
 /** Removes a finished task's worktree, committing what it left uncommitted, then its branch if that is merged into
  * the repo's HEAD, its parent's branch or what it started from; returns whether the branch was kept, so no work is
  * lost. `discard`: the worktree's changes and the branch go, merged or not. */
@@ -1700,7 +1720,7 @@ async function closeTask(
   if (!TASK_ID.test(id)) throw new Error('not a task id')
   // A terminal's agents have the terminal for a parent, which has no branch.
   const parent = parentId && TASK_ID.test(parentId) ? parentId : undefined
-  if (children.has(id) || preparing.has(id) || alive(id)) throw new Error('still running')
+  if (working(id)) throw new Error('still running')
   await rouse(id)
   const dir = path.join(WORKTREES, id)
   const cwd = expandHome(repo)
@@ -1710,7 +1730,12 @@ async function closeTask(
   // Otherwise git fails to start in it and reports "spawn git ENOENT", which reads as if git were missing.
   if (!existsSync(cwd)) throw new Error(`There's no folder ${repo} on this machine`)
   if (await stat(dir).catch(() => undefined)) {
-    if (!discard) await commitAll(dir, prompt)
+    await closeInside(dir)
+    if (!discard) {
+      await commitAll(dir, prompt)
+      // Its branch wouldn't keep what its agent committed after checking out something else.
+      if (await loose(dir)) throw new Error('It has commits that are on no branch')
+    }
     // Not in turn with git's other writes: deleting a large node_modules would hold up the tasks starting meanwhile.
     await run('git', ['worktree', 'remove', '--force', dir], cwd)
   }
@@ -1726,34 +1751,6 @@ async function closeTask(
   }
   await gitWrite(['branch', '-D', branch], cwd)
   return false
-}
-
-// What a build or install makes again; only where git ignores it, so nothing committed or worth committing goes.
-const REBUILT = new Set(
-  'node_modules dist build out target release coverage .next .nuxt .turbo .vite .cache __pycache__'.split(' '),
-)
-/** Measures, or (`clean`) removes, those folders in finished tasks' worktrees, one at a time to go easy on the disk. */
-async function cleanUp(id: number, tasks: string[], clean: boolean) {
-  for (const task of tasks) {
-    // Another computer's hub has no say over what's in this one's worktrees.
-    if (SHARED || !TASK_ID.test(task) || children.has(task) || preparing.has(task)) continue
-    const dir = path.join(WORKTREES, task)
-    if (!existsSync(path.join(dir, '.git'))) continue
-    try {
-      const args = ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']
-      const dirs = (await run('git', args, dir))
-        .split('\0')
-        .filter(f => f.endsWith('/') && REBUILT.has(path.basename(f)))
-        .map(f => path.join(dir, f))
-      if (clean) for (const d of dirs) await rm(d, { recursive: true, force: true })
-      const sizes = clean || !dirs.length ? '' : await run('du', ['-sk', ...dirs])
-      const size = sizes.split('\n').reduce((sum, l) => sum + (Number.parseInt(l, 10) || 0) * 1024, 0)
-      send({ t: 'worktrees', id, task, size })
-    } catch (e) {
-      send({ t: 'worktrees', id, task, error: errorText(e) })
-    }
-  }
-  send({ t: 'worktrees', id })
 }
 
 // What a branch counts as merged into, besides what it started from; a repository may lack some.
@@ -1805,28 +1802,42 @@ async function isMerged(id: string, cwd: string, mains: string[]) {
 // Worktrees are removed one at a time, so many at once don't swamp the disk; `cleanups` counts those still to go.
 let cleaning = Promise.resolve()
 let cleanups = 0
-// Those under way, which a follow-up waits for.
+// Those under way, and what the Git drawer does, which a follow-up waits for.
 const closings = new Map<string, Promise<void>>()
+/** Does `work` in a chat's worktree once what's under way there is done; a run starting meanwhile waits for it. */
+function alone<T>(id: string, work: () => Promise<T>) {
+  const done = (closings.get(id) ?? Promise.resolve()).then(work)
+  const mine: Promise<void> = done
+    .then(
+      () => {},
+      () => {},
+    )
+    .then(() => {
+      if (closings.get(id) === mine) closings.delete(id)
+    })
+  closings.set(id, mine)
+  return done
+}
 /** Closes a task once those before it are, then tells the hub the branches left when none remain. */
-function closeInTurn(...args: Parameters<typeof closeTask>) {
+const closeInTurn = (...args: Parameters<typeof closeTask>) => inTurn(args[0].id, () => closeTask(...args))
+function inTurn<T>(id: string, work: () => Promise<T>) {
   cleanups++
-  const done = cleaning.then(() => closeTask(...args))
-  const { id } = args[0]
+  const turn = cleaning
+  const done = alone(id, () => turn.then(work))
   cleaning = done
     .then(
       () => {},
       () => {},
     )
     .then(() => {
-      closings.delete(id)
       if (!--cleanups) reportBranches()
     })
-  closings.set(id, cleaning)
   return done
 }
 /** Removes the worktrees left of agents `hubId` started and closed, or no longer has (see the `sweep` message), as
  * closing them would, and git's records of worktrees that are gone. */
 async function sweep(hubId: string, open: string[]) {
+  ownHub = hubId
   for (const id of await readdir(WORKTREES).catch(() => [])) {
     // One the hub started since it listed them is in `chats`.
     if (!TASK_ID.test(id) || open.includes(id) || chats.has(id)) continue
@@ -1877,9 +1888,9 @@ const gitDirOf = async (dir: string) =>
   run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], dir).catch(() => '')
 // How far each branch is ahead, by the commits compared, which never changes.
 let aheads = new Map<string, number>()
-/** The task branches in the repositories of the open worktrees, of closed tasks' kept branches, the default folders
- * and those the user added, with how far each is ahead of what its repository has checked out. */
-async function readBranches() {
+/** The repositories of the open worktrees, of closed tasks' kept branches, the default folders and those the user
+ * added. */
+async function knownRepos() {
   const dirs = [
     ...(await readdir(WORKTREES).catch(() => [])).map(id => path.join(WORKTREES, id)),
     ...keptIn,
@@ -1888,11 +1899,14 @@ async function readBranches() {
     ...(settings.added?.[info.id] ?? []),
   ]
   const gitDirs = await Promise.all(dirs.map(d => gitDirOf(expandHome(d))))
+  return [...new Set(gitDirs.filter(d => path.basename(d) === '.git' && existsSync(d)))].map(d => path.dirname(d))
+}
+/** The task branches in them, with how far each is ahead of what its repository has checked out. */
+async function readBranches() {
   const counted = new Map<string, number>()
   const branches: Branch[] = []
   const repos: Repo[] = []
-  for (const gitDir of new Set(gitDirs.filter(d => path.basename(d) === '.git' && existsSync(d)))) {
-    const cwd = path.dirname(gitDir)
+  for (const cwd of await knownRepos()) {
     const pool = await run('git', ['config', 'machinefish.claudeenv'], cwd).catch(() => '')
     repos.push({ path: shown(cwd), ...(await identity(cwd)), pool: !!pool || undefined })
     const base = await run('git', ['symbolic-ref', '--short', '-q', 'HEAD'], cwd).catch(() => 'HEAD')
@@ -1940,6 +1954,54 @@ function reportBranches(): Promise<void> {
     })
   return reporting
 }
+
+/** Answers the Git drawer, about a chat's worktree or the folder of a repository. */
+async function drawer(msg: Extract<HubMessage, { t: 'git.view' | 'git.show' | 'git.do' }>) {
+  const { t, id, repo, task } = msg
+  try {
+    // Another computer's hub has no say over the repositories here.
+    if (SHARED) throw new Error("This computer's repositories are for its own hub to open")
+    if (task !== undefined && !TASK_ID.test(task)) throw new Error('not a task id')
+    const own = await realpath(WORKTREES).catch(() => WORKTREES)
+    const asked = task ? path.join(own, task) : repoDir(repo)
+    const dir = await run('git', ['rev-parse', '--show-toplevel'], asked).catch(() => '')
+    // Half removed, git would take the repository around it, if any, for its own.
+    if (task && dir !== asked) throw new Error("This chat's worktree is gone")
+    if (!dir) throw new Error(`${repo} isn't a git repository`)
+    if (t === 'git.show') return send({ t, id, ...(await gitShow(dir, msg.sha)) })
+    if (t === 'git.view') {
+      const taskOf = (at: string) =>
+        path.dirname(at) === own && TASK_ID.test(path.basename(at)) ? path.basename(at) : undefined
+      return send({ t, id, ...(await gitView(dir, msg.limit, msg.key, taskOf, shown)) })
+    }
+    const { act } = msg
+    // The chat whose worktree it's in, however the folder was given.
+    const [chat] = dir.startsWith(own + path.sep) ? path.relative(own, dir).split(path.sep) : ['']
+    const work = async () => {
+      if (TASK_ID.test(chat) && working(chat)) throw new Error('An agent is working here; try again once it ends')
+      return gitAct(dir, act)
+    }
+    send({ t, id, done: await (act.act === 'fetch' ? gitAct(dir, act) : alone(chat || dir, work)) })
+    reportBranches()
+  } catch (e) {
+    send({ t, id, error: errorText(e).replace(/^Error: /, '') })
+  }
+}
+
+// The hub this agent is connected to, as its `sweep` names it.
+let ownHub: string | undefined
+const storage = openStorage({
+  worktrees: WORKTREES,
+  data: DATA,
+  repos: knownRepos,
+  running: working,
+  merged: async (repo, head, id) =>
+    id ? isMerged(id, repo, await commitsOf(MAINS, repo)) : !!(await mergedInto(head, MAINS, repo)),
+  hub: () => ownHub,
+  shown,
+  inTurn,
+  settled: () => cleaning,
+})
 
 // A commit, by its SHA-1 or SHA-256 name.
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/
@@ -2995,8 +3057,21 @@ function connect(attempt = 0) {
         found => send({ t: 'sessions.list', id: msg.id, sessions: found.map(s => ({ ...s, cwd: shown(s.cwd) })) }),
         () => send({ t: 'sessions.list', id: msg.id, sessions: [] }),
       )
-    else if (msg.t === 'worktrees') cleanUp(msg.id, msg.tasks, msg.clean)
-    else if (msg.t === 'repo.clone') {
+    else if (msg.t === 'git.view' || msg.t === 'git.show' || msg.t === 'git.do') drawer(msg)
+    else if (msg.t === 'storage') {
+      const { id, check, ...act } = msg
+      // Another computer's hub has no say over what's on this one.
+      if (SHARED) return send({ t: 'storage', id, error: 'Only its own hub may see that' })
+      const done = check
+        ? storage.check(check, act)
+        : act.free || act.remove
+          ? storage.change(act)
+          : storage.measure().then(storage => ({ storage }))
+      done.then(
+        done => send({ t: 'storage', id, ...done }),
+        e => send({ t: 'storage', id, error: errorText(e) }),
+      )
+    } else if (msg.t === 'repo.clone') {
       const { id } = msg
       cloneRepo(msg.url, msg.parent, progress => send({ t: 'repo.clone', id, progress })).then(
         folder => send({ t: 'repo.clone', id, path: folder }),

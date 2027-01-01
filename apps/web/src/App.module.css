@@ -9,13 +9,19 @@
   grid-template-columns: 1fr;
 }
 
-/* The workspace shrinks to make room, so the timeline never covers a composer. */
-.withTimeline {
-  grid-template-columns: var(--sidebar-width) 1fr var(--timeline-width);
+/* The workspace shrinks to make room, so the timeline or the Git drawer never covers a composer. */
+.withTimeline,
+.withGit {
+  --drawer: var(--timeline-width);
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--drawer);
 }
 
-.wide.withTimeline {
-  grid-template-columns: 1fr var(--timeline-width);
+.withGit {
+  --drawer: var(--git-width);
+}
+
+.wide:is(.withTimeline, .withGit) {
+  grid-template-columns: minmax(0, 1fr) var(--drawer);
 }
 
 .header {
@@ -69,6 +75,11 @@
   color: var(--info);
 }
 
+.counts {
+  font: var(--text-xs) var(--font-mono);
+  white-space: nowrap;
+}
+
 .views {
   display: flex;
   padding: var(--space-1);
@@ -96,7 +107,7 @@
 
 @media (max-width: 860px) {
   .app,
-  .wide.withTimeline {
+  .wide:is(.withTimeline, .withGit) {
     grid-template: var(--header-height) minmax(0, 1fr) auto / 1fr;
   }
 

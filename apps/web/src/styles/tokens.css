@@ -10,6 +10,7 @@
   --text-lg: 15px;
   --text-xl: 20px;
   --number-input: 5em;
+  --switch-width: 32px;
 
   --space-1: 2px;
   --space-2: 6px;
@@ -28,6 +29,16 @@
   --titlebar-inset: 80px; /* room for the macOS traffic lights */
   --sidebar-width: 280px;
   --timeline-width: 320px;
+  --git-width: 430px;
+  --git-wide-width: 960px;
+  --git-commit-width: 380px; /* the chosen commit, in the expanded view */
+  --git-row: 30px; /* Git.tsx draws each row's lanes this tall */
+  --git-files-height: 200px; /* about eight, before they scroll */
+  --git-ref-width: 150px;
+  --git-author-width: 9ch;
+  --git-age-width: 3ch;
+  --ref-size: 11px;
+  --diff: 12px / 1.65 ui-monospace, Menlo, monospace; /* code, which pixel type would tire the eye in */
   --logo-size: 24px;
   --card-width: 340px;
   --chart-height: 84px;
@@ -54,6 +65,12 @@
   --plugin-status-width: 200px;
   --plugin-action-width: 84px;
   --ports-address-width: 140px;
+  --worktree-state-width: 220px;
+  --worktree-size-width: 150px;
+  --worktree-number-width: 7ch;
+  --ring-size: 180px;
+  --ring-caption: 8px; /* in the ring's own units, of which it's 100 wide */
+  --legend-width: 420px;
   --ports-actions-width: 200px; /* three icon buttons and Stop */
   --setup-terminal-height: 220px; /* a sign-in shown in Settings */
   --search-width: 600px;
@@ -80,6 +97,25 @@
   --fish-blush: #ff8fab;
   --logo-wag: 900ms;
   --sea: #0b2a4a; /* the bottom bar, in both themes too */
+
+  /* The git graph's lanes: the main branch's first, and last the one that further lanes share. */
+  --lane-0: var(--info);
+  --lane-1: #d9711f;
+  --lane-2: #2e9a57;
+  --lane-3: #d4507a;
+  --lane-4: #7a55d6;
+  --lane-5: #14858f;
+  --lane-6: #9a7b00;
+  --lane-7: var(--muted);
+}
+
+[data-theme="dark"] {
+  --lane-1: #ff9b54;
+  --lane-2: #4fcf7e;
+  --lane-3: #ff8fab;
+  --lane-4: #b48cff;
+  --lane-5: #4fc9d3;
+  --lane-6: #e5cb5a;
 }
 
 :root,
@@ -96,6 +132,7 @@
   --success: #2e9a57;
   --pixel: rgb(40 40 70 / 0.16);
   --drop: color-mix(in srgb, var(--info) 24%, transparent); /* where a dragged block will land */
+  --rebuildable: color-mix(in srgb, var(--info) 50%, var(--raised)); /* of a worktree's size, beside --info */
   color-scheme: light;
 }
 
