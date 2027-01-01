@@ -1,0 +1,176 @@
+/* Under the transcript while a run is going: one line, which opens to where its time has gone. */
+.doing {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.doing summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: fit-content;
+  max-width: 100%;
+  padding: var(--space-1) var(--space-2);
+  margin-left: calc(-1 * var(--space-2));
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  list-style: none;
+}
+
+.doing summary:hover,
+.doing[open] summary {
+  background: var(--hover);
+}
+
+.doing svg:not(.bar) {
+  flex: none;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+.doing[open] summary svg {
+  transform: rotate(90deg);
+}
+
+.dot,
+.swatch {
+  flex: none;
+  display: inline-block;
+  width: var(--swatch);
+  height: var(--swatch);
+  border-radius: var(--space-1);
+  background: currentColor;
+}
+
+.dot {
+  border-radius: 50%;
+  color: var(--info);
+  animation: pulse 1s steps(4) infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+.what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+summary .what {
+  color: var(--text);
+}
+
+.time,
+.doing dd {
+  flex: none;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.body {
+  display: grid;
+  gap: var(--space-2);
+  max-width: var(--legend-width);
+  margin-top: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.body p {
+  margin: 0;
+  color: var(--text);
+}
+
+.body > * + p {
+  margin-top: var(--space-2);
+}
+
+.bar {
+  width: 100%;
+  height: var(--meter-height);
+  border-radius: var(--radius-sm);
+}
+
+.bar rect {
+  fill: currentColor;
+}
+
+.body dl,
+.body ol {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.body dl > div,
+.body dt,
+.body li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.body dd,
+.body li .time {
+  margin-left: auto;
+}
+
+.body dd span {
+  display: inline-block;
+  min-width: 4ch;
+  text-align: right;
+}
+
+.body button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  margin: 0 calc(-1 * var(--space-2));
+  background: none;
+  color: var(--muted);
+  text-align: left;
+}
+
+.body button:hover {
+  background: var(--hover);
+}
+
+.body button b {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.model {
+  color: var(--info);
+}
+
+.command {
+  color: var(--lane-1);
+}
+
+.agents {
+  color: var(--lane-4);
+}
+
+.tool {
+  color: var(--lane-5);
+}
+
+.summary {
+  color: var(--muted);
+}

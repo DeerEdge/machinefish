@@ -514,15 +514,6 @@
   animation: pulse 1s steps(4) infinite;
 }
 
-/* Shown under the transcript while a run is going but not writing a reply, which shows itself as it grows. */
-.working {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--muted);
-  animation: pulse 1.6s steps(4) infinite;
-}
-
 @keyframes pulse {
   50% {
     opacity: 0.3;

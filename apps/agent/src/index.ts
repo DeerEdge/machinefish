@@ -972,7 +972,11 @@ function spawnRun(
   return child
 }
 
-type StreamEvent = { type: string; content_block?: { type: string }; delta?: { type: string; text?: string } }
+type StreamEvent = {
+  type: string
+  content_block?: { type: string; name?: string }
+  delta?: { type: string; text?: string }
+}
 
 const userMessage = (text: string, uuid?: string) =>
   `${JSON.stringify({ type: 'user', uuid, message: { role: 'user', content: text } })}\n`
@@ -1086,11 +1090,11 @@ function claude(task: Task, prompt: string, args: string[], token?: string) {
   const keep = leaves ? () => commitAll(path.join(WORKTREES, id), task.prompt) : undefined
   // The block being written, sent at most every 100 ms as the whole text so far rather than each delta: a browser
   // that connects mid-reply still sees all of it, and the hub relays it without keeping it.
-  let partial: { text: string; thinking: boolean } | undefined
+  let partial: { text: string; thinking: boolean; tool?: string } | undefined
   let timer: NodeJS.Timeout | undefined
   const flush = () => {
     timer = undefined
-    if (partial && (partial.text || partial.thinking))
+    if (partial && (partial.text || partial.thinking || partial.tool))
       send({ t: 'task.event', id, event: { type: 'partial', ...partial } })
   }
   const flags = ['--output-format', 'stream-json', '--verbose', '--include-partial-messages']
@@ -1106,9 +1110,10 @@ function claude(task: Task, prompt: string, args: string[], token?: string) {
       const e = event.event as StreamEvent
       if (event.parent_tool_use_id) return // a subagent's: its tool call's row shows its messages
       if (e.type === 'content_block_start') {
-        const type = e.content_block?.type
-        partial = type === 'text' || type === 'thinking' ? { text: '', thinking: type === 'thinking' } : undefined
+        const block = e.content_block
+        partial = { text: '', thinking: block?.type === 'thinking', tool: block?.name }
       } else if (partial && e.delta?.type === 'text_delta') partial.text += e.delta.text ?? ''
+      else return
       timer ??= setTimeout(flush, 100)
       return
     }
