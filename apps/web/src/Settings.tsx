@@ -10,10 +10,8 @@ import {
   type MachineState,
   PLAN_CUTOFF,
   type Settings as SettingsType,
-  type TaskState,
 } from '@machinefish/protocol'
 import { type ReactNode, useEffect, useState } from 'react'
-import { CleanUp } from './CleanUp'
 import { CloudSetup } from './CloudSetup'
 import d from './Dialog.module.css'
 import { hub, onPhone } from './hub'
@@ -198,16 +196,14 @@ function Version() {
 }
 
 /** Every setting, saved together: chats, how many agents run at once, how long chats are kept, and each machine's
- * folder and chat access. Then the cloud's setup, cleaning up worktrees and phone access, which act at once. */
+ * folder and chat access. Then the cloud's setup and phone access, which act at once. */
 export function Settings({
   settings,
   machines,
-  tasks,
   theme,
 }: {
   settings: SettingsType
   machines: MachineState[]
-  tasks: TaskState[]
   theme: ReturnType<typeof useTheme>
 }) {
   // The form resets to the saved values when they change, but not as the sidebar folds or gets a folder.
@@ -361,7 +357,6 @@ export function Settings({
         </section>
       </form>
       <CloudSetup machines={machines} added={settings.added} />
-      <CleanUp machines={machines} tasks={tasks} />
       {!onPhone && <Phone />}
     </div>
   )

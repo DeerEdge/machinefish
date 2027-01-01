@@ -1,0 +1,682 @@
+.git {
+  display: flex;
+  flex-direction: column;
+  grid-area: 2 / -2 / 3 / -1;
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-3) var(--space-3) 0;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  font-size: var(--text-sm);
+}
+
+/* Over the workspace, which keeps its size below it, so no terminal there is laid out again. */
+.wide {
+  position: absolute;
+  z-index: 5;
+  inset: 0 0 0 auto;
+  grid-area: 2 / 1 / 3 / -1;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) var(--git-commit-width);
+  column-gap: var(--space-4);
+  width: min(100%, var(--git-wide-width));
+  border-left: 1px solid var(--hover);
+  background: var(--surface);
+  box-shadow: calc(-1 * var(--space-5)) 0 var(--space-6) color-mix(in srgb, var(--bg) 70%, transparent);
+  animation: slide 160ms ease-out;
+}
+
+@keyframes slide {
+  from {
+    transform: translateX(var(--space-6));
+    opacity: 0;
+  }
+}
+
+.git svg {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+.git input {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--hover);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.head,
+.section {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 0 var(--space-2) var(--space-3);
+  color: var(--muted);
+  font: var(--text-sm) var(--font-pixel);
+  white-space: nowrap;
+}
+
+.head {
+  grid-column: 1 / -1;
+}
+
+.head b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.section {
+  padding: var(--space-4) var(--space-2) var(--space-2);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.quiet,
+.repo,
+.filter,
+.branch {
+  padding: var(--space-1);
+  background: none;
+  color: var(--muted);
+}
+
+.repo {
+  max-width: 100%;
+}
+
+.filter {
+  font: var(--text-xs) var(--font-sans);
+}
+
+:is(.quiet, .repo, .filter):hover:enabled {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.tabs {
+  display: flex;
+  margin-left: var(--space-3);
+  padding: var(--space-1);
+  border-radius: var(--radius-md);
+  background: var(--hover);
+}
+
+.tabs button {
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+}
+
+.tabs button[aria-pressed="true"] {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.column {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.worktrees {
+  grid-column: 1 / -1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.worktrees table thead {
+  background: var(--surface);
+}
+
+.cut,
+.text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mono {
+  color: var(--muted);
+  font: var(--text-xs) var(--font-mono);
+}
+
+.add,
+.A {
+  color: var(--success);
+}
+
+.del,
+.D,
+.U {
+  color: var(--danger);
+}
+
+.M {
+  color: var(--warning);
+}
+
+.R {
+  color: var(--info);
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* The branch and its actions. */
+.card {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+}
+
+.card .line > span {
+  display: flex;
+}
+
+.card .line i {
+  font: var(--text-xs) var(--font-mono);
+}
+
+/* Menus here open down, the way there's room, and toward the window's middle. */
+.git [popover] {
+  position-area: bottom span-left;
+}
+
+.git .head [popover],
+.git :has(> .branch) > [popover] {
+  position-area: bottom span-right;
+}
+
+/* The menu's own wrapper: the name takes the room the buttons leave. */
+.card .line > :has(> .branch) {
+  flex: 1;
+  min-width: 0;
+}
+
+.branch {
+  max-width: 100%;
+  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: 550;
+}
+
+.git .go,
+.card .line > .go {
+  background: var(--info);
+  color: var(--raised);
+}
+
+.error,
+.done {
+  max-height: var(--git-files-height);
+  margin: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.error {
+  color: var(--danger);
+}
+
+.done {
+  color: var(--muted);
+}
+
+.files {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  max-height: var(--git-files-height);
+  margin: 0 calc(-1 * var(--space-2));
+  overflow: auto;
+}
+
+.files button {
+  flex: none;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  background: none;
+  text-align: left;
+}
+
+.files button > :last-child {
+  flex: none;
+  margin-left: auto;
+}
+
+.files > .mono {
+  padding: var(--space-1) var(--space-2);
+}
+
+.letter {
+  flex: none;
+  width: 1.2ch;
+  font: var(--text-xs) var(--font-mono);
+}
+
+/* The graph. */
+.graph {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+}
+
+.row {
+  display: flex;
+  width: 100%;
+  height: var(--git-row);
+  padding: 0 var(--space-2) 0 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  font-size: var(--text-sm);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.row:hover,
+.chosen {
+  background: var(--hover);
+}
+
+.row:focus-visible {
+  outline-offset: calc(-1 * var(--rule));
+}
+
+.row > * {
+  flex: none;
+}
+
+.row > .text {
+  flex: 1;
+}
+
+.current .text {
+  font-weight: 600;
+}
+
+.old {
+  color: var(--muted);
+}
+
+.on {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.author {
+  overflow: hidden;
+  width: var(--git-author-width);
+  text-align: right;
+  text-overflow: ellipsis;
+}
+
+.age {
+  width: var(--git-age-width);
+  text-align: right;
+}
+
+.ref {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+  max-width: min(var(--git-ref-width), 30%);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--lane) 20%, transparent);
+  color: var(--lane);
+  font: var(--ref-size) var(--font-mono);
+}
+
+.git .ref svg {
+  width: var(--ref-size);
+  height: var(--ref-size);
+}
+
+.lanes,
+.below {
+  fill: none;
+  shape-rendering: crispEdges;
+}
+
+/* As wide as its own drawing says at a row's height, which puts the text beside it without an inline size; the same for
+   the rows out of view, by height. */
+.git .lanes {
+  width: auto;
+  height: var(--git-row);
+}
+
+.git .space {
+  display: block;
+  width: 1px;
+  height: auto;
+}
+
+.git .below {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.lanes path,
+.below line {
+  stroke: var(--lane);
+  stroke-width: var(--rule);
+}
+
+.lanes rect {
+  fill: var(--lane);
+}
+
+.lanes .ring {
+  fill: var(--surface);
+  stroke: var(--lane);
+  stroke-width: var(--rule);
+}
+
+.lanes .live {
+  fill: var(--lane);
+}
+
+.lanes .halo {
+  fill: none;
+  stroke: var(--lane);
+  stroke-width: var(--rule);
+  opacity: 0.35;
+}
+
+.lane0 {
+  --lane: var(--lane-0);
+}
+
+.lane1 {
+  --lane: var(--lane-1);
+}
+
+.lane2 {
+  --lane: var(--lane-2);
+}
+
+.lane3 {
+  --lane: var(--lane-3);
+}
+
+.lane4 {
+  --lane: var(--lane-4);
+}
+
+.lane5 {
+  --lane: var(--lane-5);
+}
+
+.lane6 {
+  --lane: var(--lane-6);
+}
+
+.lane7 {
+  --lane: var(--lane-7);
+}
+
+.open {
+  border-radius: var(--radius-sm);
+  background: var(--hover);
+}
+
+.detail {
+  position: relative;
+  display: flex;
+  gap: var(--space-2);
+  padding-right: var(--space-2);
+}
+
+.about {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2) 0 var(--space-3);
+}
+
+.acts,
+.ask {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.acts button,
+.ask button {
+  flex: none;
+  padding: var(--space-1) var(--space-2);
+  background: var(--raised);
+  font-size: var(--text-xs);
+}
+
+.origin {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.origin button {
+  max-width: 100%;
+  padding: var(--space-1) 0;
+  background: none;
+  text-align: left;
+}
+
+.origin button:hover .cut {
+  text-decoration: underline;
+}
+
+.origin button > .mono {
+  flex: none;
+}
+
+/* The chosen commit, beside the graph. */
+.pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 0;
+  margin-bottom: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+}
+
+.pane > * {
+  flex: none;
+}
+
+.pane > .line > :last-child {
+  margin-left: auto;
+}
+
+.pane h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.message {
+  max-height: var(--git-files-height);
+  margin: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.from {
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.git .under {
+  padding-left: var(--space-4);
+}
+
+.pane .acts {
+  margin-top: auto;
+}
+
+.pane .diff {
+  flex: 0 1 auto;
+  min-height: var(--space-6);
+  margin: 0;
+  padding: var(--space-3) 0;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font: var(--diff);
+}
+
+.diff code {
+  display: grid;
+  width: max-content;
+  min-width: 100%;
+  font: inherit;
+}
+
+.diff code > * {
+  padding: 0 var(--space-3);
+  white-space: pre;
+}
+
+.added {
+  background: color-mix(in srgb, var(--success) 13%, transparent);
+}
+
+.deleted {
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
+}
+
+.hunk {
+  color: var(--muted);
+}
+
+/* Nothing to show, and why. */
+.blank {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-5);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+.blank b {
+  color: var(--text);
+  font-weight: 550;
+}
+
+.blank p {
+  margin: 0 0 var(--space-3);
+  white-space: pre-wrap;
+}
+
+.blank button {
+  background: var(--hover);
+}
+
+.loading {
+  flex: 1;
+  display: grid;
+  animation: appear 300ms 200ms backwards;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+.pick {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  overflow: auto;
+}
+
+.pick p {
+  margin: 0;
+  padding: var(--space-2);
+  color: var(--muted);
+}
+
+.pick button {
+  flex: none;
+  text-align: left;
+}
+
+.pick button > :last-child {
+  flex: none;
+  margin-left: auto;
+}
+
+/* Last, to win over the buttons above. */
+.pane :is(.acts, .ask) button {
+  background: var(--hover);
+}
+
+.card .line > button {
+  flex: none;
+  background: var(--hover);
+}
+
+.git button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.files button:is(:hover, [aria-pressed="true"]) {
+  background: var(--hover);
+}
+
+.open .files button:hover {
+  background: var(--raised);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wide,
+  .loading {
+    animation: none;
+  }
+}
+
+@media (max-width: 860px) {
+  .git {
+    display: none;
+  }
+}

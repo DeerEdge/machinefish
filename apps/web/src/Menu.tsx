@@ -2,8 +2,18 @@ import { Check, ChevronDown } from 'lucide-react'
 import { Fragment, type ReactNode, useId, useRef, useState } from 'react'
 import s from './Menu.module.css'
 
-/** `group`: the heading it's listed under, with the other options that share it; `off`: why it can't be picked. */
-export type Option = [value: string, name: string, more?: { group?: string; off?: string }]
+/** `group`: the heading it's listed under, with the other options that share it; `off`: why it can't be picked ('' where
+ * `title` says so); `hint`: a word on what it does; `rule`: a line above it. */
+type More = {
+  group?: string
+  off?: string
+  title?: string
+  icon?: ReactNode
+  hint?: string
+  danger?: boolean
+  rule?: boolean
+}
+export type Option = [value: string, name: string, more?: More]
 
 /** `trigger`: what its button shows instead of the chosen option, its options then being actions, not choices, and
  * `className` that button's. */
@@ -64,22 +74,26 @@ export function Menu({ label, value, options, onChange, trigger, className = s.b
         }}
       >
         {[...Map.groupBy(options, ([, , more]) => more?.group ?? '')].map(([group, list]) => {
-          const items = list.map(([v, name, { off } = {}]) => (
+          const items = list.map(([v, name, { off, title, icon, hint, danger, rule } = {}]) => (
             <button
               key={v}
               type="button"
               {...(trigger ? { role: 'menuitem' } : { role: 'menuitemradio', 'aria-checked': v === value })}
-              disabled={!!off}
+              disabled={off !== undefined}
+              title={title}
+              className={[danger && s.danger, rule && s.rule].filter(Boolean).join(' ') || undefined}
               tabIndex={-1}
               onClick={() => {
                 onChange(v)
                 close()
               }}
             >
+              {icon}
               <span className={s.option}>
                 {name}
                 {off && <small>{off}</small>}
               </span>
+              {hint && <span className={s.hint}>{hint}</span>}
               {v === value && <Check />}
             </button>
           ))

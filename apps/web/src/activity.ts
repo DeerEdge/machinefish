@@ -21,7 +21,7 @@ export const contentOf = (e: TaskEvent) =>
   ((e.message as { content?: Content[] } | undefined)?.content ?? []) as Content[]
 export const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 /** The agents it started, and theirs: `id` is a task's, or a terminal session's key. */
-const descendants = (id: string, all: TaskState[]): TaskState[] =>
+export const descendants = (id: string, all: TaskState[]): TaskState[] =>
   all.filter(c => c.parentId === id).flatMap(c => [c, ...descendants(c.id, all)])
 /** For one with agents under it: how many of them run ("3 running", '' for none), and what they and it cost at API
  * prices ("$1.24"). */

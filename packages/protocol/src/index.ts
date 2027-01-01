@@ -25,6 +25,8 @@ export type MachineInfo = {
   bundles?: true
   /** Its agent carries connections to its servers (`port.connect`), so other computers can open them as localhost. */
   carries?: true
+  /** Its agent measures what machinefish keeps there and its worktrees, and removes them (`storage`). */
+  storage?: true
   /** True for Codex cloud alone, 'both' when the agent can also dispatch to Claude cloud. */
   cloud?: true | 'both'
 }
@@ -115,6 +117,51 @@ export type Branch = {
 export type Repo = { path: string; origin?: string; root?: string; pool?: true }
 /** The most of a bundle, in bytes, that carries a branch from one machine to another. */
 export const MAX_BUNDLE = 64 << 20
+
+/** A file that changed, by git's status letter (`A` for an untracked one, `U` for a conflict), and its lines added and
+ * deleted, where it's text. */
+export type GitFile = { path: string; status: 'A' | 'M' | 'D' | 'R' | 'U'; add?: number; del?: number }
+/** `at`: when it was committed, in ms since the epoch. */
+export type GitCommit = { sha: string; parents: string[]; author: string; at: number; subject: string }
+/** The repository, as the Git drawer shows it, and the worktree it acts on: a chat's, or the repository's own. */
+export type GitState = {
+  repo: string
+  /** None while detached. */
+  branch?: string
+  head: string
+  /** Whether there's anywhere to push to. */
+  remote?: true
+  /** Where Push sends the branch, once it has; what Pull merges: that, or else origin's main branch. */
+  upstream?: string
+  from?: string
+  /** The commits Push would send (on no remote branch yet) and Pull would bring. */
+  ahead: number
+  behind: number
+  /** The first 500 files of `changed`. */
+  files: GitFile[]
+  changed: number
+  /** The repository's own checkout first. `task`: the chat whose it is. */
+  worktrees: { path: string; head: string; branch?: string; task?: string }[]
+  /** Short names: `main`, `origin/main`, `v1.0`. */
+  refs: { name: string; sha: string; kind: 'branch' | 'remote' | 'tag' }[]
+  /** The ref the graph's first line follows: origin's main branch, or the local one. */
+  main?: string
+  /** Newest first, no parent before its children; `more`: there are older ones. */
+  commits: GitCommit[]
+  more: boolean
+  /** When it last heard from origin, in ms since the epoch. */
+  fetched?: number
+}
+/** Which worktree: that of chat `task`, or the checkout at `repo`. */
+export type GitWhere = { repo: string; task?: string }
+/** What one commit changed, or the worktree's uncommitted changes without `sha`; `message`: the whole of it. */
+export type GitShown = { sha?: string; message?: string; files?: GitFile[]; diff?: string; error?: string }
+/** `undo`: takes back the last commit, which must still be `sha`, keeping its changes; `discard`: drops what isn't
+ * committed. */
+export type GitAct =
+  | { act: 'fetch' | 'pull' | 'push' | 'discard' }
+  | { act: 'commit'; message: string }
+  | { act: 'undo' | 'revert'; sha: string }
 
 /** An MCP server one of the machine's CLIs has, as its own list reports it: Claude Code checks each one's connection,
  * Codex only knows whether it's signed in. `url`: an HTTP or SSE server's. */
@@ -423,8 +470,53 @@ export function summary({ events, ...task }: TaskState): TaskState {
   }
 }
 
-/** What cleaning up a task's worktree would free, in bytes, or why it couldn't be. */
-export type Reclaimable = { task?: string; size?: number; error?: string }
+/** A worktree on a machine. `id`: its chat's for one of machinefish's own, else its path; `size` and how much of it a
+ * build or install makes again (`rebuildable`), in bytes; `at`: when it last changed; `changes`: its uncommitted files;
+ * `only`: its commits that are on no branch but agents' own and nowhere merged; `running`: an agent works in it; `use`:
+ * another program that does; `held`: why it mustn't go (locked, or another hub's chat's); `broken`: why git can't tell
+ * what it holds. */
+export type Worktree = {
+  id: string
+  path: string
+  repo?: string
+  branch?: string
+  size: number
+  rebuildable: number
+  at: number
+  changes: number
+  only: number
+  merged?: boolean
+  running?: boolean
+  use?: string
+  held?: string
+  broken?: string
+}
+/** A machine's disk, what machinefish keeps on it besides worktrees, by plain names, and every worktree, in bytes as
+ * of `at`. */
+export type Storage = {
+  at: number
+  total: number
+  free: number
+  kept: { name: string; size: number }[]
+  worktrees: Worktree[]
+}
+/** A worktree that wasn't freed or removed. */
+export type Refused = { id: string; why: string }
+/** What to do with worktrees, by id: `free` their rebuildable folders, or `remove` them with the chats they're of,
+ * keeping branches that aren't merged unless `discard`; `broken` ones go only if it says so. `safe`: of those, the ones
+ * to touch only if this hub made them and nothing is only there, which is all an agent may. */
+export type StorageAct = { free?: string[]; remove?: string[]; discard?: boolean; broken?: boolean; safe?: string[] }
+
+const some = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`
+/** What keeps a worktree, if anything, and its state in a few words. */
+export function worktreeState(w: Worktree, chat?: Task): { is: 'used' | 'held' | 'work' | 'safe'; text: string } {
+  if (w.running || chat?.status === 'running') return { is: 'used', text: 'Working now' }
+  if (w.use) return { is: 'used', text: `${w.use} runs in it` }
+  if (w.held || w.broken) return { is: 'held', text: w.held ?? w.broken ?? '' }
+  if (w.changes) return { is: 'work', text: some(w.changes, 'uncommitted change') }
+  if (w.only) return { is: 'work', text: `${some(w.only, 'commit')} nowhere else` }
+  return { is: 'safe', text: !chat ? 'No chat' : w.merged ? 'Merged' : 'Nothing only here' }
+}
 
 /** An orchestrator asking to act on another machine; the user allows it once, always (for that pair, or where it
  * sends code to a paired computer's machine, only from its repository to the repository `repo` there), or not. */
@@ -674,12 +766,17 @@ export type AgentMessage =
   | { t: 'session.events'; id: number; events: TaskEvent[] }
   /** Its newest sessions, answering `sessions.list`. */
   | { t: 'sessions.list'; id: number; sessions: PastSession[] }
-  /** Answers `worktrees`: a task's worktree at a time, then one without `task` once it's through them all. */
-  | ({ t: 'worktrees'; id: number } & Reclaimable)
+  /** Answers `storage`, measured after what it asked. */
+  | { t: 'storage'; id: number; storage?: Storage; refused?: Refused[]; error?: string }
   /** How a clone goes: git's latest progress line, then the new folder (`path`, home as `~`) or why it failed. */
   | { t: 'repo.clone'; id: number; progress?: string; path?: string; error?: string }
   /** The ports listening, answering `ports` or, after it, `port.stop`, with why that failed. */
   | { t: 'ports'; id: number; ports: Port[]; error?: string }
+  /** Answers `git.view`: `key` names this `state`, which is left out when the asker has it already. */
+  | { t: 'git.view'; id: number; key?: string; state?: GitState; error?: string }
+  | ({ t: 'git.show'; id: number } & GitShown)
+  /** Answers `git.do`: what it did, or why it couldn't. */
+  | { t: 'git.do'; id: number; done?: string; error?: string }
   | PipeMessage
 
 /** A plugin the machine's marketplaces offer: `name@marketplace`, a short description, installs where known, and
@@ -760,9 +857,10 @@ export type HubMessage =
   | { t: 'session.answer'; key: string; id: string; answers: Answers }
   /** Lists the machine's Claude Code and Codex sessions; `id` is the hub's, as for `folder`. */
   | { t: 'sessions.list'; id: number }
-  /** Measures the folders git ignores and a build or install makes again (node_modules, dist…) in the worktrees of
-   * `tasks`, or (`clean`) removes them; `id` is the hub's, as for `folder`. */
-  | { t: 'worktrees'; id: number; tasks: string[]; clean: boolean }
+  /** Measures the machine's storage, after removing what it names, whose chats the hub has closed; or only tells which
+   * of the chats in `check` have a worktree that closing them for that couldn't remove. `id` is the hub's, as for
+   * `folder`. */
+  | ({ t: 'storage'; id: number; check?: string[] } & StorageAct)
   /** Clones `url` (as typed; see cloneTarget) into a new folder in `parent`; `id` is the hub's, as for `folder`. */
   | { t: 'repo.clone'; id: number; url: string; parent: string }
   /** Lists the ports listening; `id` is the hub's, as for `folder`. */
@@ -776,6 +874,10 @@ export type HubMessage =
   /** A bundle from another machine, a chunk at a time; the last names the repository to take it and the task whose
    * branch `machinefish/<branch>` it becomes there, at commit `sha`. */
   | { t: 'git.chunk'; id: number; data: string; repo?: string; branch?: string; sha?: string }
+  /** For the Git drawer; `id` is the hub's, as for `folder`, `key` the state the asker has. */
+  | ({ t: 'git.view'; id: number; limit: number; key?: string } & GitWhere)
+  | ({ t: 'git.show'; id: number; sha?: string } & GitWhere)
+  | ({ t: 'git.do'; id: number; act: GitAct } & GitWhere)
   /** Stops the process listening on `port` (SIGTERM, then SIGKILL), unless it's machinefish's own. */
   | { t: 'port.stop'; id: number; pid: number; port: number }
   /** Connects to `port` on the machine's own localhost, carried as `stream`. */
@@ -925,9 +1027,8 @@ export type ClientRequest =
   | { t: 'search'; q: string }
   /** Every online machine's past CLI sessions, answered per machine with `sessions.list` to this browser only. */
   | { t: 'sessions.list' }
-  /** Measures what the machine's finished chats' worktrees could free, or frees it in those of the chats in `clean`;
-   * answered with `worktrees` to this browser only. */
-  | { t: 'worktrees'; machineId: string; clean?: string[] }
+  /** Measures a machine's storage, after removing what it names; answered with `storage` to this browser only. */
+  | ({ t: 'storage'; machineId: string } & StorageAct)
   /** Opens one of them as a chat on its machine, in the folder it ran in. */
   | { t: 'session.import'; machineId: string; cli: Cli; session: string; repo: string; title: string }
   /** Answered with `repo.clone` to this browser only; the new folder is added to the machine's `added`. */
@@ -940,6 +1041,11 @@ export type ClientRequest =
   | { t: 'session.forget'; machineId: string; id: string }
   /** Answered with `ports` to this browser only. */
   | { t: 'ports'; machineId: string }
+  /** Each answered with the same name, to this browser only. `limit`: how many commits (200 unless given); `key`: the
+   * state it has, so an unchanged one isn't sent again. */
+  | ({ t: 'git.view'; machineId: string; limit?: number; key?: string } & GitWhere)
+  | ({ t: 'git.show'; machineId: string; sha?: string } & GitWhere)
+  | ({ t: 'git.do'; machineId: string; act: GitAct } & GitWhere)
   | { t: 'port.stop'; machineId: string; pid: number; port: number }
   /** Makes a server on another machine's localhost one on this computer's, answered with `port.opened`. `network`: the
    * joined hub whose machine it is; `exact`: only by the same number, saying nothing if that's taken. */
@@ -994,11 +1100,16 @@ export type ClientMessage =
   /** The task chats that mention `q`, most recently active first, with a bit of the latest message that does. */
   | { t: 'search'; q: string; hits: { id: string; snippet: string }[] }
   | { t: 'sessions.list'; machineId: string; sessions: PastSession[] }
-  | ({ t: 'worktrees'; machineId: string } & Reclaimable)
+  /** `more`: as last measured, with a new measurement on its way. */
+  | { t: 'storage'; machineId: string; storage?: Storage; more?: true; refused?: Refused[]; error?: string }
   /** `url` as asked. */
   | { t: 'repo.clone'; machineId: string; url: string; progress?: string; path?: string; error?: string }
   /** `host`: where this browser reaches the machine's servers, if it can (`localhost` for the hub's own computer). */
   | { t: 'ports'; machineId: string; ports: Port[]; error?: string; host?: string }
+  /** No `state`: it's still the one `key` names. */
+  | ({ t: 'git.view'; machineId: string; key?: string; state?: GitState; error?: string } & GitWhere)
+  | ({ t: 'git.show'; machineId: string } & GitWhere & GitShown)
+  | ({ t: 'git.do'; machineId: string; act: GitAct['act']; done?: string; error?: string } & GitWhere)
   /** `at`: the port on this computer that reaches it. */
   | { t: 'port.opened'; machineId: string; port: number; network?: string; at?: number; error?: string }
 
