@@ -34,15 +34,17 @@
   font-weight: 500;
 }
 
-.meta {
-  flex: none;
-}
-
+.meta,
 .prompt {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Only what the model and id leave. */
+.prompt {
+  flex: 1 1 0;
 }
 
 .status {
