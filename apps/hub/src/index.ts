@@ -1352,14 +1352,6 @@ function tellPeers(ws: WebSocket) {
   const peers = all.peers.filter(p => all.networks.some(n => n.key === p.key))
   json(ws, { t: 'peers', ...all, ...(phoneOf.has(ws) && { peers, nearby: [], pairing: [] }) })
 }
-const phone = await openPhone(
-  DATA,
-  () => tellLocal({ t: 'phone', ...phone.state() }),
-  id => {
-    for (const ws of [...clients.clients, ...views.clients])
-      if (phoneOf.has(ws) && (id === undefined || phoneOf.get(ws) === id)) ws.terminate()
-  },
-)
 // A paired computer's view isn't told how machines reach this hub, nor which computers share with it: only that one
 // does, as its view may not start chats there. Nor where their repositories come from, which placement alone needs.
 const shown = (ws: WebSocket, machine: MachineState) =>
@@ -2516,7 +2508,8 @@ clients.on('connection', ws => {
       }
       json(ws, { t: 'orchestrators', list, error })
     } else if (msg.t === 'phone') phone.check()
-    else if (msg.t === 'phone.turn') phone.turn(msg.on === true)
+    else if (msg.t === 'phone.turn') phone.turn(msg.on === true, msg.way === 'tailscale' ? 'tailscale' : 'anywhere')
+    else if (msg.t === 'phone.answer') phone.answer(msg.check, msg.allow === true)
     else if (msg.t === 'phone.code') phone.createCode()
     else if (msg.t === 'phone.remove') phone.remove(msg.id)
     else if (msg.t === 'cloud') json(ws, { t: 'cloud', ...cloudStatus() })
@@ -2944,7 +2937,7 @@ const server = createServer(async (req, res) => {
   // runs on a computer paired both ways or on a machine that joined with the token (checked below); the UI stays here.
   const peer = req.url === '/mcp' ? mutual(peerKey(req)) : undefined
   if (phone.is(req)) {
-    if (phone.answer(req, res)) return
+    if (phone.serve(req, res)) return
   } else if (!local(req) && !peer && req.url !== '/mcp') return res.writeHead(403).end()
   if (req.url === '/mcp') {
     const token = req.headers.authorization?.replace(/^Bearer /, '') ?? ''
@@ -2971,7 +2964,7 @@ const server = createServer(async (req, res) => {
       return res.writeHead(403).end()
     return caller && req.method === 'POST' ? serveMcp(hub, caller, req, res) : res.writeHead(401).end()
   }
-  const file = path.join(UI_DIR, path.normalize(new URL(req.url ?? '/', 'http://hub').pathname))
+  const file = path.join(UI_DIR, path.normalize((req.url ?? '/').split('?')[0]))
   // Anything that isn't a file inside the UI (including `..` escapes) gets the app shell.
   const target = file.startsWith(UI_DIR + path.sep) && path.extname(file) ? file : path.join(UI_DIR, 'index.html')
   try {
@@ -3031,6 +3024,15 @@ function listen() {
   server.close()
   server.listen(HUB_PORT, host, () => console.log(`hub listening on ${host}:${HUB_PORT}`))
 }
+const phone = await openPhone(
+  DATA,
+  server,
+  () => tellLocal({ t: 'phone', ...phone.state() }),
+  id => {
+    for (const ws of [...clients.clients, ...views.clients])
+      if (phoneOf.has(ws) && (id === undefined || phoneOf.get(ws) === id)) ws.terminate()
+  },
+)
 await openP2p(DATA, server, notice => {
   for (const ws of clients.clients) if (!via.has(ws)) tellPeers(ws)
   if (notice) tellLocal({ t: 'notice', text: notice })

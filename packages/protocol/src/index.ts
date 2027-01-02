@@ -910,11 +910,18 @@ export const images = (list: unknown): Image[] =>
         .map(({ name, data }) => ({ name: name.slice(0, 100), data }))
     : []
 
-/** The user's phones' access to this hub over their Tailscale network, as Settings shows it. `tailscale`: why it can't
- * be used; `error`: what went wrong, `enable`: where to allow what it needs; `code`: what pairs one phone, until it
- * `expires`; `seen`: when a phone last connected. Times are in ms since the epoch. */
+/** The page a phone keeps, which finds its computer wherever that's reached now: site/phone. */
+export const PHONE_SITE = 'https://deeredge.github.io/machinefish/phone/'
+/** The user's phones' access to this hub, from `anywhere` or over their Tailscale network, as Settings shows it.
+ * `starting`: its public address isn't there yet; `tailscale`: why that can't be used; `error`: what went wrong,
+ * `enable`: where to allow what it needs; `code`: what pairs one phone, until it `expires`; `asking`: the phone that used
+ * it, waiting to be allowed, and the number it shows; `seen`: when a phone last connected. Times are in ms since the
+ * epoch. */
 export type PhoneAccess = {
   on: boolean
+  way: 'anywhere' | 'tailscale'
+  starting?: boolean
+  asking?: { name: string; check: string }
   tailscale?: 'missing' | 'stopped'
   error?: string
   enable?: string
@@ -1000,9 +1007,11 @@ export type ClientRequest =
   /** Answered with `cloud.step` to this browser only, as it goes and once it ends. */
   | { t: 'cloud.step'; machineId: string; step: CloudStep; repo?: string }
   | { t: 'join' }
-  /** Answered with `phone`, as are the rest: turning phone access on or off, a new pairing code, unpairing one. */
+  /** Answered with `phone`, as are the rest: turning phone access on or off, a new pairing code, allowing the phone
+   * that used it, unpairing one. */
   | { t: 'phone' }
-  | { t: 'phone.turn'; on: boolean }
+  | { t: 'phone.turn'; on: boolean; way?: PhoneAccess['way'] }
+  | { t: 'phone.answer'; check: string; allow: boolean }
   | { t: 'phone.code' }
   | { t: 'phone.remove'; id: string }
   /** From a fully trusted computer's hub, for its orchestrators: this hub's, after sending one a `message`. */

@@ -1,4 +1,4 @@
-import { type ClientMessage, type ClientRequest, frame, unframe } from '@machinefish/protocol'
+import { type ClientMessage, type ClientRequest, frame, PHONE_SITE, unframe } from '@machinefish/protocol'
 import { createContext } from 'react'
 
 export const onPhone = !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)
@@ -25,6 +25,11 @@ export function connect(view?: string, onClose?: () => void) {
   // Unreachable, a view tries again less and less often.
   let wait = 2000
   let retry: ReturnType<typeof setTimeout> | undefined
+  let lost = 0
+  // The computer's public address changes now and then; PHONE_SITE finds the new one.
+  const lose = () => {
+    if (++lost >= 5 && location.hostname.endsWith('.trycloudflare.com')) location.replace(PHONE_SITE)
+  }
   // Sent while connecting, e.g. by components mounting with the app; flushed once the socket opens.
   const outbox: (string | Uint8Array<ArrayBuffer>)[] = []
 
@@ -37,6 +42,7 @@ export function connect(view?: string, onClose?: () => void) {
     ws = socket
     socket.binaryType = 'arraybuffer'
     socket.onopen = () => {
+      lost = 0
       for (const data of outbox.splice(0)) socket.send(data)
     }
     socket.onmessage = e => {
@@ -55,8 +61,8 @@ export function connect(view?: string, onClose?: () => void) {
       // Unpaired on the computer, a phone shows how to pair again rather than trying on.
       if (onPhone)
         fetch('/phone/me').then(
-          res => res.status === 401 && location.reload(),
-          () => {},
+          res => (res.status === 401 ? location.reload() : res.status >= 500 && lose()),
+          () => navigator.onLine && lose(),
         )
       // This computer may not view that hub (any more): what it showed goes, with why, rather than going stale. It
       // keeps trying, less often, so the view comes back once it's allowed again.

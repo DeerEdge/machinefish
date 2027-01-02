@@ -1,70 +1,78 @@
+import { PHONE_SITE } from '@machinefish/protocol'
 import { useEffect, useState } from 'react'
 import s from './Dialog.module.css'
 import { onPhone } from './hub'
 import c from './Phone.module.css'
 
-const code = onPhone && /^#pair=([\w-]+)$/.exec(location.hash)?.[1]
+const [, action, code = ''] = (onPhone && /^#(pair|open)=([\w.-]+)$/.exec(location.hash)) || []
 // Out of the address bar and history at once, as it lets a phone in.
-if (code) history.replaceState(null, '', location.pathname)
+if (action) history.replaceState(null, '', location.pathname)
+
+const post = (to: string, body: object) =>
+  fetch(`/phone/${to}`, { method: 'POST', body: JSON.stringify(body) }).catch(() => undefined)
 
 /** Whether this page may use the hub: always on its own computer, elsewhere once paired. Unanswered, the app tries on. */
-export const mayOpen = async () =>
-  !onPhone ||
-  fetch('/phone/me').then(
+export async function mayOpen() {
+  if (!onPhone) return true
+  if (action === 'open') {
+    const [id, time, proof] = code.split('.')
+    await post('open', { id, time, proof })
+  }
+  if (action === 'pair') return false
+  return fetch('/phone/me').then(
     res => res.ok,
     () => true,
   )
+}
+
+/** Asks the computer to let this phone in, and goes on once the user allowed it there; resolves to why not. `show`: the
+ * number to compare meanwhile. */
+async function pair(show: (check: string) => void) {
+  const nonce = crypto.randomUUID()
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${code}.${nonce}`))
+  // As the hub works it out.
+  show(String(new DataView(hash).getUint32(0) % 1_000_000).padStart(6, '0'))
+  const name = /iPhone|iPad|Android/.exec(navigator.userAgent)?.[0]
+  const res = await post('pair', { code, nonce, name })
+  if (res?.status === 204) location.reload()
+  else if (res?.ok) location.replace((await res.json()).link)
+  else
+    return res
+      ? "That didn't pair: it wasn't allowed in time, or the code was used or is over a minute old. Press Add phone on your computer and scan again."
+      : "Can't reach your computer."
+}
 
 /** What a phone that isn't paired, or no longer, shows instead of the app. */
 export function PairPhone() {
-  const [error, setError] = useState('')
-  // A new link opened in this very tab only changes the hash.
+  const [check, setCheck] = useState('')
+  const [error, setError] = useState<string>()
   useEffect(() => {
+    if (action === 'pair') pair(setCheck).then(setError)
+    // A new link opened in this very tab only changes the hash.
     const reload = () => location.reload()
     window.addEventListener('hashchange', reload)
     return () => window.removeEventListener('hashchange', reload)
   }, [])
-  async function pair(form: FormData) {
-    const res = await fetch('/phone/pair', {
-      method: 'POST',
-      body: JSON.stringify({ code, name: form.get('name') }),
-    }).catch(() => undefined)
-    if (res?.ok) location.reload()
-    else
-      setError(
-        res ? 'This code was used or has expired. Make a new one on your computer.' : "Can't reach your computer.",
-      )
-  }
+  const asking = check && !error
   return (
     <main className={c.page}>
       <div className={s.start}>
-        <h2>Pair this phone</h2>
-        {code ? (
-          <form className={s.form} action={pair}>
-            <label>
-              Name
-              <input
-                name="name"
-                required
-                maxLength={50}
-                defaultValue={/iPhone|iPad|Android/.exec(navigator.userAgent)?.[0] ?? 'Phone'}
-              />
-            </label>
-            {error && (
-              <span role="alert" className={s.error}>
-                {error}
-              </span>
-            )}
-            <footer>
-              <button type="submit" className={s.primary}>
-                Pair
-              </button>
-            </footer>
-          </form>
+        <h2>{asking ? 'Allow this phone on your computer' : 'Pair this phone'}</h2>
+        {asking ? (
+          <div className={s.form}>
+            <output className={c.check}>{spaced(check)}</output>
+            <p className={s.muted}>Press Allow there only if it shows this same number.</p>
+          </div>
+        ) : error ? (
+          <p role="alert">{error}</p>
         ) : (
-          <p>Open Settings, Phone on your computer and scan the code.</p>
+          <p>
+            On your computer, open Settings, Phone, press Add phone and scan the code. Paired already?{' '}
+            <a href={PHONE_SITE}>Open your computer</a>
+          </p>
         )}
       </div>
     </main>
   )
 }
+export const spaced = (check: string) => `${check.slice(0, 3)} ${check.slice(3)}`

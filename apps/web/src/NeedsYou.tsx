@@ -1,15 +1,21 @@
-import type { Answer, Handshake, Pairing, Task } from '@machinefish/protocol'
+import type { Answer, Handshake, Pairing, PhoneAccess, Task } from '@machinefish/protocol'
 import { ArrowRight, Bell } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import s from './Dialog.module.css'
 import { hub, onPhone } from './hub'
+import { spaced } from './PairPhone'
+import c from './Phone.module.css'
 
-/** Handshakes waiting on the user: an orchestrator asking to act on another machine, or a computer asking to pair. */
+/** Handshakes waiting on the user: an orchestrator asking to act on another machine, or a computer or phone asking to
+ * pair. */
 export function NeedsYou(props: { requests: Handshake[]; pairing: Pairing[]; tasks: Task[] }) {
   const { requests, pairing, tasks } = props
   const dialog = useRef<HTMLDialogElement>(null)
   const answer = (id: string, answer: Answer) => hub.send({ t: 'request.answer', id, answer })
-  const waiting = requests.length + pairing.length
+  const [phone, setPhone] = useState<PhoneAccess['asking']>()
+  useEffect(() => hub.on(msg => msg.t === 'phone' && setPhone(msg.asking)), [])
+  const allow = (check: string, allow: boolean) => hub.send({ t: 'phone.answer', check, allow })
+  const waiting = requests.length + pairing.length + (phone ? 1 : 0)
   // An agent or the other computer waits until this is answered, so a new request opens the list.
   useEffect(() => {
     if (waiting) dialog.current?.showModal()
@@ -26,6 +32,23 @@ export function NeedsYou(props: { requests: Handshake[]; pairing: Pairing[]; tas
       )}
       <dialog ref={dialog} className={s.dialog} closedby="any">
         <div className={s.form}>
+          {phone && (
+            <section className={s.request}>
+              <h3>{phone.name} wants to open this computer</h3>
+              <p className={c.check}>{spaced(phone.check)}</p>
+              <p className={s.muted}>
+                Allow it only if it&apos;s your phone and shows the same number. It can then run agents here.
+              </p>
+              <footer>
+                <button type="button" onClick={() => allow(phone.check, false)}>
+                  Deny
+                </button>
+                <button type="button" className={s.primary} onClick={() => allow(phone.check, true)}>
+                  Allow
+                </button>
+              </footer>
+            </section>
+          )}
           {pairing.map(p => (
             <section key={p.id} className={s.request}>
               <h3>{p.name} wants to pair</h3>

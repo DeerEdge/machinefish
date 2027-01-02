@@ -1,0 +1,41 @@
+main {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 20px;
+  min-height: 100dvh;
+  max-width: 30rem;
+  margin: auto;
+  padding: 24px;
+  text-align: center;
+}
+
+h1 {
+  margin: 0;
+  font:
+    400 30px / 1.2 "Geist Pixel",
+    monospace;
+}
+
+p {
+  margin: 0;
+  color: var(--light);
+}
+
+#buttons {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+}
+
+button {
+  padding: 16px 24px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--foam);
+  color: var(--abyss);
+  font:
+    500 18px Geist,
+    system-ui,
+    sans-serif;
+}
