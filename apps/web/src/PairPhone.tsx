@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import s from './Dialog.module.css'
 import { onPhone } from './hub'
 import c from './Phone.module.css'
+import { useTheme } from './theme'
 
 const [, action, code = ''] = (onPhone && /^#(pair|open)=([\w.-]+)$/.exec(location.hash)) || []
 // Out of the address bar and history at once, as it lets a phone in.
@@ -46,6 +47,7 @@ async function pair(show: (check: string) => void) {
 export function PairPhone() {
   const [check, setCheck] = useState('')
   const [error, setError] = useState<string>()
+  useTheme()
   useEffect(() => {
     if (action === 'pair') pair(setCheck).then(setError)
     // A new link opened in this very tab only changes the hash.

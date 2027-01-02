@@ -102,6 +102,7 @@
 .alert {
   background: var(--warning);
   color: var(--raised);
+  white-space: nowrap;
 }
 
 .muted {

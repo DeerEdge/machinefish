@@ -6,15 +6,36 @@ An IDE for running AI coding agents across your machines.
 [website](https://deeredge.github.io/machinefish/). Needs macOS 13 or later. The app isn't signed with Apple yet, so
 macOS blocks it the first time: choose Open Anyway in System Settings › Privacy & Security.
 
-![One prompt becomes agents on three computers and in the cloud, side by side](.github/assets/demo.gif)
+![One prompt starts agents on three computers and in the cloud, a phone joins and sends the next message, and the themes and widget bars change](.github/assets/demo.gif)
 
 ## Features
 
 - Organize chats, workers, verifiers and terminals by machine and folder.
 - Run agents with Claude, Codex or local models, and follow their work from an orchestrator chat.
 - Send chats and workers to [Codex or Claude cloud](#cloud-runs).
+- Open your chats on your phone, from anywhere: scan a code in Settings › Phone and press Allow on your computer.
 - Pair computers over an encrypted peer-to-peer connection, with read, read and share, or full trust access.
 - Manage plugins, skills, usage and accounts across your setup.
+
+## Make it yours
+
+Six themes, each light or dark, on your computer and your phone:
+
+<img src="site/shots/ocean.webp" width="49%" alt="Ocean theme, light"> <img src="site/shots/kelp.webp" width="49%" alt="Kelp theme, dark">
+<img src="site/shots/coral.webp" width="49%" alt="Coral theme, light"> <img src="site/shots/plum.webp" width="49%" alt="Plum theme, dark">
+
+A widget bar you put together from 17 widgets, over the sea, a color of your own or nothing:
+
+<img src="site/shots/bar-1.webp" width="100%" alt="Plan limits and running agents over the sea">
+<img src="site/shots/bar-2.webp" width="100%" alt="CPU, memory, network, machines and clock with no background">
+<img src="site/shots/bar-3.webp" width="100%" alt="Agents, finished chats and cost on plum">
+<img src="site/shots/bar-4.webp" width="100%" alt="Weekly limits and resets on sand">
+<img src="site/shots/bar-5.webp" width="100%" alt="Machines, agents and load on green">
+<img src="site/shots/bar-6.webp" width="100%" alt="Limits, memory and cost on a light theme">
+
+Any work on any machine, side by side, with each machine's load live:
+
+<img src="site/shots/work.webp" width="49%" alt="Tests, training, servers and builds on four machines"> <img src="site/shots/machines.webp" width="49%" alt="Charts of connected machines">
 
 ## Build from source
 
