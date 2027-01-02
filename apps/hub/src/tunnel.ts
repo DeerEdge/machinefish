@@ -73,12 +73,14 @@ export function openTunnel(data: string, hub: Server, changed: () => void) {
     error = to.error
     changed()
   }
+  // Ends in a row without an address. The first is often a passing one, so it's tried again at once, unsaid.
+  let failures = 0
   const kill = () => child?.kill()
   process.on('exit', kill)
 
   async function start() {
     const mine = ++turn
-    const again = () => setTimeout(() => mine === turn && start(), CHECK_MS)
+    const again = () => setTimeout(() => mine === turn && start(), failures > 1 ? CHECK_MS : 2000)
     try {
       const bin = await install(data)
       if (mine !== turn) return
@@ -94,8 +96,12 @@ export function openTunnel(data: string, hub: Server, changed: () => void) {
       if (mine !== turn) return
       // The url only asks for a quick tunnel: the config says where it leads.
       const args = ['tunnel', '--no-autoupdate', '--config', config, '--metrics', metrics, '--url', 'http://localhost']
-      const run = spawn(bin, args, { stdio: 'ignore' })
+      const run = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] })
       child = run
+      let said = ''
+      run.stderr?.on('data', d => {
+        said = (said + d).slice(-2000)
+      })
       const ask = (what: string) => fetch(`http://${metrics}/${what}`, { signal: AbortSignal.timeout(5000) })
       let missed = 0
       const check = async () => {
@@ -111,7 +117,7 @@ export function openTunnel(data: string, hub: Server, changed: () => void) {
         if (child !== run) return
         // Back online, it keeps its address, unless Cloudflare dropped it: then only a new start helps.
         if (HOST.test(hostname)) {
-          missed = 0
+          missed = failures = 0
           set({ host: hostname })
         } else if (++missed * (host ? CHECK_MS : 1000) > 90_000) run.kill()
         setTimeout(() => child === run && check(), host ? CHECK_MS : 1000)
@@ -121,11 +127,13 @@ export function openTunnel(data: string, hub: Server, changed: () => void) {
       run.on('close', () => {
         if (child !== run) return
         child = undefined
-        set({ error: "Can't reach Cloudflare's tunnel; trying again." })
+        console.error("Cloudflare's tunnel ended:", said.trim().split('\n').slice(-5).join('\n'))
+        set(++failures > 1 ? { error: "Can't reach Cloudflare's tunnel; trying again." } : {})
         again()
       })
     } catch (e) {
       if (mine !== turn) return
+      failures++
       set({ error: e instanceof Error ? e.message : String(e) })
       again()
     }
