@@ -203,7 +203,11 @@ export function Tasks({ tasks, machines, onOpen, onOpenSession, onStart, chats }
             {(!compact || o.goals.length > 0) && (
               <span className={s.meta}>{o.goals.length ? progress(o.goals) : 'no goal list'}</span>
             )}
-            {o.loop && <span className={s.meta}>{`loop ${o.loop.runs}/${o.loop.max}`}</span>}
+            {o.loop && (
+              <span className={s.meta}>
+                {o.loop.goals ? `backlog ${o.loop.goals.length}` : `loop ${o.loop.runs}/${o.loop.max}`}
+              </span>
+            )}
           </button>
           {o.hidden && (
             <div className={s.branch}>

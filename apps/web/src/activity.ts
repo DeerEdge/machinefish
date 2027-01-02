@@ -124,13 +124,17 @@ export function loopNext(l: Loop, running: boolean, now: number, soon?: boolean)
   if (l.paused) return soon ? 'paused' : l.paused
   if (running || !l.next) return running ? 'running' : ''
   const wait = l.next - now
+  if (l.goals && !l.failed && !l.held) return 'up next'
   if (wait <= 0) return 'due'
   if (soon) return `next in ${wait < UNITS.h ? `${Math.ceil(wait / UNITS.m)}m` : span(wait)}`
   return `next ${new Date(l.next).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
 }
-/** A loop in a line: how often it runs, how far along it is, and when it next runs or why it doesn't. */
+/** A loop in a line: how often it runs (a backlog, how many goals wait), how far along it is, and when it next runs or why it doesn't. */
 export const loopLine = (l: Loop, running: boolean, now: number) =>
-  [l.every ? `Every ${span(l.every)}` : 'Self-paced', `run ${l.runs}/${l.max}`, loopNext(l, running, now)]
+  (l.goals
+    ? ['Backlog', `${l.goals.length} to go`, loopNext(l, running, now)]
+    : [l.every ? `Every ${span(l.every)}` : 'Self-paced', `run ${l.runs}/${l.max}`, loopNext(l, running, now)]
+  )
     .filter(Boolean)
     .join(' · ')
 

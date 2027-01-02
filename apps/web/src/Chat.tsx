@@ -12,7 +12,7 @@ import {
   type TaskState,
   unavailable,
 } from '@machinefish/protocol'
-import { ArrowUp, GitFork, ListPlus, Mic, Pencil, Repeat, Square, X } from 'lucide-react'
+import { ArrowUp, GitFork, ListPlus, ListTodo, Mic, Pencil, Repeat, Square, X } from 'lucide-react'
 import {
   type ComponentProps,
   createContext,
@@ -58,6 +58,7 @@ import {
   picturesOf,
   Thumb,
 } from './ChatImage'
+import { Doing } from './Doing'
 import { useDictation } from './dictation'
 import { draftOf, setDraft, useDraft } from './drafts'
 import { Hub, hub, onPhone } from './hub'
@@ -674,7 +675,7 @@ function ContextMeter({ task }: { task: TaskState }) {
 const MAX_FILES = 5
 const MAX_BYTES = 10e6
 
-// What `/` offers. Each but /model and /loop, which take more, runs as it's picked; the chat runs /model, /loop, /stop
+// What `/` offers. Each but those in ARGS, which take more, runs as it's picked; the chat runs those, /stop
 // and /merge itself, and turns /verify into a message; the rest go as typed (Claude Code runs /compact, the agent
 // /clear), like any other `/…`.
 const COMMANDS = [
@@ -682,11 +683,12 @@ const COMMANDS = [
   ['clear', 'start a new session in this worktree'],
   ['model', 'pick the model for the next message'],
   ['loop', 'repeat a prompt: /loop 10m <prompt>, /loop <prompt> at its own pace, /loop stop'],
+  ['backlog', 'goals to work through one after the other while you are away, one per line'],
   ['stop', 'stop the agent'],
   ['merge', "merge this chat's branch into the checked-out one"],
   ['verify', 'have a verifier check this branch'],
 ]
-const ARGS = ['model', 'loop']
+const ARGS = ['model', 'loop', 'backlog']
 const VERIFY =
   'Commit your work, then check your branch with start_verifier, wait for its verdict and tell me what it found.'
 
@@ -832,6 +834,12 @@ function Composer({ task, focus, onSend, ...props }: ComposerProps) {
       else hub.send({ t: 'task.loop', id: task.id, loop: { prompt, every } })
       return arg === 'stop' && !loop ? 'No loop to stop' : ''
     }
+    if (name === 'backlog') {
+      const add = arg.split('\n').flatMap(l => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim() || [])
+      if (!add.length) return 'What should it do? /backlog <goal>, one per line'
+      hub.send({ t: 'task.backlog', id: task.id, add })
+      return ''
+    }
     if (name === 'merge') {
       if (running || !branch) return running ? 'Merge once it finishes' : 'No branch to merge'
       hub.send({ t: 'branch.merge', machineId: task.machineId, repo: branch.repo, id: task.id })
@@ -860,6 +868,10 @@ function Composer({ task, focus, onSend, ...props }: ComposerProps) {
     }
   }
   const queue = onSend ? [] : (task.queue ?? [])
+  const goals = loop?.goals ?? []
+  const ideas = (!onSend && task.ideas) || []
+  // The backlog's numbered, then what its agent offers to add to it.
+  const waiting = [...goals.map((g, i) => ({ ...g, n: i + 1 })), ...ideas.map(i => ({ ...i, n: undefined }))]
   const offline = !onSend && machine?.online === false
   // A running Claude reads a message between its steps, unless others wait to go first; Codex's runs take none.
   const steers = running && !task.cloud && task.cli !== 'codex' && !queue.length && !!machine?.steers
@@ -923,12 +935,12 @@ function Composer({ task, focus, onSend, ...props }: ComposerProps) {
     >
       {loop && (
         <div className={s.loop}>
-          <Repeat className={s.small} />
+          {loop.goals ? <ListTodo className={s.small} /> : <Repeat className={s.small} />}
           <span title={loop.prompt}>{loopLine(loop, running, now)}</span>
           <button
             type="button"
             className={s.queueButton}
-            title={loop.paused ? 'Carry on with the loop' : 'Hold the loop; a run in progress finishes'}
+            title={loop.paused ? 'Carry on' : 'Hold it; a run in progress finishes'}
             onClick={() => hub.send({ t: 'task.loop', id: task.id, paused: !loop.paused })}
           >
             {loop.paused ? 'Resume' : 'Pause'}
@@ -936,11 +948,41 @@ function Composer({ task, focus, onSend, ...props }: ComposerProps) {
           <button
             type="button"
             className={s.queueButton}
-            title="End the loop; a run in progress finishes"
+            title="End it; a run in progress finishes"
             onClick={() => hub.send({ t: 'task.loop', id: task.id })}
           >
             Stop
           </button>
+        </div>
+      )}
+      {waiting.length > 0 && (
+        <div className={s.queue}>
+          {ideas.length > 0 && !goals.length && <p>Suggested next</p>}
+          {waiting.map(q => (
+            <div key={q.id} className={s.queued}>
+              {q.n && <b>{q.n}</b>}
+              <span title={q.prompt}>{q.prompt}</span>
+              {!q.n && (
+                <button
+                  type="button"
+                  className={s.queueButton}
+                  title="Add to the backlog, which goes once the chat is idle"
+                  onClick={() => hub.send({ t: 'task.backlog', id: task.id, add: [q.prompt], drop: q.id })}
+                >
+                  Add
+                </button>
+              )}
+              <button
+                type="button"
+                className={s.queueButton}
+                aria-label={q.n ? 'Remove from the backlog' : 'Dismiss the suggestion'}
+                title={q.n ? 'Remove' : 'Dismiss'}
+                onClick={() => hub.send({ t: 'task.backlog', id: task.id, drop: q.id })}
+              >
+                <X />
+              </button>
+            </div>
+          ))}
         </div>
       )}
       {queue.length > 0 && (
@@ -1149,7 +1191,6 @@ export function Chat({
   const list = useRef<HTMLDivElement>(null)
   const { events } = task
   const rows = useMemo(() => transcript(events), [events])
-  const live = events.findLast(e => e.type === 'partial')
 
   // Opens at the end and follows new output, a partial reply growing included, unless the reader scrolled up. Rows
   // loaded above leave the first one shown where it was (not every browser anchors scrolling itself), and a chat at
@@ -1191,12 +1232,7 @@ export function Chat({
             </Answering>
           </ChatTask>
         </OnMachine>
-        {task.status === 'running' && !live?.text && (
-          <p className={s.working} aria-live="polite">
-            <i className={s.dot} data-status="running" />{' '}
-            {task.cloud ? 'Running in the cloud…' : live?.thinking ? 'Thinking…' : 'Working…'}
-          </p>
-        )}
+        {task.status === 'running' && <Doing task={task} />}
         <div ref={end} />
       </div>
       {/* Done once every goal is and the run has ended; the Tasks view keeps the list. */}

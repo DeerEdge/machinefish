@@ -97,6 +97,8 @@ export type Hub = {
   /** Sends a self-paced loop's chat its prompt again in so many seconds, or with none ends its loop; resolves to what
    * to tell its agent. */
   wake: (task: TaskState, seconds: number | undefined, reason: string) => string
+  /** Shows the user next steps to add to a chat's backlog, in place of the last ones. */
+  suggest: (task: TaskState, ideas: string[]) => void
 }
 type Args = Record<string, unknown>
 /** `id`: the one its branch already has, when a bundle from another machine made it. */
@@ -130,6 +132,7 @@ const summary = (t: Task) => ({
   status: t.status,
   queued: t.queue?.length || undefined,
   closed: t.closed,
+  review: t.reviewed,
 })
 
 /** The run's final answer, or while it runs, the latest thing it said. */
@@ -143,7 +146,7 @@ export function output(t: TaskState) {
   return ''
 }
 
-const verdictOf = (t: TaskState) =>
+export const verdictOf = (t: TaskState) =>
   t.role === 'verifier' && t.status !== 'running' ? output(t).match(/VERDICT: (PASS|FAIL)/)?.[1] : undefined
 /** A run's status and answer, and for a failed one its last error; a verifier's answer ends in a verdict line,
  * pulled out here. */
@@ -164,6 +167,10 @@ export function brief(t: TaskState) {
   const text = r.verdict ? r.output.slice(r.output.indexOf('VERDICT: ')) : r.output
   return { ...r, output: `${text.slice(0, MAX_BRIEF)}…\n[cut; read ${t.id} for the rest]` }
 }
+/** Whether another model reviews `t`'s finished branch, or is about to, so it may have more to do. */
+export const reviewing = (hub: Pick<Hub, 'tasks'>, t: Task) =>
+  (!!t.review && t.status === 'done') ||
+  (!!t.reviewed && [...hub.tasks.values()].some(v => v.reviews === t.id && v.status === 'running'))
 /** Closed, with nothing left to tell its caller. */
 export const settled = (t: Task) => !!t.closed && !t.unread
 
@@ -211,6 +218,11 @@ const tools = {
       },
       repo,
       ...model,
+      review: {
+        ...str,
+        description:
+          "For code that could be wrong: what was asked of this part and what must hold, as start_verifier's request. As soon as the worker finishes, a model of the other family checks its branch while your other workers go on, and the worker fixes what that finds, once; wait returns it only then, with `review` saying how it went.",
+      },
       tools: {
         type: 'boolean',
         description:
@@ -285,6 +297,13 @@ const tools = {
     { id: { ...str, description: 'An id the orchestrators tool lists.' }, text: str, ...sending },
     ['id'],
   ),
+  suggest: tool(
+    'Offer the user next steps, instead of ending on a question like "want me to…?": each shows in the chat with a button that puts it in the chat\'s backlog, which then sends it to you as it is. Replaces those offered before; none clears them. Only what\'s worth their time.',
+    {
+      steps: { type: 'array', items: str, description: 'At most 5, each a full instruction in one or two sentences.' },
+    },
+    ['steps'],
+  ),
   stop: tool('Stop a running worker.', { id: str }, ['id']),
   move_to_repo: tool(
     "Only in a general chat (one in ~/.machinefish/chats): when the user wants you to work on a repository, call this first. It clones the repository (a URL or GitHub's owner/repo) beside this machine's default folder, or takes one already on this machine by its path, and moves this chat there: your worktree, at the same path, becomes the repository's on your branch, and the chat shows under its folder. End your turn right after; this conversation then carries on in the repository by itself.",
@@ -309,7 +328,7 @@ const tools = {
  * gives its runs only while it loops, wake alone. */
 const offered = (caller: TaskState) =>
   Object.entries(tools).filter(([name]) =>
-    name === 'wake' ? caller.loop : caller.role === 'orchestrator' && !caller.peer,
+    name === 'wake' ? caller.loop && !caller.loop.goals : caller.role === 'orchestrator' && !caller.peer,
   )
 
 /** How much of each window of plan limits is used; one since reset counts as unused. */
@@ -528,10 +547,17 @@ export function limitsReset(hub: Pick<Hub, 'cutoff' | 'machines'>, task: Pick<Ta
   if (full.length) return Math.max(...full.map(l => Date.parse(l.resetsAt || '') || Date.now() + 3_600_000))
 }
 
+/** Whether it's known how full `task`'s plan is, or that no plan pays for it. */
+export function limitsKnown(hub: Pick<Hub, 'machines'>, task: Pick<Task, 'machineId' | 'model' | 'cli'>) {
+  const machine = hub.machines.get(task.machineId)
+  const m = findModel(task.model) ?? CATALOG.find(m => m.cli === (task.cli ?? 'claude'))
+  return !!machine?.accounts && !!m && (costBasis(m, machine) !== 'subscription' || !!planLimits(m, machine)?.length)
+}
+
 /** A model of the other family than `author`'s (Claude or OpenAI) that `machine` runs, on a subscription with room
  * left if it can, for a review that doesn't share the author's blind spots; the author's own family when the machine
  * runs no other. */
-function reviewer(hub: Pick<Hub, 'cutoff'>, author: Cli, machine?: MachineState) {
+export function reviewer(hub: Pick<Hub, 'cutoff'>, author: Cli, machine?: MachineState) {
   if (!machine) return
   const room = (m: Model) => costBasis(m, machine) === 'subscription' && !usedUp(hub, planLimits(m, machine))
   const rank = (m: Model) => (m.cli === author ? 2 : 0) + (room(m) ? 0 : 1)
@@ -587,7 +613,7 @@ async function startChild(
   hub: Hub,
   caller: TaskState,
   args: Args,
-  fields: Pick<StartFields, 'prompt' | 'ref' | 'role'>,
+  fields: Pick<StartFields, 'prompt' | 'ref' | 'role' | 'review'>,
 ) {
   // One level of sub-orchestrators.
   if (fields.role === 'orchestrator' && caller.parentId)
@@ -757,7 +783,11 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
     }
   }
   if (name === 'start_worker' || name === 'start_orchestrator')
-    return startChild(hub, caller, args, { prompt: String(args.prompt), role: name.slice(6) as Role })
+    return startChild(hub, caller, args, {
+      prompt: String(args.prompt),
+      role: name.slice(6) as Role,
+      review: name === 'start_worker' && args.review ? String(args.review) : undefined,
+    })
   if (name === 'start_verifier') {
     // A chat's HEAD is its branch, not the repository's checkout, where the verifier's worktree would resolve it; a
     // terminal's is that checkout.
@@ -852,10 +882,12 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
         return { ...summary(t), prompt: t.prompt.slice(0, 200) }
       })
   }
-  // A finished agent's report, once its branch is in this repository if it ran on another machine.
+  // A finished agent's report, once its branch is in this repository if it ran on another machine; one under review is
+  // still at it.
   const told = async (t: TaskState, tell: typeof report = brief) => ({
-    ...tell(t),
-    branchError: t.status === 'running' ? undefined : await hub.landed(t),
+    ...(reviewing(hub, t)
+      ? { ...summary(t), status: 'running' }
+      : { ...tell(t), branchError: t.status === 'running' ? undefined : await hub.landed(t) }),
   })
   if (name === 'read') {
     const t = child(args.id)
@@ -864,12 +896,12 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
     return full
   }
   if (name === 'wait') {
-    const asked = Array.isArray(args.ids) ? args.ids.map(child) : children().filter(t => !settled(t))
+    const asked = Array.isArray(args.ids) ? args.ids.map(child) : children().filter(t => !settled(t) && !t.reviews)
     // Asked again with the same ids, those it already returned aren't the next to finish.
     const fresh = asked.filter(t => !settled(t))
     const waitFor = args.any === true && fresh.length ? fresh : asked
     // Or about to, on a message it got as it was being closed.
-    const running = (t: TaskState) => t.status === 'running' || !!t.queue?.length
+    const running = (t: TaskState) => t.status === 'running' || !!t.queue?.length || reviewing(hub, t)
     const waiting = () => (args.any === true ? waitFor.every(running) : waitFor.some(running))
     const deadline = Date.now() + Math.min(Number(args.timeout_seconds) || 300, 600) * 1000
     while (waitFor.length && waiting() && Date.now() < deadline && !gone()) await new Promise(r => setTimeout(r, 100))
@@ -914,6 +946,15 @@ async function call(hub: Hub, caller: TaskState, name: string, args: Args, gone 
     return others.map(({ key, ...o }) => o)
   }
   if (name === 'move_to_repo') return hub.move(caller, String(args.repo ?? ''))
+  if (name === 'suggest') {
+    if (caller.parentId || !hub.tasks.has(caller.id))
+      throw new Error("Only a user's own chat can offer next steps; say them in your answer.")
+    const steps = (Array.isArray(args.steps) ? args.steps : [])
+      .map(s => String(s).trim().slice(0, 2000))
+      .filter(Boolean)
+    hub.suggest(caller, steps.slice(0, 5))
+    return steps.length ? "Shown. Don't repeat them in your answer." : 'Cleared.'
+  }
   if (name === 'wake')
     return hub.wake(caller, args.stop === true ? undefined : Number(args.delay_seconds), String(args.reason ?? ''))
   if (name === 'stop') {

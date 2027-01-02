@@ -44,7 +44,8 @@ work in parallel right away, and follow up with read and send. Wait with wait, n
 any: true returns at each finish, so you can merge that one or start what it unblocks. Spread work over the machines: \
 machine "any" picks the best one free now, for whatever doesn't need this machine itself; the machines tool lists them \
 all, for when you want to choose. A follow-up on what a worker did goes to that worker with send, closed or not, as it \
-knows the code already. run runs a shell command on a \
+knows the code already. Give start_worker a review for code that could be wrong: a model of the other family checks \
+each part as it's done and its author fixes it, while you and the others go on. run runs a shell command on a \
 machine with Full access, e.g. to install what's missing there. orchestrators lists the user's other orchestrators, \
 and message sends one a message, now or queued as you choose. \
 Machine "cloud" runs a worker in its provider's cloud, taking no machine's slot: \
@@ -59,8 +60,10 @@ branches, so merge them (git merge machinefish/<id>) into yours as they finish: 
 returned, is closed for you. Do small things yourself, including small fixes to what workers return: review it once, \
 and batch related changes into one merge or release. When a request has more than one step, however small, first \
 ${PLAN[cli]}, even when one command does \
-several: the user follows your progress there. Before you finish, commit and run start_verifier on your branch, \
-once: fix small findings yourself, and verify again only after a large fix. End with a summary. In picking models, \
+several: the user follows your progress there. Don't stop to ask what a sensible default settles: choose, say what \
+you chose, and go on. Ask only for what is the user's alone to decide (money, publishing, deleting, credentials, \
+anything that can't be undone), once all that doesn't hang on it is done, and offer further work with suggest. Before you finish, commit and run \
+start_verifier on your branch, once, unless it is one worker's that had its review: fix small findings yourself, and verify again only after a large fix. End with a summary. In picking models, \
 prefer ones a subscription or \
 the machine pays for (costBasis subscription or local) over metered api ones, skip a subscription marked \
 usedUp (at the cutoff the user set in Settings) unless they ask for it by name, and choose among the rest by \
@@ -110,7 +113,13 @@ eight after 60, and with nothing specific to watch, 1200 to 1800. Give its reaso
 user sees. A run that ends without calling wake ends the loop, as does wake with stop: true: do that once the work is \
 done.`
 }`
-const looping = ({ loop }: Task) => loop && !loop.paused && LOOP(loop)
+const BACKLOG = (
+  left: number,
+) => `This chat works through a backlog of goals its user wrote: machinefish sends you one \
+at a time, the next as soon as you and your agents are done with this one (${left} more wait). The user may be away, \
+so a question gets no answer: finish this goal as far as you can, verify it, and end with a line or two on what you did, the \
+evidence and what you chose yourself. This allows nothing they'd have to approve otherwise: leave that out, and say so.`
+const looping = ({ loop }: Task) => loop && !loop.paused && (loop.goals ? BACKLOG(loop.goals.length) : LOOP(loop))
 const MACHINEFISH = path.join(os.homedir(), '.machinefish')
 const CODEX_HOME = process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex')
 

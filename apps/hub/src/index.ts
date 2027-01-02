@@ -77,15 +77,19 @@ import {
   brief,
   type Cargo,
   type Hub,
+  limitsKnown,
   limitsReset,
   output,
   type Place,
+  reviewer,
+  reviewing,
   root,
   runRefused,
   type StartFields,
   sameRepo,
   serveMcp,
   settled,
+  verdictOf,
 } from './mcp.ts'
 import {
   allies,
@@ -455,18 +459,38 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
     addEvent(task, { type: 'assistant', message, interrupted: true, uuid: crypto.randomUUID() })
   }
   task.status = ok ? 'done' : 'failed'
+  const alone = stopping.get(task.id)
   const stopped = stopping.delete(task.id)
   // A stopped run is no news to wake its orchestrator with.
-  if (task.parentId && !stopped) task.unread = true
+  if (task.parentId && !stopped && !task.reviews) task.unread = true
+  if (stopped) {
+    task.review = undefined
+    reviewed(task)
+  }
   if (task.cloud) tellCloud()
   if (task.cloud && !ok && task.cli === 'codex' && cloudStatus(task).codex === false) askCloud(task, 'codex')
+  // A goal that isn't done waits ahead of the rest again, where the user sees it and can take it off.
+  const goalRan = task.loop?.sent
+  if (task.loop?.goals && goalRan) {
+    const { prompt, goals } = task.loop
+    const again = { id: crypto.randomUUID().slice(0, 8), prompt }
+    task.loop = { ...task.loop, sent: undefined, goals: ok ? goals : [again, ...goals] }
+  }
   const { loop } = task
+  // What ran between a backlog's goals, such as the user's message, says nothing of how they go.
+  const own = !loop?.goals || goalRan
   // A self-paced loop's run that asked for no other was its last; a failed run gets one more go, in a minute.
-  if (loop && !loop.paused && ok && !loop.every && !loop.next) endLoop(task, 'its run asked for no other')
+  if (loop && !loop.paused && ok && !loop.every && !loop.next && !loop.goals)
+    endLoop(task, 'its run asked for no other')
   // One the user stopped didn't fail.
-  else if (loop && !loop.paused && !ok && !stopped && loop.failed) endLoop(task, 'two runs failed in a row', true)
+  else if (loop && !loop.paused && own && !ok && !stopped && loop.failed)
+    endLoop(task, 'two runs failed in a row', true)
   else if (loop && !loop.paused)
-    task.loop = { ...loop, failed: ok || stopped ? undefined : true, next: loop.next ?? Date.now() + LOOP_MIN }
+    task.loop = {
+      ...loop,
+      failed: own ? (ok || stopped ? undefined : true) : loop.failed,
+      next: loop.next ?? Date.now() + (ok && loop.goals ? 0 : LOOP_MIN),
+    }
   // What the user sent meanwhile goes next, however the run ended: stopping it is how they send it now.
   if (held || !sendQueued(task)) taskChanged(task)
   landed.delete(task)
@@ -474,7 +498,8 @@ function runEnded(task: TaskState, ok: boolean, held?: true) {
   // It only reads, so nothing in its worktree is worth keeping; its answer still goes to its orchestrator.
   if (task.role === 'verifier' && idleAgent(task)) closeTask(task, true)
   if (held) return
-  if (!stopped) wakeAfter(task)
+  // A review stopped alone still leaves the work it was of to tell.
+  if (!stopped || (alone && task.reviews)) wakeAfter(task)
   tick()
 }
 
@@ -506,7 +531,18 @@ function tick() {
       continue
     }
     if (!loop.next || loop.next > now || task.queue?.length || family(task).some(t => t.status === 'running')) continue
+    if (loop.goals) {
+      // What its agents did is part of the last goal.
+      const agent = [...tasks.values()].find(t => t.parentId === task.id && t.unread)
+      if (agent || !loop.goals.length) {
+        if (agent) wakeParent(agent)
+        else endLoop(task, 'its backlog is done')
+        continue
+      }
+    }
     if (agentSockets.get(task.machineId)?.readyState !== WebSocket.OPEN || moving.has(task.id)) continue
+    // In the minute after its hello, a machine may not have said yet how full its plans are.
+    if (now - (seen[task.machineId] ?? 0) < 60_000 && !limitsKnown(hub, task)) continue
     const over = runRefused(hub, task)
     const reset = limitsReset(hub, task)
     if (over) endLoop(task, over, true)
@@ -517,10 +553,34 @@ function tick() {
     } else {
       // On its times, so the ticks' seconds don't add up; from now after a stretch missed.
       const next = loop.every && (loop.next + loop.every > now ? loop.next : now) + loop.every
-      task.loop = { ...loop, runs: loop.runs + 1, next, held: undefined }
-      sendPrompt(task, loop.prompt, [], undefined, `Loop run ${loop.runs + 1}`)
+      const [goal, ...goals] = loop.goals ?? []
+      const prompt = goal?.prompt ?? loop.prompt
+      task.loop = { ...loop, prompt, runs: loop.runs + 1, next, held: undefined, ...(goal && { goals, sent: true }) }
+      // A goal is the user's own message.
+      const label = goal ? (loop.failed ? 'Backlog: the same goal again' : undefined) : `Loop run ${loop.runs + 1}`
+      sendPrompt(task, prompt, [], undefined, label)
     }
   }
+}
+/** Adds goals to a chat's backlog and takes the goal or idea `drop` off; returns why it can't. */
+function plan(task: TaskState, add: string[], drop?: string) {
+  const { loop } = task
+  if (add.length && loop && !loop.goals) return 'Stop the loop before starting a backlog'
+  const goals = (loop?.goals ?? []).filter(g => g.id !== drop)
+  for (const prompt of add) {
+    if (!queueFits(goals, prompt)) return 'The backlog is full'
+    goals.push({ id: crypto.randomUUID().slice(0, 8), prompt })
+  }
+  task.ideas = task.ideas?.filter(i => i.id !== drop)
+  const now = Date.now()
+  if (loop?.goals) {
+    const failed = drop && loop.goals[0]?.id === drop ? undefined : loop.failed
+    task.loop = { ...loop, goals, failed }
+    // With none left, it has nothing to wait for.
+    if (!goals.length && task.status !== 'running') Object.assign(task.loop, { paused: undefined, next: now })
+  } else if (add.length) task.loop = { prompt: '', goals, next: now, runs: 0, max: LOOP_RUNS, since: now }
+  taskChanged(task)
+  tick()
 }
 
 // When each chat's agents last woke an orchestrator among them, so their ends can't keep one another running. Kept in
@@ -533,11 +593,12 @@ const heldWakes = new Map<string, NodeJS.Timeout>()
  * While others still run, only once `batched`: a moment later, with those ending by then, and for half those times. */
 function wakeParent(agent: Task, batched = false) {
   const parent = tasks.get(agent.parentId ?? '')
-  const agents = [...tasks.values()].filter(t => t.parentId === agent.parentId && !settled(t))
+  const agents = [...tasks.values()].filter(t => t.parentId === agent.parentId && !settled(t) && !t.reviews)
   // One still looping has more to do; one whose loop is paused waits for the user, not to be waited for. A
   // sub-orchestrator isn't done while its own agents are: their end wakes it first.
   // Nor is one whose branch is on its way, or with a message to go.
-  const busy = (t: TaskState) => t.status === 'running' || t.queue?.length || (t.loop && !t.loop.paused)
+  const busy = (t: TaskState) =>
+    t.status === 'running' || t.queue?.length || (t.loop && !t.loop.paused) || reviewing(hub, t)
   const ended = agents.filter(a => !landing.has(a.id) && !family(a).some(busy))
   const news = ended.filter(t => t.unread)
   if (!parent || parent.closed || parent.status === 'running' || !news.length) return
@@ -566,7 +627,11 @@ function wakeParent(agent: Task, batched = false) {
     news.map(t => ({ ...brief(t), branchError: unlanded.get(t) })),
   )}`
   // With its machine away, it waits in the chat's queue.
-  if (!sendPrompt(parent, text, [], undefined, 'Agents finished') && enqueue(parent, text)) taskChanged(parent)
+  if (!sendPrompt(parent, text, [], undefined, 'Agents finished')) {
+    // Its queue full, they stay unread: the run that empties it tells of them as it ends.
+    if (!enqueue(parent, text)) return
+    taskChanged(parent)
+  }
   for (const t of ended) {
     markRead(t)
     closeTask(t, true)
@@ -592,9 +657,46 @@ function wakeLanded(agent: Task) {
   if (!agent.parentId || !going.length) return wakeParent(agent)
   Promise.all(going).then(() => wakeParent(agent))
 }
+/** Has a model of the other family than a finished worker's check its branch, if its orchestrator asked for that;
+ * whether one does, or soon will. */
+function startReview(task: TaskState) {
+  const { review, machineId, repo, parentId } = task
+  if (!review || task.status !== 'done') return false
+  const machine = machines.get(machineId)
+  // After a restart, what the machine can run comes a moment after its hello, and the review with it.
+  if (machine?.online && !machine.accounts) return true
+  const model = reviewer(hub, task.cli ?? 'claude', machine)
+  const ref = `machinefish/${task.id}`
+  const prompt = `Verify ${ref}: one part of a larger change whose others are built meanwhile, so only what it does itself. Its author gets your findings to fix.\n\nThe request:\n${review}`
+  const why = runRefused(hub, { machineId, model, cli: findModel(model)?.cli, parentId })
+  const by = why
+    ? undefined
+    : startTask({ machineId, repo, parentId, model, ref, prompt, role: 'verifier', reviews: task.id })
+  task.review = undefined
+  task.reviewed = by ? underReview(by) : `not reviewed: ${why ?? 'its machine is away'}`
+  taskChanged(task)
+  return !!by
+}
+/** What a worker's `reviewed` says until its reviewer's answer is dealt with. */
+const underReview = (by: Task) => `${by.id} reviews it now`
+/** Gives a worker what the review of its branch found, to fix once; its orchestrator hears only how it went. */
+function reviewed(by: TaskState) {
+  const task = tasks.get(by.reviews ?? '')
+  if (task?.reviewed !== underReview(by)) return
+  const verdict = by.status === 'done' && verdictOf(by)
+  const text = `Another model reviewed your branch. Fix what is right in its findings, commit, and end with your summary again, with what you left and why:\n\n${output(by)}`
+  const fixes = verdict === 'FAIL' && !task.closed && deliver(task, text, true)
+  const findings = `read ${by.id} for its findings`
+  task.reviewed = !verdict
+    ? `not reviewed: ${by.id} gave no verdict`
+    : `${verdict} by ${by.model ?? "its CLI's default model"}${by.cli === task.cli ? ', of the same family' : ''}; ${fixes ? `it was told to fix that, ${findings} if its answer leaves doubt` : findings}`
+  taskChanged(task)
+}
 /** After `task`'s run: tells it of agents that ended during the run, which it ended without waiting for, or else its
  * orchestrator that it's done; once woken, its next run's end tells that. */
 function wakeAfter(task: TaskState) {
+  if (startReview(task)) return
+  reviewed(task)
   const agent = [...tasks.values()].find(t => t.parentId === task.id && t.unread)
   // One that took its agents' reports itself has no wake left to hold.
   if (!agent) unhold(task)
@@ -934,8 +1036,9 @@ function steer(task: TaskState, prompt: string, from?: string) {
   return true
 }
 
-// Runs being stopped, until they end: an agent's hello gets their stop again.
-const stopping = new Set<string>()
+// Runs being stopped, until they end: an agent's hello gets their stop again. Whether by themselves, not with the chat
+// they work for.
+const stopping = new Map<string, boolean>()
 // Each task's count of runs stopped or started, so a start the user approves late isn't for a run since stopped.
 const epochs = new Map<string, number>()
 const bump = (id: string) => epochs.set(id, (epochs.get(id) ?? 0) + 1)
@@ -954,7 +1057,7 @@ function stopTask(task: TaskState, peer?: string, own = false) {
   for (const t of running) {
     const agent = agentSockets.get(t.machineId)
     // Kept until the run ends, as a connection can drop with the stop unsent: its agent's hello gets it again.
-    stopping.add(t.id)
+    stopping.set(t.id, t === task)
     bump(t.id)
     // One closing is still registered until it has closed, but would drop the stop.
     if (agent?.readyState === WebSocket.OPEN) {
@@ -1280,6 +1383,7 @@ const CHAT = new Set([
   'task.steer',
   'task.unqueue',
   'task.loop',
+  'task.backlog',
   'task.stop',
   'task.model',
   'task.pr',
@@ -1309,7 +1413,7 @@ function viewMay(key: string, msg?: ClientRequest) {
   if (msg.t === 'storage') return !!trust && ours(msg.machineId)
   // A computer picks its own permission as it pairs, so this hub's choice to share there counts too.
   // A loop keeps prompting by itself, so only a trusted computer's view may start or change one.
-  if (!CHAT.has(msg.t) || !mutual(key) || (msg.t === 'task.loop' && !trust)) return false
+  if (!CHAT.has(msg.t) || !mutual(key) || ((msg.t === 'task.loop' || msg.t === 'task.backlog') && !trust)) return false
   // Chats of its own, not agents of this hub's orchestrators; trusted, agents of any chat on those machines.
   if (msg.t === 'task.start' && msg.parentId !== undefined && !(trust && ours(tasks.get(msg.parentId)?.machineId)))
     return false
@@ -1695,6 +1799,10 @@ const hub: Hub = {
     const limit = settings.budgets?.[p]
     return limit === undefined ? undefined : { cap: limit, spent: thisMonth()[p] ?? 0 }
   },
+  suggest: (task, ideas) => {
+    task.ideas = ideas.map(prompt => ({ id: crypto.randomUUID().slice(0, 8), prompt }))
+    taskChanged(task)
+  },
   wake: (task, seconds, reason) => {
     const { loop } = task
     if (!loop) throw new Error('This chat is not in a loop.')
@@ -1972,6 +2080,9 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       for (const task of ran) wakeAfter(task)
       // And those whose held wake a restart forgot.
       for (const task of own) if (task.wakeHeld && !ran.includes(task)) wakeAfter(task)
+      // And reviews that ended just before a restart, with nothing done about them yet.
+      for (const by of own)
+        if (by.status !== 'running' && by.reviews && tasks.get(by.reviews)?.reviewed === underReview(by)) wakeAfter(by)
       tick()
       ack(Object.fromEntries(own.map(t => [t.id, t.seq ?? 0])), true)
       json(ws, { t: 'sweep', hub: hubId, open: [...tasks.values()].filter(t => !t.closed).map(t => t.id) })
@@ -2146,8 +2257,11 @@ agents.on('connection', (ws, req: IncomingMessage) => {
       return
     } else if (msg.t === 'usage') {
       if (machine) machine.usage = msg.usage
+      tick()
     } else if (msg.t === 'accounts') {
       if (machine) Object.assign(machine, { accounts: msg.accounts, runtimes: msg.runtimes })
+      for (const t of tasks.values()) if (t.machineId === machine?.id && reviewing(hub, t) && t.review) wakeAfter(t)
+      tick()
       tellReady()
     } else if (msg.t === 'mcp') {
       if (machine && Array.isArray(msg.mcp)) machine.mcp = msg.mcp
@@ -2569,6 +2683,13 @@ clients.on('connection', ws => {
         task.loop = { ...task.loop, paused: undefined, failed: undefined, next: task.loop.next ?? Date.now() }
       taskChanged(task)
       tick()
+    } else if (msg.t === 'task.backlog') {
+      const task = tasks.get(msg.id)
+      const add = (Array.isArray(msg.add) ? msg.add : []).filter(g => fits(g, 1e5) && g.trim())
+      if (!task || task.closed) return
+      if (add.length && peer !== undefined) relay(task, peer)
+      const why = plan(task, add, msg.drop)
+      if (why) json(ws, { t: 'notice', text: why })
     } else if (msg.t === 'term.open') {
       const agent = agentSockets.get(msg.machineId)
       // Stream 0 is the one a terminal waits on, so it retries once the machine is back.

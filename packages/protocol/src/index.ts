@@ -376,6 +376,15 @@ export type Task = {
   seq?: number
   /** Its latest goal list, which the hub keeps from its events. */
   goals?: Goal[]
+  /** What a worker's branch must do, for a reviewer of the other model family to check once it's done; unset once one
+   * does, or can't. */
+  review?: string
+  /** How that went, for its orchestrator. */
+  reviewed?: string
+  /** The worker whose branch this verifier reviews so; its findings go to that one, not to their orchestrator. */
+  reviews?: string
+  /** Next steps its agent offers, for the user to add to its backlog. */
+  ideas?: Queued[]
   /** The CLI session it was opened from (a PastSession's id): its agent shows that session's transcript instead of
    * starting a run, and its first message resumes it. Or a closed agent's own, which a follow-up resumes. */
   session?: string
@@ -402,9 +411,13 @@ export type Queued = { id: string; prompt: string; from?: string }
  * (the wake tool), until it has sent `max` `runs` or a week has passed `since` it began. `next`: when the next goes, in
  * ms since the epoch; a self-paced one has none while its run has yet to ask. `paused`: that it waits to be resumed,
  * and why, in words; `failed`: its last run failed, and a second in a row pauses it; `held`: that `next` is when its
- * plan's limits reset. */
+ * plan's limits reset. `goals`: of a backlog, a loop that sends each of these once, the next as soon as the chat and
+ * its agents are done with the last, which `prompt` then is; `sent`: the run under way is that goal's, and puts it back
+ * ahead of the rest unless it succeeds. */
 export type Loop = {
   prompt: string
+  goals?: Queued[]
+  sent?: true
   every?: number
   next?: number
   runs: number
@@ -426,7 +439,7 @@ export type Spend = {
  * are translated into the same shape), or the hub's `{ type: 'prompt', text, images? }` for each message the user sent
  * (`images`: each attached file's `name`, and the `file` the hub keeps it in if it's an image; `label`: what to call
  * one the hub sent by itself, a loop's run or its agents' reports), or the
- * agent's `{ type: 'partial', text, thinking }`: the reply being written, which browsers get but the hub keeps only
+ * agent's `{ type: 'partial', text, thinking, tool? }`: the reply, or the named tool's call, being written, which browsers get but the hub keeps only
  * when its run ends first, as an `assistant` event marked `interrupted: true`, or the hub's `{ type: 'cloud', cli }`
  * where a chat needs that provider's cloud set up, and the same with `ready: true` once it is. */
 export type TaskEvent = {
@@ -950,6 +963,8 @@ export type ClientRequest =
   /** Starts the chat's loop, whose first run goes now, `every` so many ms after (a minute at least) or self-paced; or
    * with `paused` pauses or resumes the one it has; or with neither ends it. */
   | { t: 'task.loop'; id: string; loop?: Pick<Loop, 'prompt' | 'every'>; paused?: boolean }
+  /** Adds goals to the chat's backlog, which starts it; `drop`: takes one, or an idea, off by its id. */
+  | { t: 'task.backlog'; id: string; add?: string[]; drop?: string }
   /** `own`: only the chat's run, so its queue goes next while the agents it started keep working. */
   | { t: 'task.stop'; id: string; own?: boolean }
   /** Closes a finished task and the agents it started, once none of them runs. */
