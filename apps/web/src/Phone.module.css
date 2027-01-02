@@ -38,6 +38,11 @@
   color: var(--muted);
 }
 
+/* The number both screens show. */
+.check {
+  font: 500 var(--text-xl) var(--font-mono);
+}
+
 /* Positioned, so the page's pixel field stays behind it. */
 .page {
   position: relative;

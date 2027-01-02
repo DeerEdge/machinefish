@@ -1,4 +1,4 @@
-import type { ClientMessage } from '@machinefish/protocol'
+import type { ClientMessage, PhoneAccess } from '@machinefish/protocol'
 import { useContext, useEffect, useState } from 'react'
 import { encode } from 'uqr'
 import { copy } from './CloudSetup'
@@ -11,6 +11,9 @@ import { Now } from './useMachinefish'
 
 const DOWNLOAD = 'https://tailscale.com/download'
 
+/** A new code would show below the fold. */
+const reveal = (e: HTMLElement | null) => e?.scrollIntoView({ block: 'nearest' })
+
 function QrCode({ text }: { text: string }) {
   // Scanners need the four modules of blank border.
   const { size, data } = encode(text, { border: 4 })
@@ -22,7 +25,8 @@ function QrCode({ text }: { text: string }) {
   )
 }
 
-/** Turns on opening machinefish on the user's phones over their Tailscale network, and pairs and removes them. */
+/** Turns on opening machinefish on the user's phones, from anywhere or over their Tailscale network, and pairs and
+ * removes them. */
 export function Phone() {
   const now = useContext(Now)
   const [state, setState] = useState<Extract<ClientMessage, { t: 'phone' }>>()
@@ -37,19 +41,21 @@ export function Phone() {
     hub.send({ t: 'phone' })
     return off
   }, [])
-  const turn = (on: boolean) => setBusy(hub.send({ t: 'phone.turn', on }))
-  const { on, tailscale, code } = state ?? {}
+  const turn = (on: boolean, way?: PhoneAccess['way']) => setBusy(hub.send({ t: 'phone.turn', on, way }))
+  const { on, way, tailscale, code, starting, error } = state ?? {}
   return (
     <section className={`${s.form} ${p.card}`}>
       <h3>Phone</h3>
       <p className={s.muted}>
-        Use machinefish on your phone. It&apos;s private to your Tailscale network: sign in to the same Tailscale
-        account on both devices, and keep this computer awake.
+        {!on
+          ? 'Use machinefish on your phone, wherever you are. Scan a code and allow the phone here once; only phones you allowed get in, and you can remove them here. It goes through a free Cloudflare tunnel, which decrypts it on the way. Or keep it private to your own Tailscale network.'
+          : way === 'anywhere'
+            ? 'On: phones you allowed here can open machinefish from anywhere, while this computer is awake and online.'
+            : 'On: phones you allowed here can open machinefish while on your Tailscale network and this computer is awake.'}
       </p>
-      {!state && <span className={s.muted}>Checking Tailscale…</span>}
       {tailscale === 'missing' && (
         <p>
-          Install{' '}
+          For that, install{' '}
           <a href={DOWNLOAD} target="_blank" rel="noreferrer">
             Tailscale
           </a>{' '}
@@ -57,26 +63,28 @@ export function Phone() {
         </p>
       )}
       {tailscale === 'stopped' && <p>Open Tailscale on this computer, sign in and connect.</p>}
-      {state?.error && (
+      {error ? (
         <span role="alert" className={s.error}>
-          {state.error}{' '}
-          {state.enable && (
+          {error}{' '}
+          {state?.enable && (
             <a href={state.enable} target="_blank" rel="noreferrer">
               Turn it on in Tailscale
             </a>
           )}
         </span>
+      ) : (
+        on && starting && <span className={s.muted}>Getting an address… The first time takes a minute.</span>
       )}
       {on && code && (
-        <div className={c.code}>
+        <div ref={reveal} className={c.code}>
           <QrCode text={code.link} />
           <div className={s.form}>
-            <span>Scan this with your phone&apos;s camera, or open the link there.</span>
+            <span>Scan this with your phone&apos;s camera, or open the link there, then press Allow here.</span>
             <code className={c.link}>{code.link}</code>
             <span className={s.muted}>
-              Pairs one phone, until{' '}
-              {new Date(code.expires).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. Don&apos;t share
-              it: a paired phone can run agents here.
+              For one phone, until{' '}
+              {new Date(code.expires).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+              . A phone you allow can run agents here.
             </span>
             <footer>
               <button
@@ -119,19 +127,22 @@ export function Phone() {
             <button type="button" className={s.slim} disabled={busy} onClick={() => turn(false)}>
               Turn off
             </button>
-            <button type="button" className={s.primary} disabled={busy} onClick={() => hub.send({ t: 'phone.code' })}>
+            <button
+              type="button"
+              className={s.primary}
+              disabled={busy || starting}
+              onClick={() => hub.send({ t: 'phone.code' })}
+            >
               Add phone
             </button>
           </>
         ) : (
           state && (
             <>
-              {tailscale && (
-                <button type="button" className={s.slim} onClick={() => hub.send({ t: 'phone' })}>
-                  Check again
-                </button>
-              )}
-              <button type="button" className={s.primary} disabled={busy || !!tailscale} onClick={() => turn(true)}>
+              <button type="button" className={s.slim} disabled={busy} onClick={() => turn(true, 'tailscale')}>
+                Use Tailscale
+              </button>
+              <button type="button" className={s.primary} disabled={busy} onClick={() => turn(true, 'anywhere')}>
                 {busy ? 'Turning on…' : 'Turn on'}
               </button>
             </>
